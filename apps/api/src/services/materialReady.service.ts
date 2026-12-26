@@ -41,6 +41,8 @@ export interface MaterialItem {
   used: number
   /** Pieces the ready material covers, of those it is for. */
   covers: number
+  /** Pieces worked at the stage that used it. */
+  workedPieces: number
   /** The pieces of this portion the item is for (all, unless it is for some colours only). */
   forPieces: number
   mrNumbers: string[]
@@ -243,15 +245,16 @@ type Loaded = Awaited<ReturnType<typeof load>>
 // ─── Working it out ────────────────────────────────────────────
 
 /** An item's figures for a portion of a stage: `of` pieces, with this much ready and these pieces worked. */
-function itemFigures(L: Loaded, u: Use, of: number, ready: number, worked: Loaded['worked'], extra: Omit<MaterialItem, 'perPiece' | 'needed' | 'ready' | 'used' | 'covers' | 'forPieces' | 'mustIssue'>): MaterialItem {
+function itemFigures(L: Loaded, u: Use, of: number, ready: number, worked: Loaded['worked'], extra: Omit<MaterialItem, 'perPiece' | 'needed' | 'ready' | 'used' | 'covers' | 'workedPieces' | 'forPieces' | 'mustIssue'>): MaterialItem {
   const all = L.planned.reduce((s, p) => s + p.qty, 0)
   const forPlanned = L.planned.filter((p) => L.perPiece(u, p.moLineId, p.sizeId) > 0)
   const forCount = forPlanned.reduce((s, p) => s + p.qty, 0)
   const avg = forCount ? forPlanned.reduce((s, p) => s + p.qty * L.perPiece(u, p.moLineId, p.sizeId), 0) / forCount : 0
   const forPieces = all ? Math.round((of * forCount) / all) : 0
   const used = worked.reduce((s, w) => s + w.qty * L.perPiece(u, w.moLineId, w.sizeId), 0)
+  const workedPieces = worked.reduce((s, w) => s + (L.perPiece(u, w.moLineId, w.sizeId) > 0 ? w.qty : 0), 0)
   const covers = avg > 0 ? Math.min(forPieces, Math.max(0, Math.floor(ready / avg + EPS))) : forPieces
-  return { ...extra, perPiece: r3(avg), needed: r3(avg * forPieces), ready: r3(ready), used: r3(used), covers, forPieces, mustIssue: u.mustIssue }
+  return { ...extra, perPiece: r3(avg), needed: r3(avg * forPieces), ready: r3(ready), used: r3(used), covers, workedPieces, forPieces, mustIssue: u.mustIssue }
 }
 
 function portion(of: number, items: MaterialItem[]): MaterialPortion {

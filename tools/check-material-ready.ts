@@ -295,6 +295,26 @@ async function closeChecks(tx: Tx, moId: string) {
   })
 }
 
+/** The "Work ahead of material" report (Task 6). */
+async function reportChecks(tx: Tx, moId: string) {
+  const floor = await import('../apps/api/src/services/floor.service')
+  const { workAheadOfMaterial } = await import('../apps/api/src/reports/definitions/work-ahead-of-material')
+  const user = await tx.user.findFirstOrThrow({ where: { email: 'test.admin@ldcm.test' }, select: { id: true } })
+  const stitching = await tx.mOStep.findFirstOrThrow({ where: { moId, name: 'Stitching' }, select: { id: true } })
+  const card = await tx.processTransfer.findFirstOrThrow({ where: { transferNumber: 'FUS/2627-MO0001/01' }, include: { lines: true } })
+  const run = async () => (await workAheadOfMaterial.run({ tx, params: { q: 'LDCM-2627-MO0001' }, rowCap: 1000 } as never)).rows
+  check('nothing worked ahead of its material on MO0001: the report lists nothing for it', (await run()).length === 0, await run())
+  await scenario(tx, 'report', async () => {
+    const b = card.lines[0]
+    await floor.receive(tx, card.id, floor.receiveSchema.parse({ lines: [{ lineId: b.id, qty: b.dispatchedQty }] }), user.id, { mayApprove: true })
+    await floor.recordWork(tx, moId, stitching.id, floor.workSchema.parse({ lines: [{ bundleId: b.bundleId, done: 15 }], materialReason: 'Store closed today' }), user.id, { mayApprove: true })
+    const rows = await run()
+    const wash = rows.find((r) => /wash care/i.test(String(r.item)))
+    check('15 pcs allowed with nothing issued: four rows for Stitching', rows.length === 4 && rows.every((r) => r.stage === 'Stitching' && r.where === 'Our floor'), rows)
+    check('… Wash care: worked 15, the issue covers 0, 15 short, on MR-2627-0003', wash?.worked === 15 && wash.covers === 0 && wash.short === 15 && wash.requisition === 'MR-2627-0003', wash)
+  })
+}
+
 async function database() {
   const { prisma } = await import('../packages/database/src/index')
   const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`
@@ -327,6 +347,7 @@ async function database() {
         await readyChecks(tx, mo.id, bomId)
         await workChecks(tx, mo.id)
         await closeChecks(tx, mo.id)
+        await reportChecks(tx, mo.id)
         throw ROLLBACK
       },
       { timeout: 300_000, maxWait: 30_000 },

@@ -63,6 +63,7 @@ import { confirmSticker } from '../services/sticker/confirm.service'
 import { ackPhotoFolder, acknowledgeSchema, acknowledgeTransfer } from '../services/sticker/acknowledge.service'
 import { notifyProductionManagers } from '../services/sticker/flagPm.service'
 import { settleTrimsSchema, trimsFor, trimsOn } from '../services/sticker/challanTrims.service'
+import { materialReady } from '../services/materialReady.service'
 import { settleTrims } from '../services/sticker/trimSettle.service'
 import { MAX_FILE_BYTES, signedDownloadUrl, signedUploadUrl, statObject, storagePathFor } from '../lib/storage'
 import { NOT_YOUR_STEP } from '../services/sticker/scope'
@@ -259,6 +260,11 @@ router.post('/orders/:id/resume', requirePermission(MODULE, 'edit'), async (req:
 /** GET /orders/:id/flow — the route with each step's figures, the bundles, cards and job work. */
 router.get('/orders/:id/flow', requirePermission(MODULE, 'view'), async (req, res) => {
   res.json({ success: true, data: await flowSummary(prisma, req.params.id) })
+})
+
+// Each stage's material: ready for how many pieces, item by item, and what is pending (26 Dec 2026).
+router.get('/orders/:id/material', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ success: true, data: await materialReady(prisma, req.params.id) })
 })
 
 // ─── Transfer cards ───────────────────────────────────────────

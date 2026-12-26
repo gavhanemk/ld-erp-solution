@@ -18,6 +18,7 @@ import { bomRegister } from './definitions/bom-register'
 import { styleCostingReport } from './definitions/style-costing'
 import { rollReconciliation } from './definitions/roll-reconciliation'
 import { floorDifferences } from './definitions/floor-differences'
+import { workAheadOfMaterial } from './definitions/work-ahead-of-material'
 import { floorPerformance } from './definitions/floor-performance'
 import { contractorScorecard } from './definitions/contractor-scorecard'
 import { liveWipMap } from './definitions/live-wip-map'
@@ -74,6 +75,8 @@ export const REPORTS: ReportDefinition[] = [
   rollReconciliation,
   // The floor (docs/16 §9, Phase 6): every difference, how each stage did, each contractor's month, what is open now.
   floorDifferences,
+  // Work recorded ahead of the material issued for its stage (26 Dec 2026).
+  workAheadOfMaterial,
   floorPerformance,
   contractorScorecard,
   liveWipMap,
