@@ -2843,15 +2843,24 @@ function BomFormWindow({
   const unitOf = (l: EditLine, p: ReturnType<typeof priceOf>) =>
     p.unit || linesOf(l.group).map((x) => itemsById.get(x.componentItemId)?.uom?.symbol).find(Boolean) || ''
 
+  // A figure this far off is almost always a typed mistake — a missed decimal
+  // point (2 meant as 0.2) or an extra digit (50 meant as 5) — not a real
+  // material use. A caution only: it never blocks Save (26 Dec 2026 audit).
+  const unusualQty = (q: string) => {
+    const n = Number(q)
+    return q.trim() !== '' && Number.isFinite(n) && n > 0 && (n > 500 || n < 0.001)
+  }
+
   const qtyBox = (l: EditLine, label: string, p: ReturnType<typeof priceOf>) => {
     const unit = unitOf(l, p)
+    const unusual = !p.needsQty && unusualQty(l.qtyPerUnit)
     return (
       // The unit sits inside the box, where it reads with the figure.
       <div className="relative">
         <StepInput
           decimals
           step={0.01}
-          className={cn(field, 'text-right tabular-nums', unit && 'pr-10', p.needsQty && 'border-accent')}
+          className={cn(field, 'text-right tabular-nums', unit && 'pr-10', p.needsQty ? 'border-accent' : unusual && 'border-amber-500/60')}
           value={l.qtyPerUnit}
           disabled={frozen}
           aria-label={`${label} ${sampleBom ? 'average' : 'quantity'} per piece${unit ? `, in ${unit}` : ''}`}
@@ -2860,9 +2869,11 @@ function BomFormWindow({
               ? sampleBom
                 ? 'Enter how much one piece uses, wastage included'
                 : 'Enter how much one piece uses'
-              : sampleBom
-                ? 'What one piece uses, wastage included.'
-                : undefined
+              : unusual
+                ? `That's ${Number(l.qtyPerUnit) > 500 ? 'a lot' : 'very little'} for one piece — check for a ${Number(l.qtyPerUnit) > 500 ? 'misplaced' : 'missed'} decimal point before saving.`
+                : sampleBom
+                  ? 'What one piece uses, wastage included.'
+                  : undefined
           }
           onValueChange={(v) => setLine(l.rowKey, { qtyPerUnit: v })}
         />
