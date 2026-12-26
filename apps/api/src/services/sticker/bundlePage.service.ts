@@ -2,8 +2,9 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { bundleTail } from '@ld-erp/shared'
 import { PLACE, TERMINAL } from '../wip.service'
 import { CONFIRM_WORDS, type ConfirmHow } from './confirm.service'
-import { CONTRACTOR_SELECT } from './floorCapture'
+import { CONTRACTOR_SELECT, manualWhy } from './floorCapture'
 import { replaceable } from './replaceCut.service'
+import { bundleMovesOf } from '../sizeChanges.service'
 
 /*
  * The bundle page, on a phone (Step 1 of the after-cutting work, 24 Dec 2026; gaps G10, G18): for every place that
@@ -50,11 +51,25 @@ export interface BundlePage {
   /** Split from another bundle (Step 8): that bundle; and the bundles split from this one. */
   splitFrom: string | null
   splitInto: Array<{ code: string; qty: number }>
-  sticker: { how: ConfirmHow | null; words: string; at: Date | null; by: string | null; printCount: number; lastPrintedAt: Date | null }
+  /** why: the reason, when it was confirmed without a scan (26 Dec 2026). */
+  sticker: { how: ConfirmHow | null; words: string; why: string | null; at: Date | null; by: string | null; printCount: number; lastPrintedAt: Date | null }
   /** Re-bundled in a wash lot: the bundles its pieces went into. */
   rebundledInto: Array<{ code: string; lot: string }>
   /** Packed (Step 7): the carton each part went into, or the receipt when it went into stock without one. */
   packed: BundlePacked[]
+  /**
+   * Cut against now (26 Dec 2026, the owner): the pieces it was cut with — never changed — and those it holds on the
+   * floor now, with the pieces size changes moved out of it into other bundles, or into it from others.
+   */
+  pieces: { cut: number; now: number; out: BundleSizeMove[]; in: BundleSizeMove[] }
+}
+
+/** Pieces a size change moved between this bundle and another: the other bundle, its size, how many, where. */
+export interface BundleSizeMove {
+  code: string
+  size: string
+  qty: number
+  step: string
 }
 
 export interface BundlePacked {
@@ -77,7 +92,7 @@ function ymd(d: Date): [number, number, number] {
 export async function bundlePage(db: Db, bundleId: string, now = new Date()): Promise<BundlePage> {
   const b = await db.productionBundle.findUniqueOrThrow({
     where: { id: bundleId },
-    select: { id: true, code: true, moId: true, moLineId: true, replacesId: true, splitAtStepId: true, parent: { select: { code: true } }, printCount: true, lastPrintedAt: true, confirmedAt: true, confirmedHow: true, confirmedById: true, cuttingOrder: { select: { cutOrderNumber: true, lotNo: true } } },
+    select: { id: true, code: true, qty: true, moId: true, moLineId: true, replacesId: true, splitAtStepId: true, parent: { select: { code: true } }, printCount: true, lastPrintedAt: true, confirmedAt: true, confirmedHow: true, confirmedById: true, cuttingOrder: { select: { cutOrderNumber: true, lotNo: true } } },
   })
   const rows = await db.wipEntry.groupBy({ by: ['stepId', 'vendorId', 'bucket'], where: { bundleId }, _sum: { qty: true } })
   const live = rows.filter((x) => n(x._sum.qty) > 0 && !TERMINAL.includes(x.bucket)).sort((a, z) => n(z._sum.qty) - n(a._sum.qty))
@@ -184,8 +199,20 @@ export async function bundlePage(db: Db, bundleId: string, now = new Date()): Pr
     else packed.set(k, { qty: n(p.qty), grade, carton: r.fgCarton?.code ?? null, receipt: r.fgrNumber, on: p.event.eventDate })
   }
 
+  // Size changes that moved pieces out of it into another bundle, or into it from another (since 26 Dec 2026).
+  const moves = await bundleMovesOf(db, { moId: b.moId, moLineId: b.moLineId })
+  const sizeOut = moves.filter((m) => m.fromBundle.id === b.id).map((m) => ({ code: m.into.code, size: m.toSize.code, qty: m.qty, step: m.step.name }))
+  const sizeIn = moves.filter((m) => m.into.id === b.id).map((m) => ({ code: m.fromBundle.code, size: m.fromSize.code, qty: m.qty, step: m.step.name }))
+  const onFloor = live.reduce((s, x) => s + n(x._sum.qty), 0)
+
   const how = (b.confirmedHow as ConfirmHow | null) ?? null
   const by = b.confirmedById ? ((await db.user.findUnique({ where: { id: b.confirmedById }, select: { name: true } }))?.name ?? null) : null
+  // Confirmed without a scan: the reason given, from the bundle's history (on Confirm stickers), or the entry it came in on.
+  const why =
+    how === 'MANUAL'
+      ? (((await db.auditLog.findFirst({ where: { entityType: 'ProductionBundle', entityId: b.id, after: { path: ['how'], equals: 'MANUAL' } }, orderBy: { createdAt: 'desc' }, select: { after: true } }))?.after as { why?: string } | null)?.why ??
+        (await manualWhyOnEntries(db, b.id)))
+      : null
   return {
     id: b.id,
     places,
@@ -200,6 +227,7 @@ export async function bundlePage(db: Db, bundleId: string, now = new Date()): Pr
     sticker: {
       how: b.confirmedAt ? (how ?? 'SCANNED') : null,
       words: b.confirmedAt ? CONFIRM_WORDS[how ?? 'SCANNED'] : 'Not confirmed yet: scan the sticker before the bundle is sent',
+      why,
       at: b.confirmedAt,
       by,
       printCount: b.printCount,
@@ -207,7 +235,14 @@ export async function bundlePage(db: Db, bundleId: string, now = new Date()): Pr
     },
     rebundledInto,
     packed: [...packed.values()],
+    pieces: { cut: b.qty, now: onFloor, out: sizeOut, in: sizeIn },
   }
+}
+
+/** The reason a bundle was added without scanning on the floor entry that confirmed it (a send), if any. */
+async function manualWhyOnEntries(db: Db, bundleId: string): Promise<string | null> {
+  const evs = await db.wipEvent.findMany({ where: { entries: { some: { bundleId } }, addedHow: { path: [bundleId, 'how'], equals: 'MANUAL' } }, orderBy: { createdAt: 'asc' }, take: 1, select: { addedHow: true } })
+  return evs.length ? manualWhy((evs[0].addedHow as Record<string, unknown> | null)?.[bundleId]) : null
 }
 
 /** What is read of the entry that put pieces in a place, to say who has them (namedHolder). */

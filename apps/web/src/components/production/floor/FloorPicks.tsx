@@ -85,7 +85,7 @@ export function ContractorField({
           createNoun="contractor"
           onCreate={can('masters', 'create') ? (typed) => setAdding(typed) : undefined}
         >
-          <option value="">{planned ? `Not said (routing: ${planned.name}, not confirmed)` : 'Not said'}</option>
+          <option value="">{planned ? `Select (routing: ${planned.name}, not confirmed)` : 'Select'}</option>
           {own.length > 0 && rest.length > 0 ? (
             <>
               <optgroup label={process.name ? `Do ${process.name}` : 'Do this process'}>{own.map((c) => option(c, doesIt))}</optgroup>

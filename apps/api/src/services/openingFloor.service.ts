@@ -10,6 +10,8 @@ import { balancesOf, keyOf as placeKey, lockMo, PLACE, postEvent, reverseEvent, 
 import { syncProgress } from './floor.service'
 import { closedPeriodWords, indianDay, stockLockedUpTo } from './stock.service'
 import { reverseLinks, writeLinks, type LinkInput } from './sticker/traceLinks.service'
+import { bundleMovesOf } from './sizeChanges.service'
+import { bundleTail } from '@ld-erp/shared'
 import { logger } from '../utils/logger'
 
 /**
@@ -781,6 +783,9 @@ async function stillPlaced(tx: Tx, lineIds: string[], whole: boolean) {
       for (const x of e.entries.filter((y) => y.qty > 0)) {
         if ((held.get(placeKey(x)) ?? 0) >= x.qty) continue
         const line = bundleOf.get(x.bundleId)!
+        // Pieces a size change moved into another bundle there (since 26 Dec 2026): said as the size change it was.
+        const moved = await bundleMovesOf(tx, { fromBundleId: x.bundleId, stepId: x.stepId })
+        if (moved.length) throw await sizeMovedOut(tx, line.rowNo, line.bundle!.code, x, moved, whole)
         throw movedOn(line.rowNo, line.bundle!.code, await whereNow(tx, moId, x.bundleId), whole)
       }
     }
@@ -798,9 +803,33 @@ async function stillPlaced(tx: Tx, lineIds: string[], whole: boolean) {
   return { lines, bundleOf, moIds, events }
 }
 
+/** The words after a size change refusal: what to do. */
+const undoFirst = (whole: boolean) =>
+  whole
+    ? 'The entry cannot be taken back whole: undo the size change on the Production Floor first, or take back its other rows on their own.'
+    : 'Undo the size change on the Production Floor first, then take the row back; or leave the row as it is and put it right another way.'
+
+/**
+ * Refused: some of the bundle's pieces moved into another bundle of a new size (a size change since 26 Dec 2026).
+ * Names the bundle, the size it was entered in, and where its pieces went.
+ */
+async function sizeMovedOut(
+  tx: Tx,
+  row: number,
+  code: string,
+  entered: { sizeId: string | null; qty: number },
+  moves: Awaited<ReturnType<typeof bundleMovesOf>>,
+  whole: boolean,
+) {
+  const size = entered.sizeId ? ((await tx.size.findUnique({ where: { id: entered.sizeId }, select: { code: true } }))?.code ?? 'another size') : 'no size'
+  const went = moves.map((m) => `${m.qty} of its pieces moved to ${bundleTail(m.into.code)} as size ${m.toSize.code}`).join(', ')
+  return new AppError(`Row ${row}'s bundle ${code} had its size changed after it was entered (as ${entered.qty} in size ${size}): ${went}. ` + undoFirst(whole), 409, 'SIZE_CHANGED')
+}
+
 /**
  * Refused: the bundle's pieces are no longer the size they were entered as — a size jump at stitching made
- * them another size where they lie. Names the bundle, the size it was entered in and its sizes now.
+ * them another size where they lie (12 Nov – 26 Dec 2026). Names the bundle, the size it was entered in and its
+ * sizes now.
  */
 async function sizeChanged(
   tx: Tx,
@@ -820,10 +849,7 @@ async function sizeChanged(
   const sizeWord = (id: string | null) => (id ? (codes.get(id) ?? 'another size') : 'no size')
   const holds = [...now].map(([sizeId, q]) => `${q} in size ${sizeWord(sizeId)}`).join(', ') || 'no pieces'
   return new AppError(
-    `Row ${row}'s bundle ${code} had its size changed after it was entered (as ${entered.qty} in size ${sizeWord(entered.sizeId)}): it holds ${holds} now. ` +
-      (whole
-        ? 'The entry cannot be taken back whole: undo the size change on the Production Floor first, or take back its other rows on their own.'
-        : 'Undo the size change on the Production Floor first, then take the row back; or leave the row as it is and put it right another way.'),
+    `Row ${row}'s bundle ${code} had its size changed after it was entered (as ${entered.qty} in size ${sizeWord(entered.sizeId)}): it holds ${holds} now. ` + undoFirst(whole),
     409,
     'SIZE_CHANGED',
   )

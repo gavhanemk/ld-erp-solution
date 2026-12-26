@@ -515,7 +515,7 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
   const extraGiven = new Set<string>()
 
   const itemIds = [...new Set([...rows.values()].map((r) => r.item.id))]
-  const [stock, warehouses, asked, heldElsewhere] = await Promise.all([
+  const [stock, warehouses, asked, heldElsewhere, pendingElsewhere] = await Promise.all([
     itemIds.length
       ? db.stockLedger.groupBy({
           by: ['itemId', 'warehouseId', 'ownership', 'ownerCustomerId'],
@@ -547,10 +547,26 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
           select: { itemId: true, warehouseId: true, qty: true },
         })
       : Promise.resolve([]),
+    // Another order's requisition not yet approved still has first claim on
+    // this stock in practice (26 Dec 2026 audit): without this, two draft
+    // plans could each see the same metres as free, and only the one
+    // approved first would actually get it. Informational only, the same way
+    // "short" always has been — nothing is reserved until a requisition is
+    // actually approved.
+    itemIds.length
+      ? db.materialRequisitionLine.findMany({
+          where: { itemId: { in: itemIds }, ownership: 'OWNED', mr: { status: 'PENDING', OR: [{ moId: null }, { moId: { not: mo.id } }] } },
+          select: { itemId: true, warehouseId: true, requestedQty: true, issuedQty: true },
+        })
+      : Promise.resolve([]),
   ])
   const storeName = new Map(warehouses.map((w) => [w.id, w.name]))
   const heldFor = (itemId: string, warehouseId: string) =>
     heldElsewhere.filter((h) => h.itemId === itemId && h.warehouseId === warehouseId).reduce((t, h) => t + Number(h.qty), 0)
+  const claimedFor = (itemId: string, warehouseId: string) =>
+    pendingElsewhere
+      .filter((c) => c.itemId === itemId && c.warehouseId === warehouseId)
+      .reduce((t, c) => t + Math.max(0, Number(c.requestedQty) - Number(c.issuedQty)), 0)
 
   // Rows of the same material and owner: a requisition counts against its own
   // department's row, but where the material has one row only it counts
@@ -585,11 +601,17 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       .map((s) => ({
         id: s.warehouseId,
         name: storeName.get(s.warehouseId) ?? 'Store',
-        qty: round3(Number(s._sum.inQty ?? 0) - Number(s._sum.outQty ?? 0) - (s.ownership === 'OWNED' ? heldFor(s.itemId, s.warehouseId) : 0)),
+        qty: round3(Number(s._sum.inQty ?? 0) - Number(s._sum.outQty ?? 0) - (s.ownership === 'OWNED' ? heldFor(s.itemId, s.warehouseId) + claimedFor(s.itemId, s.warehouseId) : 0)),
       }))
       .filter((s) => s.qty > 0 && storeName.has(s.id))
       .sort((a, b) => b.qty - a.qty)
     const inStock = round3(stores.reduce((s, x) => s + x.qty, 0))
+    // For the hint on screen: how much of this material another order has
+    // already asked for (pending, not yet approved) — not held back from
+    // `inStock` twice, just named so "why is stock lower than I expected"
+    // has an answer.
+    const claimedElsewhere =
+      r.ownership === 'OWNED' ? round3(pendingElsewhere.filter((c) => c.itemId === r.item.id).reduce((t, c) => t + Math.max(0, Number(c.requestedQty) - Number(c.issuedQty)), 0)) : 0
     const mk = `${r.item.id}|${r.ownership}|${r.ownerCustomerId ?? ''}`
     const single = rowsOf.get(mk) === 1
     const sharedByStyle = (stylesOf.get(mk)?.size ?? 0) > 1
@@ -638,6 +660,7 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       extra,
       extraOnly: !!r.extraOnly,
       inStock,
+      claimedElsewhere,
       requested,
       toRequest,
       short: round3(Math.max(0, toRequest - inStock)),

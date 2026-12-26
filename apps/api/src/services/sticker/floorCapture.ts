@@ -7,14 +7,27 @@ import { z } from 'zod'
  * lines in each floor function, nothing else moved.
  */
 
+/**
+ * How one bundle was added to a window (24 Dec 2026): scanned, picked on the screen, or typed — or added without
+ * scanning (26 Dec 2026, the owner: "Add without scanning" in the sticker window), with why. Kept with the entry.
+ */
+export const addedOne = z.union([
+  z.enum(['SCANNED', 'PICKED', 'TYPED']),
+  z.object({ how: z.literal('MANUAL'), why: z.string().trim().min(3, 'Say why it was added without scanning').max(200) }),
+])
+export type AddedOne = z.infer<typeof addedOne>
+/** Added without scanning: the reason given; null when it was scanned, picked or typed. */
+export const manualWhy = (v: unknown): string | null =>
+  v && typeof v === 'object' && (v as { how?: unknown }).how === 'MANUAL' ? String((v as { why?: unknown }).why ?? '').trim() || 'No reason given' : null
+
 /** Spread into a floor action's schema. */
 export const captureFields = {
   /** The contractor who did it: picked by a supervisor (R37); a contractor's own login sets its own. */
   contractorId: z.string().min(1).nullish(),
   /** The bundle was scanned, rather than picked or typed. */
   scanned: z.boolean().optional(),
-  /** How each bundle was added, by bundle id (24 Dec 2026): scanned, picked on the screen, or typed. */
-  addedHow: z.record(z.enum(['SCANNED', 'PICKED', 'TYPED'])).optional(),
+  /** How each bundle was added, by bundle id (24 Dec 2026): scanned, picked, typed, or added without scanning. */
+  addedHow: z.record(addedOne).optional(),
   /** The phone's clock when it was recorded. */
   capturedAt: z.coerce.date().nullish(),
 }
@@ -38,6 +51,6 @@ export function contractorLabel(e: { contractor?: { code: string; name: string }
 }
 
 /** Spread into a postEvent call: what the action's input said about who, how and when. */
-export function captureOf(d: { contractorId?: string | null; scanned?: boolean; capturedAt?: Date | null; addedHow?: Record<string, 'SCANNED' | 'PICKED' | 'TYPED'> }) {
+export function captureOf(d: { contractorId?: string | null; scanned?: boolean; capturedAt?: Date | null; addedHow?: Record<string, AddedOne> }) {
   return { contractorId: d.contractorId ?? undefined, scanned: d.scanned ?? false, capturedAt: d.capturedAt ?? null, addedHow: d.addedHow }
 }

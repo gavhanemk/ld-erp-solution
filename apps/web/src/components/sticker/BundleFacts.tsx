@@ -23,8 +23,43 @@ export function BundleFacts({ b }: { b: BundlePage }) {
   const mayRepair = !!id && !!b.card?.jobCardId && can('production', 'edit')
   const mayReplace = !!id && !!b.card?.jobCardId && !!b.card.cuttingStepId && (can('production', 'approve') || mayReplaceCutRole((currentUser() as { role?: string } | null)?.role)) && (b.replacement?.left ?? 0) > 0
   const packed = b.packed ?? []
+  // Cut against now (26 Dec 2026, the owner): "Cut 15 = 10 now + 5 moved to B002", "20 now = cut 15 + 5 from B001".
+  const pc = b.pieces
+  const link = (code: string) => (
+    <Link className="text-primary underline" href={`/s/${encodeURIComponent(code)}`}>
+      {shortBundleNo(code)}
+    </Link>
+  )
   return (
     <section className="glass-card space-y-4 p-4" aria-label="The bundle">
+      {pc && (pc.out.length > 0 || pc.in.length > 0) && (
+        <div className="space-y-0.5 text-sm" data-bundle-pieces>
+          {pc.out.length > 0 && (
+            <p>
+              Cut {pc.cut} = {pc.now} now
+              {pc.out.map((m) => (
+                <span key={`o${m.code}${m.size}${m.qty}`}>
+                  {' '}
+                  + {m.qty} moved to {link(m.code)} (size {m.size})
+                </span>
+              ))}
+              {pc.cut - pc.now - pc.out.reduce((s, m) => s + m.qty, 0) + pc.in.reduce((s, m) => s + m.qty, 0) > 0 && ' + the rest sent on, packed or lost, below'}.
+            </p>
+          )}
+          {pc.in.length > 0 && (
+            <p>
+              {pc.now} now = cut {pc.cut}
+              {pc.in.map((m) => (
+                <span key={`i${m.code}${m.size}${m.qty}`}>
+                  {' '}
+                  + {m.qty} from {link(m.code)} (size {m.size})
+                </span>
+              ))}
+              .
+            </p>
+          )}
+        </div>
+      )}
       {(b.places.length > 0 || packed.length > 0) && (
         <div>
           <p className="text-muted-foreground mb-2 text-xs font-medium uppercase tracking-wide">Where its pieces are</p>
@@ -117,10 +152,15 @@ export function BundleFacts({ b }: { b: BundlePage }) {
         </div>
         <div>
           <p className="text-muted-foreground text-xs">Sticker</p>
-          <p className={`flex items-start gap-1.5 text-sm ${b.sticker.how ? 'text-emerald-500' : 'warn-text'}`} data-bundle-sticker>
+          <p className={`flex items-start gap-1.5 text-sm ${b.sticker.how === 'MANUAL' ? 'text-amber-600' : b.sticker.how ? 'text-emerald-500' : 'warn-text'}`} data-bundle-sticker>
             {b.sticker.how ? <BadgeCheck size={14} className="mt-0.5 shrink-0" /> : <CircleDashed size={14} className="mt-0.5 shrink-0" />}
             <span>
-              {b.sticker.how === 'SCANNED' ? `Confirmed by scan${b.sticker.at ? ` on ${day(b.sticker.at)}` : ''}${b.sticker.by ? ` by ${b.sticker.by}` : ''}` : b.sticker.words}
+              {b.sticker.how === 'SCANNED'
+                ? `Confirmed by scan${b.sticker.at ? ` on ${day(b.sticker.at)}` : ''}${b.sticker.by ? ` by ${b.sticker.by}` : ''}`
+                : b.sticker.how === 'MANUAL'
+                  ? // Not scanned (26 Dec 2026): why, who and when; the first real scan makes it "Confirmed by scan".
+                    `Confirmed without scan${b.sticker.why ? `: ${b.sticker.why}` : ''}${b.sticker.at ? ` · ${day(b.sticker.at)}` : ''}${b.sticker.by ? ` by ${b.sticker.by}` : ''}`
+                  : b.sticker.words}
             </span>
           </p>
           <p className="text-muted-foreground text-xs">

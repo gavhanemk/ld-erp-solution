@@ -21,6 +21,8 @@ import { attachTrims, checkTrims, trimLinesField } from './sticker/challanTrims.
 import { causedAtFor } from './sticker/causedAt'
 import { assertMaterialForWork, checkMaterialForWork, savePending } from './materialReady.service'
 import { notifyProductionManagers } from './sticker/flagPm.service'
+import { intoBundlesOf, movedInOf, bundleMovesOf } from './sizeChanges.service'
+import { bundleNoText, bundleTail } from '@ld-erp/shared'
 
 /**
  * The floor: what happens to an order's pieces between cutting and packing.
@@ -54,6 +56,25 @@ const person = z.string().trim().max(120).optional().nullable()
 const note = z.string().trim().max(1000).optional().nullable()
 const clientKey = z.string().trim().min(8).max(80).optional().nullable()
 const reasonText = z.string().trim().min(5, 'Say why, in a few words').max(500)
+
+/**
+ * One size change at stitching (26 Dec 2026, the owner: "no new bundles"): pieces of a bundle that are another size
+ * of the order, and the bundle of that size at the same stage they join. It makes no bundle and no sticker, and
+ * leaves no bundle holding two sizes.
+ */
+const sizeMoveLine = z.object({
+  bundleId: z.string().min(1),
+  toSizeId: z.string().min(1, 'Pick the new size'),
+  qty: pcs,
+  /** The bundle of the new size, at this stage, the pieces join. */
+  intoBundleId: z.string().min(1).nullish(),
+  /** No bundle of the new size here to join: a production manager makes one, with its own sticker. Rare. */
+  newBundle: z.boolean().optional(),
+  /** Why this change; the save's own reason when not said. */
+  reason: reasonText.nullish(),
+})
+/** Size changes saved with a receive or a send at stitching, in the same go. */
+const sizeMovesField = z.object({ lines: z.array(sizeMoveLine).min(1), reason: reasonText.nullish() }).optional()
 
 /**
  * Someone picked from Masters → Employees (24 Dec 2026): who handed pieces over, or counted them in. Their
@@ -212,6 +233,8 @@ export const dispatchSchema = z.object({
   notes: note,
   dispatchDate: z.coerce.date().optional(),
   clientKey,
+  /** Sending on from stitching: pieces found to be another size once stitched, moved into their size's bundle first. */
+  sizeChanges: sizeMovesField,
 })
 
 /** The day a moment falls on in India, as YYYY-MM-DD. */
@@ -294,11 +317,34 @@ export async function destinationsOf<T extends RouteStep>(db: Tx | PrismaClient,
     if (at == null) return []
     return mo.steps.filter((s) => s.kind !== 'CUTTING' && s.sequence <= at).map((s) => ({ bundleId: o.bundleId, toStepId: s.id, qty: o._sum.qty ?? 0 }))
   })
-  return destinationsFrom(mo.steps, fromId, bundles, [
-    ...sent.map((l) => ({ bundleId: l.bundleId, toStepId: l.transfer.toStepId, qty: l.dispatchedQty })),
-    ...notSent.filter((x) => x.event.transfer).map((x) => ({ bundleId: x.bundleId, toStepId: x.event.transfer!.toStepId, qty: -x.qty })),
-    ...passed,
-  ])
+  // Pieces a size change moved into another bundle (26 Dec 2026): from then on they are that bundle's, as if it had
+  // carried them through every stage up to the one where they moved; the bundle they left carries that many less.
+  // Worked out here, never stored, so the cutting record and the stickers' cut quantities stay as cut.
+  const moved = await bundleMovesOf(db, { moId: mo.id })
+  const shift = new Map<string, number>()
+  const joined = moved.flatMap((m) => {
+    shift.set(m.into.id, (shift.get(m.into.id) ?? 0) + m.qty)
+    shift.set(m.fromBundle.id, (shift.get(m.fromBundle.id) ?? 0) - m.qty)
+    const at = seqOf.get(m.stepId)
+    if (at == null) return []
+    return mo.steps
+      .filter((s) => s.kind !== 'CUTTING' && s.sequence <= at)
+      .flatMap((s) => [
+        { bundleId: m.into.id, toStepId: s.id, qty: m.qty },
+        { bundleId: m.fromBundle.id, toStepId: s.id, qty: -m.qty },
+      ])
+  })
+  return destinationsFrom(
+    mo.steps,
+    fromId,
+    bundles.map((b) => (shift.has(b.id) ? { ...b, qty: b.qty + shift.get(b.id)! } : b)),
+    [
+      ...sent.map((l) => ({ bundleId: l.bundleId, toStepId: l.transfer.toStepId, qty: l.dispatchedQty })),
+      ...notSent.filter((x) => x.event.transfer).map((x) => ({ bundleId: x.bundleId, toStepId: x.event.transfer!.toStepId, qty: -x.qty })),
+      ...passed,
+      ...joined,
+    ],
+  )
 }
 
 /**
@@ -645,16 +691,10 @@ export const receiveSchema = z.object({
   notes: note,
   clientKey,
   /**
-   * Counting in at stitching: pieces of these bundles that will be made as
-   * another size (a size jump), recorded with the count in one go — the same
-   * change as Change sizes on the sheet, made the moment they are in hand.
+   * Receiving at stitching: pieces of these bundles that are another size, moved into a bundle of that size here
+   * (26 Dec 2026), recorded with the count in one go — a bundle received on this same card may be the one joined.
    */
-  sizeChanges: z
-    .object({
-      lines: z.array(z.object({ bundleId: z.string().min(1), toSizeId: z.string().min(1, 'Pick the size they are made as'), qty: pcs })).min(1),
-      reason: reasonText,
-    })
-    .optional(),
+  sizeChanges: sizeMovesField,
   /**
    * Pieces that arrived damaged (13 Nov 2026): counted in with the rest, then
    * put among the damaged at the receiving step in the same save, as Record
@@ -2038,11 +2078,13 @@ export async function unpackForReceipt(tx: Tx, fgReceiptId: string, reason: stri
 // ─── Size changes (size jumps at stitching) ───────────────────
 
 /**
- * A count-in with what was found on the desk, in one go — the Count in window.
+ * A count-in with what was found on the desk, in one go — the Receive window.
  * Counted in first; then the pieces that arrived damaged put among the damaged
- * there (as Record work / damaged does); then, at stitching, the pieces made as
- * another size, by the same rules as Change sizes on the sheet. Inside the
- * caller's transaction, so anything refused takes the count back with it.
+ * there (as Record work / damaged does); then, at stitching, the pieces of a
+ * bundle that are another size moved into a bundle of that size here, by the
+ * same rules as everywhere (changeSizes) — a bundle counted in on this card may
+ * be the one they join. Inside the caller's transaction, so anything refused
+ * takes the count back with it.
  */
 export async function receiveWithSizes(tx: Tx, transferId: string, d: z.infer<typeof receiveSchema>, userId: string, opts: { mayApprove?: boolean } = {}) {
   const r = await receive(tx, transferId, d, userId, opts)
@@ -2074,46 +2116,150 @@ export async function receiveWithSizes(tx: Tx, transferId: string, d: z.infer<ty
   const sizes = await changeSizes(
     tx,
     t.moId,
-    sizeChangeSchema.parse({ stepId: t.toStepId, lines, reason: d.sizeChanges!.reason, personName: d.receivedBy ?? null, eventDate: d.receivedAt, notes: d.notes ?? null }),
+    sizeChangeSchema.parse({
+      contractorId: d.contractorId,
+      scanned: d.scanned,
+      capturedAt: d.capturedAt,
+      stepId: t.toStepId,
+      lines,
+      reason: d.sizeChanges!.reason ?? null,
+      personName: d.receivedBy ?? null,
+      eventDate: d.receivedAt,
+      notes: d.notes ?? null,
+    }),
     userId,
+    opts,
   )
   return { ...r, sizes, damaged }
+}
+
+/**
+ * Sending on from stitching with pieces found to be another size once stitched (26 Dec 2026, the owner: "often the
+ * change is known only after the pieces are stitched"): they move into their new size's bundle first, then the
+ * bundles go — in one go, so a refused change sends nothing.
+ */
+export async function dispatchWithSizes(tx: Tx, moId: string, d: z.infer<typeof dispatchSchema>, userId: string, opts: { mayApprove?: boolean } = {}) {
+  const lines = d.sizeChanges?.lines.filter((l) => l.qty > 0) ?? []
+  const sizes = lines.length
+    ? await changeSizes(
+        tx,
+        moId,
+        sizeChangeSchema.parse({
+          contractorId: d.contractorId,
+          scanned: d.scanned,
+          capturedAt: d.capturedAt,
+          stepId: d.fromStepId,
+          lines,
+          reason: d.sizeChanges!.reason ?? null,
+          personName: d.issuedBy ?? null,
+          eventDate: d.dispatchDate,
+          notes: null,
+          clientKey: d.clientKey ? `${d.clientKey}:sizes`.slice(0, 80) : null,
+        }),
+        userId,
+        opts,
+      )
+    : null
+  const out = await dispatch(tx, moId, d, userId)
+  return { ...out, sizes }
 }
 
 export const sizeChangeSchema = z.object({
   // Who did it, scanned or not, the phone's clock (docs/16 R23).
   ...captureFields,
   stepId: z.string().min(1, 'Say which step'),
-  /** Each bundle, the size its pieces are made as, and how many. */
-  lines: z
-    .array(z.object({ bundleId: z.string().min(1), toSizeId: z.string().min(1, 'Pick the size they are made as'), qty: pcs }))
-    .min(1, 'Pick the pieces made as another size'),
-  reason: reasonText,
+  /** Each bundle, its pieces' new size, how many, and the bundle of that size they join. */
+  lines: z.array(sizeMoveLine).min(1, 'Pick the pieces that are another size'),
+  reason: reasonText.nullish(),
   personName: person,
   eventDate: z.coerce.date().optional(),
   notes: note,
   clientKey,
 })
 
+/** One size change saved: the pieces, the bundle they left and the one they joined (made, in the rare case). */
+export interface SizeMoveDone {
+  eventId: string
+  from: string
+  fromSize: string
+  into: string
+  toSize: string
+  qty: number
+  made: boolean
+}
+
+const CONFIRMED_HOLDER = ['SIGNED_IN', 'PICKED', 'PAPER']
+
 /**
- * A size jump: pieces of a bundle made as another size of the order at
- * stitching (cut as M, made as L). They stay in their own bundle — the floor
- * works bundle by bundle from the stickers made at cutting, so the bundle count
- * and the stickers stay as cut (12 Nov 2026; before, a new bundle was made for
- * them). On the ledger the pieces go out of the size they were cut in and into
- * the new one, where they lie, so a bundle can hold two sizes from here on; one
- * whose every piece changed is simply the new size now, with the same number,
- * and its sticker can be printed again. Only at stitching done on our own floor,
- * only on pieces in hand or done there still in the size they were cut in
- * (pieces change size once), and only to a size on the order line. The order's
- * planned sizes are never edited, and nothing is posted to stock: finished
- * goods take the pieces by the size they are made as when they are packed.
+ * The bundles of one work card at a stage that pieces of another size may join (26 Dec 2026): in that size, with
+ * pieces in hand or done there on our own floor (not still on the way, sent on, packed or cancelled), with the
+ * fabric lot they were cut from and who holds them — the contractor named when they came in, when somebody named
+ * one. For the size-change panel, and for the check when it is saved.
  */
-export async function changeSizes(tx: Tx, moId: string, d: z.infer<typeof sizeChangeSchema>, userId: string) {
+export async function joinableAt(db: Tx | PrismaClient, moId: string, stepId: string, moLineId: string) {
+  const bundles = await db.productionBundle.findMany({
+    where: { moId, moLineId },
+    orderBy: { bundleNo: 'asc' },
+    select: { id: true, code: true, sizeId: true, size: { select: { code: true } }, cuttingOrder: { select: { lotNo: true } } },
+  })
+  const ids = bundles.map((b) => b.id)
+  const [here, holders, movedIn] = await Promise.all([
+    db.wipEntry.groupBy({
+      by: ['bundleId'],
+      where: { moId, bundleId: { in: ids }, stepId, vendorId: null, reworkStepId: null, bucket: { in: ['WIP', 'DONE'] } },
+      _sum: { qty: true },
+    }),
+    // The entry that last put pieces in hand there, for who holds them.
+    db.wipEntry.findMany({
+      where: { moId, bundleId: { in: ids }, stepId, vendorId: null, bucket: 'WIP', qty: { gt: 0 }, event: { reversedAt: null, type: { in: ['RECEIVE', 'EXCESS', 'OPENING', 'SETTLE'] } } },
+      orderBy: { createdAt: 'desc' },
+      select: { bundleId: true, event: { select: { contractorId: true, contractorSource: true, contractor: { select: { name: true } } } } },
+    }),
+    movedInOf(db, moId),
+  ])
+  const qtyOf = new Map(here.map((h) => [h.bundleId, h._sum.qty ?? 0]))
+  const holderOf = new Map<string, { id: string; name: string } | null>()
+  for (const h of holders) {
+    if (holderOf.has(h.bundleId)) continue
+    const e = h.event
+    holderOf.set(h.bundleId, e.contractorId && e.contractor && CONFIRMED_HOLDER.includes(e.contractorSource ?? '') ? { id: e.contractorId, name: e.contractor.name } : null)
+  }
+  return bundles.map((b) => ({
+    id: b.id,
+    code: b.code,
+    sizeId: b.sizeId,
+    size: b.size?.code ?? null,
+    lot: b.cuttingOrder.lotNo?.trim() || null,
+    /** Pieces in hand or done here now. */
+    here: qtyOf.get(b.id) ?? 0,
+    /** Of those, pieces it took in from other bundles: they do not change size again. */
+    movedIn: movedIn.get(`${b.id}|${stepId}`) ?? 0,
+    holder: holderOf.get(b.id) ?? null,
+  }))
+}
+
+const sameLot = (a: string | null, b: string | null) => !a || !b || a.toUpperCase().replace(/\s+/g, '') === b.toUpperCase().replace(/\s+/g, '')
+
+/**
+ * A size jump: pieces of a bundle that are another size of the order at
+ * stitching (cut as 38, made as 40). Since 26 Dec 2026 (the owner: "no new
+ * bundles") they move out of their bundle into one of the new size already at
+ * that stage — the one the user picks — so no bundle holds two sizes, no
+ * bundle or sticker is made, and the stickers' cut quantities stay true: from
+ * then on the pieces are that bundle's. Only at stitching done on our own
+ * floor; only to a size on the order line and a bundle of the same work card,
+ * fabric lot and holder; only pieces still in the size they were cut in
+ * (pieces change size once). With no bundle of the new size there, a
+ * production manager may make one, with its own sticker — rare. The order's
+ * planned sizes are never edited, and nothing is posted to stock: finished
+ * goods take the pieces by their bundle's size when they are packed. One
+ * ledger entry a change, so each is undone on its own.
+ */
+export async function changeSizes(tx: Tx, moId: string, d: z.infer<typeof sizeChangeSchema>, userId: string, opts: { mayApprove?: boolean } = {}) {
   const mo = await openMo(tx, moId)
   if (await seen(tx, d.clientKey)) {
     const ev = await tx.wipEvent.findUniqueOrThrow({ where: { clientKey: d.clientKey! }, select: { id: true } })
-    return { eventId: ev.id, bundleIds: [] as string[], duplicate: true }
+    return { eventIds: [ev.id], bundleIds: [] as string[], duplicate: true, step: '', moves: [] as SizeMoveDone[] }
   }
   const step = stepOf(mo, d.stepId)
   if (step.kind !== 'STITCHING') throw new AppError(`Sizes change only at stitching, not at ${step.name}.`, 400, 'NOT_AT_STITCHING')
@@ -2121,60 +2267,80 @@ export async function changeSizes(tx: Tx, moId: string, d: z.infer<typeof sizeCh
     throw new AppError(`${step.name} on ${mo.moNumber} is done by an outside unit; sizes change only where stitching is done on our own floor.`, 400, 'NOT_AT_STITCHING')
   }
 
-  // One line per bundle and new size.
-  const merged = new Map<string, { bundleId: string; toSizeId: string; qty: number }>()
+  // One line per bundle, new size and bundle joined; each with its reason.
+  type Line = z.infer<typeof sizeMoveLine> & { reason: string }
+  const merged = new Map<string, Line>()
   for (const l of d.lines) {
     if (l.qty <= 0) continue
-    const k = `${l.bundleId}|${l.toSizeId}`
+    const reason = l.reason ?? d.reason
+    if (!reason) throw new AppError('Say why the pieces are another size.', 400, 'NO_REASON')
+    const k = `${l.bundleId}|${l.toSizeId}|${l.newBundle ? '+' : (l.intoBundleId ?? '')}`
     const had = merged.get(k)
-    merged.set(k, had ? { ...had, qty: had.qty + l.qty } : { ...l })
+    merged.set(k, had ? { ...had, qty: had.qty + l.qty } : { ...l, reason })
   }
   const lines = [...merged.values()]
-  if (!lines.length) throw new AppError('Enter how many pieces of each bundle are made as another size.', 400, 'NOTHING_RECORDED')
-  const ids = [...new Set(lines.map((l) => l.bundleId))]
+  if (!lines.length) throw new AppError('Enter how many pieces of each bundle are another size.', 400, 'NOTHING_RECORDED')
+  const missing = lines.find((l) => !l.newBundle && !l.intoBundleId)
+  if (missing) throw new AppError('Pick the bundle the pieces join.', 400, 'NO_BUNDLE')
+  const fromIds = [...new Set(lines.map((l) => l.bundleId))]
+  const intoIds = [...new Set(lines.flatMap((l) => (l.intoBundleId && !l.newBundle ? [l.intoBundleId] : [])))]
   const bundles = await tx.productionBundle.findMany({
-    where: { id: { in: ids }, moId },
+    where: { id: { in: [...new Set([...fromIds, ...intoIds])] }, moId },
     select: {
       id: true,
       code: true,
       moLineId: true,
       sizeId: true,
+      cuttingOrderId: true,
+      plyFrom: true,
+      plyTo: true,
       size: { select: { code: true } },
+      cuttingOrder: { select: { lotNo: true } },
       parent: { select: { code: true, size: { select: { code: true } } } },
     },
   })
-  if (bundles.length !== ids.length) throw new AppError('One of those bundles is not on this order.', 400, 'BAD_BUNDLE')
+  if (bundles.length !== new Set([...fromIds, ...intoIds]).size) throw new AppError('One of those bundles is not on this order.', 400, 'BAD_BUNDLE')
+  const byId = new Map(bundles.map((b) => [b.id, b]))
   // A bundle made by a size change before 12 Nov 2026 holds pieces already made as another size: a
   // mistake there is undone, not changed again.
-  const again = bundles.find((b) => b.parent)
+  const again = fromIds.map((id) => byId.get(id)!).find((b) => b.parent)
   if (again) {
     throw new AppError(
-      `${again.code} was made from ${again.parent!.code} (cut as ${again.parent!.size?.code ?? 'another size'}) by an earlier size change, so its pieces are already made as ${again.size?.code}. To correct it, undo that change.`,
+      `${again.code} was made from ${again.parent!.code} (cut as ${again.parent!.size?.code ?? 'another size'}) by an earlier size change, so its pieces are already another size. To correct it, undo that change.`,
       409,
       'ALREADY_CHANGED',
     )
   }
-  if (new Set(bundles.map((b) => b.moLineId)).size > 1) throw new AppError('Change one work card’s sizes at a time: these bundles are of different colours.', 400, 'ONE_JOB_CARD')
-  const byId = new Map(bundles.map((b) => [b.id, b]))
-  const moLineId = bundles[0].moLineId
+  if (new Set(fromIds.map((id) => byId.get(id)!.moLineId)).size > 1) throw new AppError('Change one work card’s sizes at a time: these bundles are of different colours.', 400, 'ONE_JOB_CARD')
+  const moLineId = byId.get(fromIds[0])!.moLineId
   const onOrder = new Map(
     (await tx.mOLineSize.findMany({ where: { moLineId }, select: { sizeId: true, size: { select: { code: true, sequence: true } } }, orderBy: { size: { sequence: 'asc' } } })).map((z) => [
       z.sizeId,
       z.size.code,
     ]),
   )
+  const tail = (code: string) => bundleTail(code)
   for (const l of lines) {
     const b = byId.get(l.bundleId)!
     if (!b.sizeId) throw new AppError(`${b.code} has no size, so it cannot change size.`, 400, 'NO_SIZE')
-    if (l.toSizeId === b.sizeId) throw new AppError(`${b.code} was cut as size ${b.size?.code}: pick another size for its pieces.`, 400, 'SAME_SIZE')
+    if (l.toSizeId === b.sizeId) throw new AppError(`${tail(b.code)} is size ${b.size?.code} already: pick another size for its pieces.`, 400, 'SAME_SIZE')
     if (!onOrder.has(l.toSizeId)) {
-      throw new AppError(`Pieces can be made only as a size on the order: ${[...onOrder.values()].join(', ')}.`, 400, 'NOT_ON_ORDER')
+      throw new AppError(`Pieces can change only to a size on the order: ${[...onOrder.values()].join(', ')}.`, 400, 'NOT_ON_ORDER')
+    }
+    if (l.newBundle || !l.intoBundleId) continue
+    const into = byId.get(l.intoBundleId)!
+    const to = onOrder.get(l.toSizeId)
+    if (into.id === b.id) throw new AppError(`Pick a bundle of size ${to} for ${tail(b.code)}'s pieces to join, not ${tail(b.code)} itself.`, 400, 'SAME_BUNDLE')
+    if (into.moLineId !== b.moLineId) throw new AppError(`${tail(into.code)} is on another work card: pieces join a bundle of the same style and colour.`, 400, 'NOT_SAME_CARD')
+    if (into.sizeId !== l.toSizeId) throw new AppError(`${tail(into.code)} is size ${into.size?.code ?? '—'}, not size ${to}.`, 400, 'WRONG_SIZE')
+    if (!sameLot(into.cuttingOrder.lotNo, b.cuttingOrder.lotNo)) {
+      throw new AppError(`${tail(into.code)} was cut from lot ${into.cuttingOrder.lotNo} and ${tail(b.code)} from lot ${b.cuttingOrder.lotNo}: pieces join a bundle of the same fabric lot.`, 400, 'OTHER_LOT')
     }
   }
 
   // Pieces that reached stitching past a step change nothing until their card is taken back.
   const cameIn = await tx.processTransfer.findMany({
-    where: { moId, toStepId: step.id, isRework: false, status: { not: 'CANCELLED' }, lines: { some: { bundleId: { in: ids } } } },
+    where: { moId, toStepId: step.id, isRework: false, status: { not: 'CANCELLED' }, lines: { some: { bundleId: { in: fromIds } } } },
     select: { transferNumber: true, fromStepId: true },
   })
   const cameWrong = cameIn.map((t) => ({ t, by: passedBy(mo.steps, t.fromStepId, step.id) })).find((x) => x.by.length)
@@ -2188,7 +2354,7 @@ export async function changeSizes(tx: Tx, moId: string, d: z.infer<typeof sizeCh
 
   // Pieces given to an outside unit for this step were stitched there, where sizes do not change.
   const viaUnit = await tx.processTransfer.findMany({
-    where: { moId, toStepId: step.id, vendorId: { not: null }, status: { not: 'CANCELLED' }, lines: { some: { bundleId: { in: ids } } } },
+    where: { moId, toStepId: step.id, vendorId: { not: null }, status: { not: 'CANCELLED' }, lines: { some: { bundleId: { in: fromIds } } } },
     select: { transferNumber: true, vendor: { select: { name: true } }, lines: { select: { bundleId: true } } },
   })
   for (const t of viaUnit) {
@@ -2202,20 +2368,43 @@ export async function changeSizes(tx: Tx, moId: string, d: z.infer<typeof sizeCh
     }
   }
 
-  // Each bundle's pieces here still in the size they were cut in: in hand first, then those done
-  // and waiting to go on. Pieces already made as another size do not change again.
-  const bySize = await sizeBalancesOf(tx, ids)
+  // The bundles here that pieces may join: at this stage now, and who holds them.
+  const here = new Map((await joinableAt(tx, moId, step.id, moLineId)).map((j) => [j.id, j]))
+  for (const l of lines) {
+    const b = byId.get(l.bundleId)!
+    const to = onOrder.get(l.toSizeId)
+    if (l.newBundle) {
+      if (!opts.mayApprove) throw new AppError(`No size ${to} bundle is here to join. Only a production manager can make a new bundle for them.`, 403, 'NEEDS_APPROVAL')
+      const join = [...here.values()].find((j) => j.sizeId === l.toSizeId && j.here > 0 && sameLot(j.lot, b.cuttingOrder.lotNo))
+      if (join) throw new AppError(`${tail(join.code)} is size ${to} here: move the pieces into it.`, 409, 'JOIN_ONE')
+      continue
+    }
+    const into = here.get(l.intoBundleId!)
+    if (!into || into.here <= 0) throw new AppError(`${tail(byId.get(l.intoBundleId!)!.code)} is not at ${step.name} now: pick a size ${to} bundle received here.`, 409, 'NOT_HERE')
+    const mine = here.get(b.id)?.holder ?? null
+    if (into.holder && mine && into.holder.id !== mine.id) {
+      throw new AppError(`${tail(into.code)} is with ${into.holder.name} and ${tail(b.code)} with ${mine.name}: pieces join a bundle held by the same contractor.`, 409, 'OTHER_HOLDER')
+    }
+  }
+
+  // Each bundle's pieces here still in the size they were cut in — in hand first, then those done and waiting to go
+  // on — less any it took in from other bundles (pieces change size once).
+  const bySize = await sizeBalancesOf(tx, fromIds)
   const placeOf = (bundleId: string, bucket: 'WIP' | 'DONE') => keyOf({ stepId: step.id, vendorId: null, bucket, bundleId, reworkStepId: null })
   const left = new Map<string, number>()
-  for (const b of bundles) for (const bucket of ['WIP', 'DONE'] as const) left.set(`${b.id}|${bucket}`, bySize.get(placeOf(b.id, bucket))?.get(b.sizeId) ?? 0)
+  for (const id of fromIds) {
+    const b = byId.get(id)!
+    for (const bucket of ['WIP', 'DONE'] as const) left.set(`${id}|${bucket}`, bySize.get(placeOf(id, bucket))?.get(b.sizeId) ?? 0)
+  }
   const asked = new Map<string, number>()
   for (const l of lines) asked.set(l.bundleId, (asked.get(l.bundleId) ?? 0) + l.qty)
   for (const [bundleId, n] of asked) {
     const b = byId.get(bundleId)!
-    const there = (left.get(`${bundleId}|WIP`) ?? 0) + (left.get(`${bundleId}|DONE`) ?? 0)
+    const took = here.get(bundleId)?.movedIn ?? 0
+    const there = Math.max(0, (left.get(`${bundleId}|WIP`) ?? 0) + (left.get(`${bundleId}|DONE`) ?? 0) - took)
     if (n > there) {
       throw new AppError(
-        `${b.code}: ${there} in hand or done at ${step.name} still size ${b.size?.code ?? ''}, so ${n} is more than there is. Pieces already made as another size do not change again.`,
+        `${tail(b.code)} has ${there} pcs of size ${b.size?.code ?? ''} at ${step.name}${took ? ` (besides the ${took} it took in from other bundles, which do not change again)` : ''}, so ${n} is more than there is.`,
         409,
         'NOT_ENOUGH_PIECES',
       )
@@ -2228,35 +2417,59 @@ export async function changeSizes(tx: Tx, moId: string, d: z.infer<typeof sizeCh
     return n
   }
 
-  // Out of the cut size, into the new one — in the same bundle, where the pieces lie.
-  const moves: Move[] = []
+  // One entry a change: out of the bundle they left, into the one they join, where they lie.
+  const moves: SizeMoveDone[] = []
+  const made: string[] = []
+  let first = true
   for (const l of lines) {
     const from = byId.get(l.bundleId)!
+    let into: { id: string; code: string } = l.intoBundleId && !l.newBundle ? byId.get(l.intoBundleId)! : from
+    let madeId: string | null = null
+    if (l.newBundle) {
+      // The rare case: a bundle of the new size, made for these pieces, linked to the one they left.
+      const no = ((await tx.productionBundle.aggregate({ where: { moId }, _max: { bundleNo: true } }))._max.bundleNo ?? 0) + 1
+      const nb = await tx.productionBundle.create({
+        data: {
+          code: `${mo.moNumber}-${bundleNoText(no)}`,
+          bundleNo: no,
+          moId,
+          moLineId,
+          cuttingOrderId: from.cuttingOrderId,
+          sizeId: l.toSizeId,
+          qty: l.qty,
+          parentId: from.id,
+          splitAtStepId: step.id,
+          plyFrom: from.plyFrom,
+          plyTo: from.plyTo,
+        },
+        select: { id: true, code: true },
+      })
+      into = nb
+      madeId = nb.id
+      made.push(nb.id)
+    }
     const inHand = take(from.id, 'WIP', l.qty)
     const done = take(from.id, 'DONE', l.qty - inHand)
-    moves.push(
-      { stepId: step.id, bundleId: from.id, bucket: 'WIP', qty: -inHand, sizeId: from.sizeId },
-      { stepId: step.id, bundleId: from.id, bucket: 'WIP', qty: inHand, sizeId: l.toSizeId },
-      { stepId: step.id, bundleId: from.id, bucket: 'DONE', qty: -done, sizeId: from.sizeId },
-      { stepId: step.id, bundleId: from.id, bucket: 'DONE', qty: done, sizeId: l.toSizeId },
-    )
-  }
-  const event = await postEvent(tx, {
-    ...captureOf(d),
-    moId,
-    type: 'SIZE_CHANGE',
-    stepId: step.id,
-    reason: d.reason,
-    personName: d.personName,
-    eventDate: d.eventDate,
-    notes: d.notes,
-    clientKey: d.clientKey,
-    createdById: userId,
-    moves,
-    shortMessage: (detail) => `${detail}, so that is more than is in hand there.`,
-  })
-  for (const l of lines) {
-    const from = byId.get(l.bundleId)!
+    const event = await postEvent(tx, {
+      ...captureOf(d),
+      moId,
+      type: 'SIZE_CHANGE',
+      stepId: step.id,
+      reason: l.reason,
+      personName: d.personName,
+      eventDate: d.eventDate,
+      notes: d.notes,
+      clientKey: first ? d.clientKey : null,
+      createdById: userId,
+      moves: [
+        { stepId: step.id, bundleId: from.id, bucket: 'WIP', qty: -inHand, sizeId: from.sizeId },
+        { stepId: step.id, bundleId: into.id, bucket: 'WIP', qty: inHand, sizeId: l.toSizeId },
+        { stepId: step.id, bundleId: from.id, bucket: 'DONE', qty: -done, sizeId: from.sizeId },
+        { stepId: step.id, bundleId: into.id, bucket: 'DONE', qty: done, sizeId: l.toSizeId },
+      ],
+      shortMessage: (detail) => `${detail}, so that is more than is in hand there.`,
+    })
+    first = false
     await tx.sizeChange.create({
       data: {
         moId,
@@ -2264,45 +2477,59 @@ export async function changeSizes(tx: Tx, moId: string, d: z.infer<typeof sizeCh
         stepId: step.id,
         eventId: event.id,
         fromBundleId: from.id,
+        toBundleId: madeId,
         fromSizeId: from.sizeId!,
         toSizeId: l.toSizeId,
         qty: l.qty,
-        reason: d.reason,
+        reason: l.reason,
         createdById: userId,
       },
     })
+    moves.push({ eventId: event.id, from: from.code, fromSize: from.size?.code ?? '', into: into.code, toSize: onOrder.get(l.toSizeId) ?? '', qty: l.qty, made: !!madeId })
   }
   await syncProgress(tx, moId)
-
-  // Whole bundles: none of their pieces left in the size they were cut in — the bundle is the new size
-  // now, same number, and its sticker is printed again.
-  const after = await sizeBalancesOf(tx, ids)
-  const cutLeft = (b: (typeof bundles)[number]) => [...after.entries()].reduce((s, [k, at]) => s + (k.split('|')[3] === b.id ? (at.get(b.sizeId) ?? 0) : 0), 0)
-  const whole = bundles.filter((b) => cutLeft(b) === 0)
   return {
-    eventId: event.id,
-    /** Bundles whose sticker is printed again: every piece of them changed size. */
-    bundleIds: whole.map((b) => b.id),
-    whole: whole.map((b) => b.code),
+    eventIds: moves.map((m) => m.eventId),
+    /** Bundles made for the pieces (the rare case): their stickers to print. */
+    bundleIds: made,
     duplicate: false,
     step: step.name,
-    moves: lines.map((l) => {
-      const b = byId.get(l.bundleId)!
-      return { from: b.code, fromSize: b.size?.code ?? '', to: b.code, toSize: onOrder.get(l.toSizeId) ?? '', qty: l.qty }
-    }),
+    moves,
   }
 }
 
 /**
- * Takes a size change back: the pieces go back into the bundles they came
- * from, while every one of them is still where the change put them. The new
- * bundles stay on record, marked undone.
+ * Takes a size change back: the pieces go back into the bundle they came
+ * from, while every one of them is still where the change put them. One that
+ * moved pieces into another bundle (since 26 Dec 2026) is undone only while
+ * both bundles are still at the stage, neither sent on since. A bundle made
+ * for them stays on record, marked undone.
  */
 export async function undoSizeChange(tx: Tx, eventId: string, reason: string, userId: string) {
   const ev = await tx.wipEvent.findUnique({ where: { id: eventId }, select: { moId: true, type: true } })
   if (!ev || ev.type !== 'SIZE_CHANGE') throw new AppError('That size change was not found.', 404, 'NOT_FOUND')
   await openMo(tx, ev.moId)
-  const out = await reverseEvent(tx, eventId, reason, userId)
+  const row = await tx.sizeChange.findFirst({ where: { eventId }, select: { fromBundleId: true, toBundleId: true, stepId: true, createdAt: true, qty: true, step: { select: { name: true } } } })
+  const into = (await intoBundlesOf(tx, [eventId])).get(eventId) ?? null
+  const joined = into?.id ?? row?.toBundleId ?? null
+  if (row && joined) {
+    const sent = await tx.processTransferLine.findFirst({
+      where: { bundleId: { in: [row.fromBundleId, joined] }, transfer: { fromStepId: row.stepId, status: { not: 'CANCELLED' }, createdAt: { gt: row.createdAt } } },
+      select: { bundle: { select: { code: true } } },
+    })
+    if (sent) {
+      throw new AppError(`${bundleTail(sent.bundle.code)} has been sent on from ${row.step.name} since, so this size change can no longer be undone. Make a new size change instead.`, 409, 'SENT_ON')
+    }
+  }
+  let out: Awaited<ReturnType<typeof reverseEvent>>
+  try {
+    out = await reverseEvent(tx, eventId, reason, userId)
+  } catch (err) {
+    if (err instanceof AppError && err.code === 'NOT_ENOUGH_PIECES' && row && into) {
+      throw new AppError(`${bundleTail(into.code)} no longer has the ${row.qty} pcs at ${row.step.name}, so this size change cannot be undone. Make a new size change instead.`, 409, 'NOT_ENOUGH_PIECES')
+    }
+    throw err
+  }
   await tx.sizeChange.updateMany({ where: { eventId }, data: { undoneAt: new Date(), undoneById: userId, undoReason: reason } })
   await syncProgress(tx, ev.moId)
   return out

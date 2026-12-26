@@ -370,7 +370,7 @@ async function bundleOf(db: Db, code: string): Promise<Sticker | null> {
     id: b.id,
     code: b.code,
     title: `${b.moLine.style.code} · ${b.moLine.style.name}`,
-    details: [b.moLine.color, b.size ? `Size ${b.size.code}` : null, `${b.qty} cut on ${b.cuttingOrder.cutOrderNumber}`].filter((x): x is string => !!x),
+    details: [`${left} pcs now · cut ${b.qty}`, b.moLine.color, b.size ? `Size ${b.size.code}` : null, `Cut on ${b.cuttingOrder.cutOrderNumber}`].filter((x): x is string => !!x),
     // Part of it sent on: every place, "10 pcs on the way to Fusing · 5 pcs done at Cutting" (24 Dec 2026, the owner).
     status: cancelled ? 'Cancelled' : left ? (where.join(' · ') || 'On the floor') : (into ?? 'Finished on the floor'),
     tone: cancelled ? 'neutral' : left ? 'info' : 'neutral',

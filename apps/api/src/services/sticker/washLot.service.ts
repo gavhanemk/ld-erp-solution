@@ -12,6 +12,7 @@ import { processDataField } from './processData'
 import { reverseLinks, writeLinks } from './traceLinks.service'
 import { FLOOR_LIVE } from '../jobWork/floorOrders'
 import { splitLetter } from '@ld-erp/shared'
+import { intoBundlesOf } from '../sizeChanges.service'
 
 type Tx = Prisma.TransactionClient
 
@@ -510,7 +511,10 @@ export async function splitBundle(tx: Tx, bundleId: string, d: z.infer<typeof sp
   if (d.clientKey && (await tx.wipEvent.findUnique({ where: { clientKey: d.clientKey }, select: { id: true } }))) return { duplicate: true, bundle: null }
   if (!by.mayApprove) throw new AppError('Splitting a bundle needs a production manager.', 403, 'NEEDS_APPROVAL')
   const step = stepOf(mo, d.stepId)
-  if (await tx.sizeChange.count({ where: { fromBundleId: b.id, toBundleId: null, undoneAt: null } })) {
+  const kept = await tx.sizeChange.findMany({ where: { fromBundleId: b.id, toBundleId: null, undoneAt: null }, select: { eventId: true } })
+  const joined = await intoBundlesOf(tx, kept.map((c) => c.eventId))
+  // Pieces moved into another bundle (since 26 Dec 2026) left this one a single size; only a change kept inside it mixes sizes.
+  if (kept.some((c) => !joined.has(c.eventId))) {
     throw new AppError(`${b.code} holds pieces made as another size: it cannot be split.`, 409, 'MIXED_SIZES')
   }
   const rows = (await balancesOf(tx, b.moId)).filter((r) => r.bundleId === b.id && r.qty > 0)
