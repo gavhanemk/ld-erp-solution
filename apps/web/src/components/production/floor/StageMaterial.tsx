@@ -1,0 +1,172 @@
+'use client'
+
+import { useEffect, useState } from 'react'
+import { AlertTriangle, CheckCircle2, Package } from 'lucide-react'
+import { api } from '@/lib/api'
+import { cn } from '@/lib/utils'
+import { FormFrame } from '@/components/ui/FormFrame'
+import type { MaterialItem, MaterialReady, StageMaterial } from './types'
+
+/*
+ * Each stage's material (26 Dec 2026, the owner): "Material ready for X of Y pcs", the item with the least cover
+ * deciding X; the items short and their requisition; work allowed ahead of it ("Material pending"). Cutting is by
+ * rolls; a stage with nothing on the BOM needs no material. Read from GET /production/orders/:id/material.
+ */
+
+const n = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
+const pcs = (v: number) => `${n(v)} ${v === 1 ? 'pc' : 'pcs'}`
+
+/** The order's material, stage by stage; read again whenever `version` changes. */
+export function useMaterial(moId: string | null | undefined, version = 0) {
+  const [data, setData] = useState<MaterialReady | null>(null)
+  useEffect(() => {
+    if (!moId) return
+    let alive = true
+    api
+      .get<{ data: MaterialReady }>(`/production/orders/${moId}/material`)
+      .then((r) => alive && setData(r.data))
+      .catch(() => alive && setData(null))
+    return () => {
+      alive = false
+    }
+  }, [moId, version])
+  return data
+}
+
+/** "Not issued yet on MR-…" — the requisitions to issue for the items short. */
+export const requisitionsOf = (items: MaterialItem[]) => [...new Set(items.flatMap((i) => i.mrNumbers))]
+
+/** The stage's line in Production Progress: ready for how many, what is short, what is pending. Opens the list. */
+export function MaterialCell({ st, onOpen }: { st: StageMaterial | undefined; onOpen: (st: StageMaterial) => void }) {
+  if (!st) return <span className="text-muted-foreground">—</span>
+  if (st.kind === 'BY_ROLLS') return <span className="text-muted-foreground text-xs">Fabric by rolls</span>
+  if (st.kind === 'NONE') return <span className="text-muted-foreground text-xs">No material needed</span>
+  const p = st.inHouse
+  const full = p.readyFor >= p.of && !p.short.length
+  const mrs = requisitionsOf(p.short)
+  return (
+    <button type="button" className="group text-left" onClick={() => onOpen(st)} data-stage-material={st.name} title={`${st.name}'s material, item by item`}>
+      <span className={cn('flex items-center gap-1 text-xs font-medium', full ? 'text-emerald-600' : 'warn-text')}>
+        {full ? <CheckCircle2 size={13} className="shrink-0" /> : <AlertTriangle size={13} className="shrink-0" />}
+        <span className="group-hover:underline">
+          Ready for {n(p.readyFor)} of {pcs(p.of)}
+        </span>
+      </span>
+      {!full && (
+        <span className="text-muted-foreground block text-[11px]">
+          {p.short.length} {p.short.length === 1 ? 'item' : 'items'} not issued{mrs.length ? ` · ${mrs.join(', ')}` : ''}
+        </span>
+      )}
+      {st.units.map((u) => (
+        <span key={u.vendorId} className={cn('block text-[11px]', u.readyFor >= u.of && !u.short.length ? 'text-muted-foreground' : 'warn-text')}>
+          With {u.vendorName}: ready for {n(u.readyFor)} of {pcs(u.of)}
+        </span>
+      ))}
+      {st.pending.length > 0 && (
+        <span className="badge-warning mt-1 inline-block whitespace-nowrap" data-material-pending>
+          Material pending: {st.pending.length} {st.pending.length === 1 ? 'item' : 'items'}, for {pcs(Math.max(...st.pending.map((x) => x.pieces)))}
+        </span>
+      )}
+    </button>
+  )
+}
+
+function ItemTable({ items, outside }: { items: MaterialItem[]; outside: boolean }) {
+  return (
+    <div className="border-border overflow-x-auto rounded-lg border">
+      <table className="w-full text-sm">
+        <thead className="bg-secondary text-muted-foreground text-xs uppercase tracking-wide">
+          <tr>
+            <th className="px-3 py-2 text-left font-semibold">Item</th>
+            <th className="px-3 py-2 text-right font-semibold">Per pc</th>
+            <th className="px-3 py-2 text-right font-semibold">Needed</th>
+            <th className="px-3 py-2 text-right font-semibold">{outside ? 'Given' : 'Issued'}</th>
+            {!outside && <th className="px-3 py-2 text-right font-semibold">Returned</th>}
+            {!outside && <th className="px-3 py-2 text-right font-semibold">Given out</th>}
+            <th className="px-3 py-2 text-right font-semibold">Ready</th>
+            <th className="px-3 py-2 text-right font-semibold">Covers</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((i) => {
+            const short = i.mustIssue && (i.covers < i.forPieces || i.used > i.ready + 1e-6)
+            const u = i.unit ? ` ${i.unit}` : ''
+            return (
+              <tr key={i.itemId} className="border-border border-t" data-material-item={i.code}>
+                <td className="px-3 py-2">
+                  <span className="text-foreground font-medium">{i.name}</span> <span className="text-muted-foreground text-xs">{i.code}</span>
+                  {!i.mustIssue && <span className="text-muted-foreground block text-[11px]">Brought by the contractor</span>}
+                </td>
+                <td className="px-3 py-2 text-right tabular-nums">
+                  {n(i.perPiece)}
+                  {u}
+                </td>
+                <td className="px-3 py-2 text-right tabular-nums">
+                  {n(i.needed)}
+                  {u}
+                </td>
+                <td className="px-3 py-2 text-right tabular-nums">{outside ? n(i.ready) : n(i.issued)}</td>
+                {!outside && <td className="px-3 py-2 text-right tabular-nums">{n(i.returned)}</td>}
+                {!outside && <td className="px-3 py-2 text-right tabular-nums">{n(i.givenOut)}</td>}
+                <td className="px-3 py-2 text-right tabular-nums">{n(i.ready)}</td>
+                <td className={cn('px-3 py-2 text-right font-medium tabular-nums', short ? 'warn-text' : 'text-foreground')}>{i.mustIssue ? pcs(i.covers) : '—'}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/** The stage's material, item by item: what is needed for its pieces, issued, returned, given out, ready, covering. */
+export function StageMaterialDialog({ st, onClose }: { st: StageMaterial; onClose: () => void }) {
+  const p = st.inHouse
+  const mrs = requisitionsOf(p.items)
+  const shortMrs = requisitionsOf(p.short)
+  return (
+    <FormFrame
+      icon={Package}
+      title={`${st.name} — material for ${pcs(p.of)}`}
+      subtitle={mrs.length ? mrs.join(', ') : 'No requisition raised for it yet'}
+      width="max-w-3xl"
+      primaryInHeader={false}
+      primary={
+        <button type="button" className="btn-primary" onClick={onClose}>
+          Done
+        </button>
+      }
+      onClose={onClose}
+    >
+      <div className="space-y-4" data-stage-material-list>
+        <ItemTable items={p.items} outside={false} />
+        <p className={cn('text-sm', p.readyFor >= p.of && !p.short.length ? 'text-muted-foreground' : 'warn-text font-medium')}>
+          Material ready for {n(p.readyFor)} of {pcs(p.of)}
+          {p.short.length ? (shortMrs.length ? ` — the store has not issued ${shortMrs.join(', ')} in full yet.` : ' — no requisition is raised for it yet.') : '.'}
+        </p>
+        {st.units.map((u) => (
+          <div key={u.vendorId} className="space-y-2">
+            <p className="text-foreground text-sm font-semibold">
+              With {u.vendorName}: ready for {n(u.readyFor)} of {pcs(u.of)} sent there
+            </p>
+            <ItemTable items={u.items} outside />
+          </div>
+        ))}
+        {st.pending.length > 0 && (
+          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm" data-material-pending-list>
+            <p className="warn-text font-semibold">Material pending</p>
+            <ul className="mt-1 space-y-0.5">
+              {st.pending.map((x) => (
+                <li key={x.id}>
+                  {x.itemName}: {n(x.shortQty)} short, for {pcs(x.pieces)} —{' '}
+                  {x.allowedBy ? `allowed by ${x.allowedBy}: "${x.reason}"` : x.reason}
+                </li>
+              ))}
+            </ul>
+            <p className="text-muted-foreground mt-1 text-xs">Clears by itself once the store issues the material.</p>
+          </div>
+        )}
+      </div>
+    </FormFrame>
+  )
+}
