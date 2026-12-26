@@ -322,6 +322,55 @@ export async function positionOf(tx: Prisma.TransactionClient, spot: StockSpot) 
 }
 
 /**
+ * A spot's stock with no sticker yet, by the lot it came in with (26 Dec 2026,
+ * the owner: every inward gives its own lot, so a sticker never asks for one).
+ * Each lot of the spot's receipts that is in the lots register, newest first,
+ * is what came in on it less the stickers ever made with it; the stock without
+ * a sticker is spread over them newest first, and what is left — stock from
+ * before lots, or a lot not in the register — has no lot. `loose`: the spot's
+ * stock without a sticker, when the caller has it already.
+ */
+export async function looseByLot(db: Prisma.TransactionClient, spot: StockSpot, loose?: number): Promise<Array<{ lotNo: string | null; qty: number }>> {
+  let left = round3(loose ?? (await positionOf(db, spot)).loose)
+  if (left <= 0.0005) return []
+  const [came, made] = await Promise.all([
+    db.$queryRaw<Array<{ lot: string; qty: number; last: Date }>>`
+      SELECT l."batchNumber" AS lot, SUM(l."inQty")::float8 AS qty, MAX(l."createdAt") AS last
+      FROM ld_erp.stock_ledger l
+      JOIN ld_erp.lots r ON r."lotNumber" = l."batchNumber" AND r."itemId" = l."itemId"
+      WHERE l."itemId" = ${spot.itemId} AND l."warehouseId" = ${spot.warehouseId}
+        AND l.ownership = ${spot.ownership}::ld_erp."StockOwnership" AND l."ownerCustomerId" IS NOT DISTINCT FROM ${spot.ownerCustomerId}::text
+        AND l."sizeId" IS NULL AND l."inQty" > 0
+      GROUP BY l."batchNumber"`,
+    db.stockPackage.groupBy({
+      by: ['lotNo'],
+      where: {
+        itemId: spot.itemId,
+        warehouseId: spot.warehouseId,
+        ownership: spot.ownership,
+        ownerCustomerId: spot.ownerCustomerId,
+        lotNo: { not: null },
+        parentId: null,
+        status: { not: 'VOID' },
+        mergedFrom: { none: {} },
+      },
+      _sum: { initialQty: true },
+    }),
+  ])
+  const out: Array<{ lotNo: string | null; qty: number }> = []
+  for (const c of [...came].sort((a, b) => +new Date(b.last) - +new Date(a.last))) {
+    const stickered = Number(made.find((m) => (m.lotNo ?? '').toLowerCase() === c.lot.toLowerCase())?._sum.initialQty ?? 0)
+    const take = round3(Math.min(left, Math.max(0, Number(c.qty) - stickered)))
+    if (take <= 0.0005) continue
+    out.push({ lotNo: c.lot, qty: take })
+    left = round3(left - take)
+    if (left <= 0.0005) break
+  }
+  if (left > 0.0005) out.push({ lotNo: null, qty: left })
+  return out
+}
+
+/**
  * A package picked from Units of Measure, and the kind it is: Roll, Box,
  * Carton, Bag, Bundle and Packet keep their own rules, anything else ("Lump")
  * is OTHER. The same table as the screens' (web components/packages/packUnits.ts).

@@ -6,7 +6,7 @@ import type { issueAllSchema } from '../schemas/inventory.schemas'
 import { AppError } from '../middleware/errorHandler'
 import type { AuthRequest } from '../middleware/auth'
 import { issueRequisition } from '../routes/inventory.routes'
-import { checkFifo, lockPackage, packageRules, positionOf, replacementsOf, round3, scanWhere, stickerDefaultsFrom, takeFromPackage } from './package.service'
+import { checkFifo, lockPackage, looseByLot, packageRules, positionOf, replacementsOf, round3, scanWhere, stickerDefaultsFrom, takeFromPackage } from './package.service'
 import { issueToFloor, onFloorRules, receiverFor } from './sticker/custody.service'
 
 type Db = Prisma.TransactionClient
@@ -31,7 +31,7 @@ export async function stickerFacts(db: Db, mrId: string) {
       item: { select: { categoryId: true, packType: true, packQty: true, uom: { select: { symbol: true, name: true } } } },
     },
   })
-  type Loose = { lineId: string; warehouseId: string; store: string; qty: number; packType: string; perPack: number | null }
+  type Loose = { lineId: string; warehouseId: string; store: string; qty: number; packType: string; perPack: number | null; lotNo: string | null }
   if (!lines.length) return { bySticker: [] as string[], loose: [] as Loose[] }
   const rule = await packageRules(db)
   const itemIds = [...new Set(lines.map((l) => l.itemId))]
@@ -52,11 +52,15 @@ export async function stickerFacts(db: Db, mrId: string) {
     if (!bySticker.includes(l.id)) continue
     const spots = held.filter((h) => h.itemId === l.itemId && h.ownership === l.ownership && (h.ownerCustomerId ?? null) === (l.ownerCustomerId ?? null))
     for (const s of spots) {
-      const pos = await positionOf(db, { itemId: l.itemId, warehouseId: s.warehouseId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId ?? null })
+      const spot = { itemId: l.itemId, warehouseId: s.warehouseId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId ?? null }
+      const pos = await positionOf(db, spot)
       if (pos.loose <= 0.0005) continue
       // How its stickers are made by default, as Packaging pending makes them: the kind of package and how much on each.
       const d = stickerDefaultsFrom(l.item, l.item.categoryId ? rule(l.item.categoryId) : { tracked: true, packType: null, category: '' })
-      loose.push({ lineId: l.id, warehouseId: s.warehouseId, store: s.store, qty: pos.loose, packType: d.packType, perPack: d.perPack ?? null })
+      // One entry a lot: each sticker carries the lot its stock came in with.
+      for (const part of await looseByLot(db, spot, pos.loose)) {
+        loose.push({ lineId: l.id, warehouseId: s.warehouseId, store: s.store, qty: part.qty, packType: d.packType, perPack: d.perPack ?? null, lotNo: part.lotNo })
+      }
     }
   }
   return { bySticker, loose }

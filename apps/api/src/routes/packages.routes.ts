@@ -48,6 +48,7 @@ import {
   createPackages,
   editPackage,
   isReceivedLot,
+  looseByLot,
   mergePackages,
   scanWhere,
   cutOffForMove,
@@ -759,7 +760,14 @@ router.get('/to-label', requirePermission(MODULE, 'view'), async (req, res) => {
     })
   }
 
-  const looseRows = loose.map((r) => ({ ...r, qty: round3(r.qty), packType: defaultsOf(r.itemId).packType, perPack: defaultsOf(r.itemId).perPack }))
+  // One row a lot (26 Dec 2026): each sticker carries the lot its stock came in with, never a typed one.
+  const looseRows = []
+  for (const r of loose) {
+    const spot = { itemId: r.itemId, warehouseId: r.warehouseId, ownership: r.ownership as 'OWNED' | 'CUSTOMER_OWNED', ownerCustomerId: r.ownerCustomerId }
+    for (const part of await looseByLot(prisma, spot, round3(r.qty))) {
+      looseRows.push({ ...r, qty: part.qty, lotNo: part.lotNo, lotLocked: !!part.lotNo, packType: defaultsOf(r.itemId).packType, perPack: defaultsOf(r.itemId).perPack })
+    }
+  }
 
   const grns = [...new Map(lines.map((l) => [l.grnId, { id: l.grnId, grnNumber: l.grnNumber, grnDate: l.grnDate, supplier: l.supplier }])).values()]
   res.json({ success: true, data: { tracked: true, grns, lines, loose: looseRows } })
