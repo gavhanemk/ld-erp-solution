@@ -37,6 +37,8 @@ export interface MaterialItem {
   returned: number
   /** Given with cards to outside units (in-house), or 0. */
   givenOut: number
+  /** Handed over from or to another department when the item's process changed on the order (+ in, − out). */
+  handedOver: number
   ready: number
   used: number
   /** Pieces the ready material covers, of those it is for. */
@@ -113,7 +115,7 @@ async function load(db: Db, moId: string) {
     },
   })
   const bomIds = [...new Set(mo.lines.map((l) => l.bomId).filter((x): x is string => !!x))]
-  const [bomLines, mrLines, trims, challanLines, entries, sent, pendingRows] = await Promise.all([
+  const [bomLines, mrLines, trims, challanLines, entries, sent, pendingRows, chosenProcesses, handovers] = await Promise.all([
     db.bOMLine.findMany({
       where: { bomId: { in: bomIds } },
       select: {
@@ -154,6 +156,9 @@ async function load(db: Db, moId: string) {
       select: { dispatchedQty: true, transfer: { select: { toStepId: true, vendorId: true } } },
     }),
     db.materialPending.findMany({ where: { moId, clearedAt: null }, orderBy: { createdAt: 'asc' } }),
+    // The process chosen for an item on this order (26 Dec 2026), and what was handed over when it changed.
+    db.moMaterialProcess.findMany({ where: { moId }, select: { itemId: true, bomDepartmentId: true, operationId: true } }),
+    db.materialHandover.findMany({ where: { moId }, select: { itemId: true, fromDepartmentId: true, toDepartmentId: true, qty: true } }),
   ])
 
   const steps = mo.steps.map((s) => ({ ...s }))
@@ -169,7 +174,9 @@ async function load(db: Db, moId: string) {
     for (const L of bomLines.filter((b) => b.bomId === ml.bomId)) {
       if (L.colors.length && !L.colors.some((c) => ck(c) === ck(ml.color))) continue
       items.set(L.componentItemId, { code: L.componentItem.code, name: L.componentItem.name, unit: L.componentItem.uom?.symbol ?? null })
-      const at = bomStageFor(bomStageOptions(stageSteps, L.department?.id), L.stageOperationId)
+      // This order's own choice of process for it, else the BOM's stage.
+      const chosen = chosenProcesses.find((o) => o.itemId === L.componentItemId && o.bomDepartmentId === (L.department?.id ?? ''))
+      const at = chosen ? { operationId: chosen.operationId } : bomStageFor(bomStageOptions(stageSteps, L.department?.id), L.stageOperationId)
       const step = at.operationId ? stepOfOp.get(at.operationId) : undefined
       if (!step) {
         noStage.set(L.componentItemId, { itemId: L.componentItemId, code: L.componentItem.code, name: L.componentItem.name, department: L.department?.name ?? null })
@@ -193,25 +200,28 @@ async function load(db: Db, moId: string) {
     moLineId ? (sizeId != null && u.per.has(`${moLineId}|${sizeId}`) ? n(u.per.get(`${moLineId}|${sizeId}`)) : n(u.lineFigure.get(moLineId))) : 0
 
   // ── Pools: in-house by department and item; each outside unit by stage and item.
-  const dept = new Map<string, { issued: number; returned: number; givenOut: number; mrNumbers: Set<string> }>()
+  const dept = new Map<string, { issued: number; returned: number; givenOut: number; handed: number; mrNumbers: Set<string> }>()
+  const deptOf = (k: string) => {
+    const d = dept.get(k) ?? { issued: 0, returned: 0, givenOut: 0, handed: 0, mrNumbers: new Set<string>() }
+    dept.set(k, d)
+    return d
+  }
   for (const l of mrLines) {
     if (!l.mr.departmentId) continue
-    const k = `${l.mr.departmentId}|${l.itemId}`
-    const d = dept.get(k) ?? { issued: 0, returned: 0, givenOut: 0, mrNumbers: new Set<string>() }
+    const d = deptOf(`${l.mr.departmentId}|${l.itemId}`)
     d.issued += n(l.issuedQty)
     d.returned += n(l.returnedQty)
     d.mrNumbers.add(l.mr.mrNumber)
-    dept.set(k, d)
+  }
+  // Handed over between departments: out of the one, into the other — never counted twice.
+  for (const h of handovers) {
+    deptOf(`${h.fromDepartmentId}|${h.itemId}`).handed -= n(h.qty)
+    deptOf(`${h.toDepartmentId}|${h.itemId}`).handed += n(h.qty)
   }
   const unit = new Map<string, number>()
   for (const t of trims) {
     const given = n(t.issuedQty) - n(t.returnedQty)
-    if (t.mrLine.mr.departmentId) {
-      const k = `${t.mrLine.mr.departmentId}|${t.mrLine.itemId}`
-      const d = dept.get(k) ?? { issued: 0, returned: 0, givenOut: 0, mrNumbers: new Set<string>() }
-      d.givenOut += given
-      dept.set(k, d)
-    }
+    if (t.mrLine.mr.departmentId) deptOf(`${t.mrLine.mr.departmentId}|${t.mrLine.itemId}`).givenOut += given
     const uk = `${t.transfer.toStepId}|${t.transfer.vendorId}|${t.mrLine.itemId}`
     unit.set(uk, n(unit.get(uk)) + given)
   }
@@ -268,7 +278,7 @@ function compute(L: Loaded): MaterialReady {
   const plannedAll = L.planned.reduce((s, p) => s + p.qty, 0)
   // One pool per department and item; its stages draw in route order, the earlier one first, up to its need.
   const left = new Map<string, number>()
-  for (const [k, d] of L.dept) left.set(k, d.issued - d.returned - d.givenOut)
+  for (const [k, d] of L.dept) left.set(k, d.issued - d.returned - d.givenOut + d.handed)
   const pendingByStep = new Map<string, PendingView[]>()
   const stages: StageMaterial[] = L.steps.map((s) => {
     const empty = { of: plannedAll, readyFor: plannedAll, items: [], short: [] }
@@ -289,6 +299,7 @@ function compute(L: Loaded): MaterialReady {
         issued: r3(n(d?.issued)),
         returned: r3(n(d?.returned)),
         givenOut: r3(n(d?.givenOut)),
+        handedOver: r3(n(d?.handed)),
         mrNumbers: [...(d?.mrNumbers ?? [])],
       })
       // What this stage needs in full comes off the pool first; a later stage of the department gets the rest.
@@ -298,7 +309,7 @@ function compute(L: Loaded): MaterialReady {
     const units = [...toUnits.entries()].map(([vendorId, of]) => {
       const uw = L.worked.filter((w) => w.stepId === s.id && w.vendorId === vendorId)
       const its = here.map((u) =>
-        itemFigures(L, u, of, Math.max(0, n(L.unit.get(`${s.id}|${vendorId}|${u.itemId}`))), uw, { itemId: u.itemId, ...L.items.get(u.itemId)!, issued: 0, returned: 0, givenOut: 0, mrNumbers: [] }),
+        itemFigures(L, u, of, Math.max(0, n(L.unit.get(`${s.id}|${vendorId}|${u.itemId}`))), uw, { itemId: u.itemId, ...L.items.get(u.itemId)!, issued: 0, returned: 0, givenOut: 0, handedOver: 0, mrNumbers: [] }),
       )
       return { ...portion(of, its), vendorId, vendorName: '' }
     })

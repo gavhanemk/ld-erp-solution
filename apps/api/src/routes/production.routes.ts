@@ -32,6 +32,7 @@ import { moChanges, moHistory, orderJourney } from '../services/moHistory.servic
 import { laySchema, previewLay, saveLay, undoLay } from '../services/sticker/lay.service'
 import { assertNoRollsOnFloor } from '../services/sticker/custody.service'
 import { assertNoMaterialPending } from '../services/materialReady.service'
+import { changeMaterialProcess, changeProcessSchema, processChangePreview } from '../services/materialProcess.service'
 import { binMo, binnedMos, deleteMoForGood, restoreMo, undoCancelMo } from '../services/moBin.service'
 import { applyTagRule, ownBrandOrder } from '../services/garment.service'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
@@ -1883,9 +1884,35 @@ router.get('/orders/:id/materials', requirePermission(MODULE, 'view'), async (re
       ...plan,
       departments,
       processes,
-      rows: plan.rows.map((r) => ({ ...r, defaultProcessId: guessProcess(r, processes) })),
+      // The process chosen for it on this order first (26 Dec 2026), else the guess from the BOM.
+      rows: plan.rows.map((r) => ({ ...r, defaultProcessId: r.processId ?? guessProcess(r, processes) })),
     },
   })
+})
+
+/**
+ * An item's process on this order (26 Dec 2026): what changing it would do (preview), and the change — the open part
+ * moved to the new department's requisition, what was issued handed over, the BOM's draft updated when asked.
+ */
+router.get('/orders/:id/materials/process-preview', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const q = changeProcessSchema.pick({ itemId: true, bomDepartmentId: true, operationId: true }).parse(req.query)
+  const preview = await processChangePreview(prisma, req.params.id, q)
+  res.json({ success: true, data: { ...preview, mayApprove: userCan(req.user, MODULE, 'approve') } })
+})
+
+router.post('/orders/:id/materials/process', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = changeProcessSchema.parse(req.body)
+  const out = await prisma.$transaction((tx) => changeMaterialProcess(tx, req.params.id, data, { id: req.user!.id, mayApprove: userCan(req.user, MODULE, 'approve') }), { timeout: 60_000 })
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: req.params.id, after: { materialProcess: data, handedOver: out.handedOver, moved: out.moved, draft: out.draft } })
+  const p = out.preview
+  const unit = p.item.unit ? ` ${p.item.unit}` : ''
+  const parts = [
+    `${p.item.name} is now for ${p.to.process} on ${p.mo.moNumber}.`,
+    out.handedOver > 0 ? `${out.handedOver.toLocaleString('en-IN')}${unit} handed over from ${p.from?.name} to ${p.to.name}.` : null,
+    out.moved ? `${out.moved.qty.toLocaleString('en-IN')}${unit} still to issue moved to ${out.moved.mrNumber}.` : null,
+    out.draft ? (out.draft.created ? `BOM draft v${out.draft.version} made with it, to approve.` : `Added to the BOM's draft v${out.draft.version}.`) : null,
+  ].filter(Boolean)
+  res.json({ success: true, message: parts.join(' '), data: { handedOver: out.handedOver, moved: out.moved, draft: out.draft } })
 })
 
 type ProcessOption = { id: string; name: string; kind: string; department: { id: string; name: string } }

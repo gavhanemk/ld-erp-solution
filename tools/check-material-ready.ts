@@ -315,6 +315,132 @@ async function reportChecks(tx: Tx, moId: string) {
   })
 }
 
+/** Changing an item's process on one order (26 Dec 2026, design §12): the owner's test and each rule. */
+async function processChecks(tx: Tx, moId: string) {
+  const proc = await import('../apps/api/src/services/materialProcess.service')
+  const { materialReady } = await import('../apps/api/src/services/materialReady.service')
+  const { materialPlan } = await import('../apps/api/src/services/manufacturing.service')
+  const floor = await import('../apps/api/src/services/floor.service')
+  const user = await tx.user.findFirstOrThrow({ where: { email: 'test.admin@ldcm.test' }, select: { id: true } })
+  const mr3 = await tx.materialRequisition.findFirstOrThrow({ where: { mrNumber: 'MR-2627-0003' }, include: { lines: { include: { item: true } } } })
+  const b18 = mr3.lines.find((l) => l.item.code === 'BUT-001/18L-WT')!
+  const b14 = mr3.lines.find((l) => l.item.code === 'BUT-001/14L-WT')!
+  const kaj = await tx.operation.findFirstOrThrow({ where: { code: 'OP-KAJ' }, select: { id: true, departmentId: true } })
+  const dept = await tx.department.findFirstOrThrow({ where: { id: mr3.departmentId }, select: { id: true } })
+  let people = await tx.employee.findMany({ where: { isActive: true } as never, take: 2, select: { id: true } })
+  while (people.length < 2) {
+    people = [...people, await tx.employee.create({ data: { employeeCode: `ZZEMP-MP${people.length}`, name: `ZZTEST Floor ${people.length}`, departmentId: dept.id, joinDate: new Date() } as never, select: { id: true } })]
+  }
+  const change = (extra: Record<string, unknown>, mayApprove = false) =>
+    proc.changeMaterialProcess(
+      tx,
+      moId,
+      proc.changeProcessSchema.parse({ itemId: b18.itemId, bomDepartmentId: dept.id, operationId: kaj.id, reason: 'Buttons are put on at Kaj Button', givenById: people[0].id, receivedById: people[1].id, ...extra }),
+      { id: user.id, mayApprove },
+    )
+  const tried = async (run: () => Promise<unknown>) => {
+    await tx.$executeRawUnsafe('SAVEPOINT sp_proc')
+    try {
+      await run()
+      await tx.$executeRawUnsafe('RELEASE SAVEPOINT sp_proc')
+      return { code: 'DONE', message: '' }
+    } catch (e) {
+      await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT sp_proc')
+      return { code: (e as { code?: string }).code ?? 'ERR', message: (e as Error).message }
+    }
+  }
+  const stage = async (name: string) => (await materialReady(tx, moId)).stages.find((s) => s.name === name)!
+  const asked = async () => (await tx.materialRequisitionLine.findMany({ where: { itemId: b18.itemId, mr: { moId } }, select: { requestedQty: true } })).reduce((s, l) => s + Number(l.requestedQty), 0)
+
+  await scenario(tx, 'owner', async () => {
+    await tx.materialRequisitionLine.update({ where: { id: b18.id }, data: { issuedQty: 1080 } })
+    const pv = await proc.processChangePreview(tx, moId, { itemId: b18.itemId, bomDepartmentId: dept.id, operationId: kaj.id })
+    check('preview: 2,160 asked, 1,080 issued to Stitching → "Move 1,080 from Stitching to Kaj Button", 1,080 still to issue moving', pv.from?.name === 'Stitching' && pv.to.name === 'Kaj Button' && pv.available === 1080 && pv.open === 1080 && !pv.needsManager && !pv.heldOutside, pv)
+    const out = await change({ handoverQty: 1080 })
+    const h = await tx.materialHandover.findMany({ where: { moId }, select: { qty: true, fromDepartmentId: true, toDepartmentId: true, reason: true, givenById: true, receivedById: true, createdById: true } })
+    check('1,080 handed over from Stitching to Kaj Button, with the reason, given by, received by and the user', h.length === 1 && Number(h[0].qty) === 1080 && h[0].fromDepartmentId === dept.id && h[0].toDepartmentId === kaj.departmentId && !!h[0].reason && h[0].givenById === people[0].id && h[0].receivedById === people[1].id && h[0].createdById === user.id, h)
+    const old = await tx.materialRequisitionLine.findUniqueOrThrow({ where: { id: b18.id }, select: { requestedQty: true, issuedQty: true } })
+    const moved = out.moved ? await tx.materialRequisition.findUniqueOrThrow({ where: { id: out.moved.mrId }, include: { lines: { where: { itemId: b18.itemId } } } }) : null
+    check('1,080 still to issue on Kaj Button\'s requisition (approved, as MR-2627-0003 was); MR-2627-0003 keeps the 1,080 issued', !!moved && moved.departmentId === kaj.departmentId && Number(moved.lines[0]?.requestedQty) === 1080 && Number(moved.lines[0]?.issuedQty) === 0 && moved.status === mr3.status && Number(old.requestedQty) === 1080 && Number(old.issuedQty) === 1080, { moved: moved?.mrNumber, line: moved?.lines[0], old })
+    check('… the total asked never changes: 2,160', (await asked()) === 2160, await asked())
+    const k = await stage('Kaj Button')
+    const kb = k.inHouse.items.find((i) => i.itemId === b18.itemId)
+    check('Kaj Button: ready for 120 of 240 for the 18L button (1,080 handed over ÷ 9)', k.kind === 'CHECKED' && kb?.covers === 120 && kb.handedOver === 1080 && k.inHouse.readyFor === 120 && k.inHouse.of === 240, { kind: k.kind, readyFor: k.inHouse.readyFor, kb })
+    const s = await stage('Stitching')
+    check('… and Stitching no longer asks for it', !s.inHouse.items.some((i) => i.itemId === b18.itemId), s.inHouse.items.map((i) => i.code))
+    const row = (await materialPlan(tx, moId)).rows.find((r) => r.item.id === b18.itemId) as unknown as { department: { name: string }; requested: number; issued: number; toRequest: number; mrs: Array<{ mrNumber: string }> }
+    check('the order\'s Materials row: for Kaj Button, 2,160 asked, 1,080 issued, nothing more to ask, on both requisitions', row.department.name === 'Kaj Button' && row.requested === 2160 && row.issued === 1080 && row.toRequest === 0 && row.mrs.length === 2, row)
+  })
+  await scenario(tx, 'partial', async () => {
+    await tx.materialRequisitionLine.update({ where: { id: b18.id }, data: { issuedQty: 1080 } })
+    const tooMuch = await tried(() => change({ handoverQty: 1200 }))
+    check('handing over 1,200 when Stitching has 1,080: refused, nothing saved', tooMuch.code === 'TOO_MUCH' && (await tx.materialHandover.count({ where: { moId } })) === 0 && (await tx.moMaterialProcess.count({ where: { moId } })) === 0, tooMuch)
+    await change({ handoverQty: 900 })
+    const kb = (await stage('Kaj Button')).inHouse.items.find((i) => i.itemId === b18.itemId)
+    check('only 900 really handed over: Kaj Button ready for 100 (900 ÷ 9); the other 180 stay with Stitching, counted nowhere', kb?.ready === 900 && kb.covers === 100, kb)
+  })
+  await scenario(tx, 'noreason', async () => {
+    await tx.materialRequisitionLine.update({ where: { id: b18.id }, data: { issuedQty: 1080 } })
+    const r = await tried(() => change({ handoverQty: 1080, reason: '' }))
+    check('no reason given: refused, nothing saved', r.code === 'NO_REASON' && (await tx.materialHandover.count({ where: { moId } })) === 0, r)
+    const p = await tried(() => change({ handoverQty: 1080, givenById: null }))
+    check('… nobody named as giving it: refused', p.code === 'NO_PEOPLE', p)
+  })
+  await scenario(tx, 'worked', async () => {
+    for (const l of mr3.lines) await tx.materialRequisitionLine.update({ where: { id: l.id }, data: { issuedQty: l.requestedQty } })
+    const card = await tx.processTransfer.findFirstOrThrow({ where: { transferNumber: 'FUS/2627-MO0001/01' }, include: { lines: true } })
+    const b = card.lines[0]
+    await floor.receive(tx, card.id, floor.receiveSchema.parse({ lines: [{ lineId: b.id, qty: b.dispatchedQty }] }), user.id, { mayApprove: true })
+    const sti = await tx.mOStep.findFirstOrThrow({ where: { moId, name: 'Stitching' }, select: { id: true } })
+    await floor.recordWork(tx, moId, sti.id, floor.workSchema.parse({ lines: [{ bundleId: b.bundleId, done: 15 }] }), user.id)
+    const r = await tried(() => change({ handoverQty: 0 }))
+    check('work using the buttons already recorded at Stitching: only a production manager may change it', r.code === 'NEEDS_APPROVAL', r)
+    const pv = await proc.processChangePreview(tx, moId, { itemId: b18.itemId, bomDepartmentId: dept.id, operationId: kaj.id })
+    check('… and what can be handed over is what Stitching has not used: 2,160 − 135 = 2,025', pv.available === 2025 && pv.needsManager, pv.available)
+    const ok2 = await tried(() => change({ handoverQty: 2025 }, true))
+    check('… a production manager changes it', ok2.code === 'DONE', ok2)
+  })
+  await scenario(tx, 'heldout', async () => {
+    const mo = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: moId }, include: { steps: true } })
+    const fusing = mo.steps.find((s) => s.name === 'Fusing')!
+    const stitching = mo.steps.find((s) => s.name === 'Stitching')!
+    const card = await tx.processTransfer.findFirstOrThrow({ where: { transferNumber: 'FUS/2627-MO0001/01' }, include: { lines: true } })
+    const lines = card.lines.map((l) => ({ bundleId: l.bundleId, qty: l.dispatchedQty }))
+    const moLineId = (await tx.productionBundle.findUniqueOrThrow({ where: { id: lines[0].bundleId } })).moLineId
+    await tx.materialRequisitionLine.update({ where: { id: b18.id }, data: { issuedQty: 1080 } })
+    await floor.cancelTransfer(tx, card.id, 'Going to an outside unit instead (check)', user.id)
+    const unit = await tx.supplier.findFirstOrThrow({ where: { isActive: true } as never, select: { id: true } })
+    await tx.supplier.update({ where: { id: unit.id }, data: { isJobWorker: true } })
+    await tx.mOStep.update({ where: { id: stitching.id }, data: { ratePerPiece: 12 } })
+    await tx.floorChallanValue.create({ data: { moLineId, fromStepId: fusing.id, valuePerPiece: 410, askedById: user.id, approvedById: user.id, approvedAt: new Date(), note: 'check' } as never })
+    await floor.dispatch(tx, moId, floor.dispatchSchema.parse({ fromStepId: fusing.id, toStepId: stitching.id, vendorId: unit.id, lines, trims: [{ mrLineId: b18.id, qty: 90, suggested: 1080 }] }), user.id)
+    const r = await tried(() => change({ handoverQty: 990 }))
+    check('90 buttons with an outside unit on its card: refused until they come back', r.code === 'HELD_OUTSIDE' && /90/.test(r.message), r)
+  })
+  await scenario(tx, 'bomdraft', async () => {
+    await tx.materialRequisitionLine.update({ where: { id: b18.id }, data: { issuedQty: 1080 } })
+    const moLines = await tx.mOLine.findMany({ where: { moId }, select: { bomId: true } })
+    const drafts = () => tx.bOM.count({ where: { status: 'DRAFT', style: { code: 'LDCM-SHT-2601' } } })
+    const before = await drafts()
+    const out = await change({ handoverQty: 1080, alsoBom: true })
+    const draft = out.draft ? await tx.bOM.findUniqueOrThrow({ where: { id: out.draft.id }, include: { lines: { include: { componentItem: { select: { code: true } } } } } }) : null
+    const line = (code: string) => draft?.lines.find((l) => l.componentItem.code === code)
+    check('"Also update the BOM": a new draft version, its 18L button for Kaj Button', !!draft && out.draft!.created && draft.status === 'DRAFT' && line('BUT-001/18L-WT')?.departmentId === kaj.departmentId && line('BUT-001/18L-WT')?.stageOperationId === kaj.id && (await drafts()) === before + 1, { version: out.draft?.version })
+    const g = (code: string) => line(code)?.materialGroup
+    check('… each material on its own (the three fabric colours together), not everything under one material', g('FAB-002/WT') === g('FAB-002/YL') && g('FAB-002/YL') === g('FAB-002/BL') && new Set(['FAB-002/WT', 'BUT-001/18L-WT', 'BUT-001/14L-WT', 'TRI-015', 'RAW-001', 'PAC-001', 'PAC-002'].map(g)).size === 7, draft?.lines.map((l) => `${l.componentItem.code}:${l.materialGroup}`))
+    check('… running orders keep their own BOM version: MO0001 still on its old one', (await tx.mOLine.findMany({ where: { moId }, select: { bomId: true } })).every((l, i) => l.bomId === moLines[i].bomId && l.bomId !== draft?.id))
+    // A second change with the box ticked goes into the same draft.
+    const second = await proc.changeMaterialProcess(
+      tx,
+      moId,
+      proc.changeProcessSchema.parse({ itemId: b14.itemId, bomDepartmentId: dept.id, operationId: kaj.id, reason: 'Buttons are put on at Kaj Button', alsoBom: true, handoverQty: 0 }),
+      { id: user.id, mayApprove: false },
+    )
+    const d14 = await tx.bOMLine.findFirst({ where: { bomId: draft!.id, componentItem: { code: 'BUT-001/14L-WT' } }, select: { departmentId: true } })
+    check('… a second change goes into that draft, no second draft', second.draft?.id === draft?.id && !second.draft?.created && (await drafts()) === before + 1 && d14?.departmentId === kaj.departmentId, second.draft)
+  })
+}
+
 async function database() {
   const { prisma } = await import('../packages/database/src/index')
   const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`
@@ -348,6 +474,7 @@ async function database() {
         await workChecks(tx, mo.id)
         await closeChecks(tx, mo.id)
         await reportChecks(tx, mo.id)
+        await processChecks(tx, mo.id)
         throw ROLLBACK
       },
       { timeout: 300_000, maxWait: 30_000 },
