@@ -1353,6 +1353,9 @@ export function ProcessDialog({
                     ownership: r.theirs ? 'CUSTOMER_OWNED' : 'OWNED',
                     ownerCustomerId: r.theirs ? (r.l.ownerCustomer?.id ?? null) : null,
                     owner: r.theirs ? (r.l.ownerCustomer?.name ?? null) : null,
+                    // The lot it came in with: its stickers carry it, never a typed one.
+                    lotNo: stock.lotNo ?? null,
+                    lotLocked: !!stock.lotNo,
                     packType: stock.packType,
                     perPack: stock.perPack,
                     max: stock.qty,

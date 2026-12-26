@@ -18,6 +18,8 @@ export interface LooseStock {
   qty: number
   packType: string
   perPack: number | null
+  /** The lot it came in with: its stickers carry it. */
+  lotNo?: string | null
 }
 
 /** A sticker on a store's rack, oldest first, as GET /packages/pick lists them. */
@@ -259,7 +261,7 @@ export function IssueLines({
               </button>
             )}
             {mine.map((x) => (
-              <div key={x.warehouseId} className="space-y-1">
+              <div key={`${x.warehouseId}-${x.lotNo ?? ''}`} className="space-y-1">
                 <p className="warn-text flex items-start gap-1 text-[11px] leading-snug">
                   <AlertTriangle size={12} className="mt-px shrink-0" />
                   {fmt(x.qty)} {r.unit} in {x.store} {x.qty === 1 ? 'has' : 'have'} no sticker yet

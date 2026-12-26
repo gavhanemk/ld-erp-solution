@@ -78,7 +78,7 @@ export interface FulfilData {
    */
   stickers?: {
     bySticker: string[]
-    loose: Array<{ lineId: string; warehouseId: string; store: string; qty: number; packType: string; perPack: number | null }>
+    loose: Array<{ lineId: string; warehouseId: string; store: string; qty: number; packType: string; perPack: number | null; lotNo: string | null }>
   }
 }
 
