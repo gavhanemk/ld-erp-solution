@@ -296,9 +296,11 @@ export async function listDrafts(kind: string) {
   const rows = await prisma.openingStockDraft.findMany({ where: { kind, closedAt: null }, orderBy: { updatedAt: 'desc' }, take: 20 })
   const names = await userNames(rows.flatMap((r) => [r.createdById, r.updatedById]))
   return rows.map((r) => {
-    const d = (r.data ?? {}) as { rows?: Array<{ qty?: string }> }
-    const all = d.rows?.length ?? 0
-    const entered = (d.rows ?? []).filter((x) => (x.qty ?? '').trim() !== '').length
+    // The screen keeps the whole entry; its count sheet's rows are under `sheet` (a fabric's rolls count as entered).
+    const d = (r.data ?? {}) as { rows?: Array<{ qty?: string; rolls?: unknown[] }>; sheet?: { rows?: Array<{ qty?: string; rolls?: unknown[] }> } }
+    const rows = d.sheet?.rows ?? d.rows ?? []
+    const all = rows.length
+    const entered = rows.filter((x) => (x.qty ?? '').trim() !== '' || (x.rolls?.length ?? 0) > 0).length
     return { id: r.id, version: r.version, updatedAt: r.updatedAt, by: names.get(r.updatedById ?? r.createdById ?? '') ?? null, startedBy: names.get(r.createdById ?? '') ?? null, rows: all, entered }
   })
 }
