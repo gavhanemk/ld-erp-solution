@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { Loader2, Receipt } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { ProblemNote, useSaveAttempt } from './saveAttempt'
 import { Section } from '@/components/purchase/Section'
 import { StepInput } from '@/components/ui/StepInput'
 import type { JobWorkReturn } from './types'
@@ -14,6 +15,7 @@ export function ReturnBillDialog({ vendor, ret, onClose, onSaved }: { vendor: st
   const [billDate, setBillDate] = useState(ret.billDate?.slice(0, 10) ?? '')
   const [chargeQty, setChargeQty] = useState(String(ret.chargeQty))
   const [saving, setSaving] = useState(false)
+  const saveTry = useSaveAttempt()
   const [error, setError] = useState<string | null>(null)
   const blocker = !billNo.trim() ? 'Enter their bill number.' : null
 
@@ -44,7 +46,7 @@ export function ReturnBillDialog({ vendor, ret, onClose, onSaved }: { vendor: st
       subtitle={`For the return${ret.theirChallanNo ? ` on their challan ${ret.theirChallanNo}` : ''}: ${ret.accepted} accepted`}
       width="max-w-xl"
       primary={
-        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || !!blocker}>
+        <button type="button" className="btn-primary" onClick={(e) => saveTry.run(e, blocker, () => void save())} disabled={saving}>
           {saving ? <Loader2 size={15} className="animate-spin" /> : <Receipt size={15} />} Note the bill
         </button>
       }
@@ -53,7 +55,7 @@ export function ReturnBillDialog({ vendor, ret, onClose, onSaved }: { vendor: st
           Cancel
         </button>
       }
-      footerNote={blocker ? <span className="warn-text">{blocker}</span> : `₹${amount.toLocaleString('en-IN', { maximumFractionDigits: 2 })} before tax`}
+      footerNote={blocker ? <ProblemNote problem={blocker} tried={saveTry.tried} /> : `₹${amount.toLocaleString('en-IN', { maximumFractionDigits: 2 })} before tax`}
       error={error}
       onClose={onClose}
       busy={saving}

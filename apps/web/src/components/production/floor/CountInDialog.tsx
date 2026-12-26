@@ -101,7 +101,7 @@ export function CountInDialog({
           size: l.bundle.size?.code ?? null,
           line: null,
           available: l.dispatchedQty + l.excessQty - l.receivedQty - l.shortQty,
-          note: l.receivedQty ? `${l.receivedQty} of ${l.dispatchedQty} already counted` : null,
+          note: l.receivedQty ? `${l.receivedQty} of ${l.dispatchedQty} already received` : null,
         }))
         .filter((r) => r.available > 0),
     [transfer],
@@ -115,7 +115,7 @@ export function CountInDialog({
     () =>
       transfer.lines
         .filter((l) => l.dispatchedQty + l.excessQty - l.receivedQty - l.shortQty <= 0)
-        .map((l) => ({ id: l.id, code: l.bundle.code, size: l.bundle.size?.code ?? null, reason: 'Already counted in' })),
+        .map((l) => ({ id: l.id, code: l.bundle.code, size: l.bundle.size?.code ?? null, reason: 'Already received' })),
     [transfer],
   )
   const [close, setClose] = useState(false)
@@ -200,7 +200,7 @@ export function CountInDialog({
   const hurtMissing = damagedTotal > 0 && !loss.required && hurtWhy.trim().length < 3
   const hurtUnexplained = loss.required ? rows.find((r) => damagedOf(r.id) > 0 && !hurtReason[r.id]) : undefined
   const blocker = !total && !close
-    ? 'Enter what was counted in, or close it as short.'
+    ? 'Enter what was received, or close it as short.'
     : (sizeBlocker ??
       (hurtUnexplained
         ? `${hurtUnexplained.code}: say why the ${damagedOf(hurtUnexplained.id)} ${damagedOf(hurtUnexplained.id) === 1 ? 'piece is' : 'pieces are'} damaged.`
@@ -489,7 +489,7 @@ export function CountInDialog({
             }
           : {}),
       })
-      onSaved(res.message ?? 'Counted in.')
+      onSaved(res.message ?? 'Received.')
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not count it in.')
     } finally {
@@ -603,7 +603,7 @@ export function CountInDialog({
       `${pcs(shortBy)} still to come.`
     )
   ) : (
-    `All ${pcs(pending)} counted.`
+    `All ${pcs(pending)} received.`
   )
   const signed = (v: number) => (v > 0 ? `+${pcs(v)}` : v < 0 ? `−${pcs(-v)}` : '—')
 
@@ -614,12 +614,12 @@ export function CountInDialog({
       icon={ClipboardCheck}
       // Named for where the pieces are counted in. The card's number begins with the department that
       // sent it (FUS/… from Fusing), so on its own it read as if the count were at the sending end.
-      title={`Count in at ${transfer.toStep.name}`}
+      title={`Receive at ${transfer.toStep.name}`}
       subtitle={`Card ${transfer.transferNumber} from ${transfer.fromStep.name} · ${moNumber} · sent ${formatDate(transfer.dispatchDate)}${transfer.issuedBy ? ` by ${transfer.issuedBy}` : ''}`}
       width={sizing ? 'max-w-4xl' : 'max-w-3xl'}
       primary={
         <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving} title={blocker ?? undefined}>
-          {saving ? <Loader2 size={15} className="animate-spin" /> : <ClipboardCheck size={15} />} Count in {total ? `${pcs(total)} pcs` : ''}
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <ClipboardCheck size={15} />} Receive{total ? ` · ${pcs(total)} pcs` : ''}
         </button>
       }
       footer={
@@ -653,13 +653,13 @@ export function CountInDialog({
       busy={saving}
     >
       {/* Who counted, when, and whether more is coming — first, as the sending window has its own. */}
-      <Section icon={ClipboardCheck} title={`Counting in at ${transfer.toStep.name}`}>
+      <Section icon={ClipboardCheck} title={`Receiving at ${transfer.toStep.name}`}>
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="block">
-            <span className="form-label">Counted on</span>
+            <span className="form-label">Received on</span>
             <input type="date" className="form-input" value={date} onChange={(e) => setDate(e.target.value)} />
           </label>
-          <EmployeeField label="Received by" value={receivedById} onChange={setReceivedById} placeholder="Who counted them" />
+          <EmployeeField label="Received by" value={receivedById} onChange={setReceivedById} placeholder="Who received them" />
           <ContractorField stepId={transfer.toStep.id} value={contractorId} onChange={setContractorId} />
           <label className="block">
             <span className="form-label">Note</span>
@@ -669,13 +669,13 @@ export function CountInDialog({
         <label className="mt-3 flex items-start gap-2 text-xs">
           <input type="checkbox" className="accent-primary mt-0.5" checked={close} onChange={(e) => setClose(e.target.checked)} />
           <span>
-            Nothing more is coming on this card. What has not been counted in is <strong>short</strong>, and waits to be settled — found later, never sent, or written off by a manager.
+            Nothing more is coming on this card. What has not been received is <strong>short</strong>, and waits to be settled — found later, never sent, or written off by a manager.
           </span>
         </label>
       </Section>
       <Section
         icon={Boxes}
-        title="Counted at the desk"
+        title="Received at the desk"
         actions={
           offerSizes ? (
             sizing ? (
@@ -946,7 +946,7 @@ export function CountInDialog({
           availableLabel="Pending pcs"
           fill={{ label: 'As sent', column: 'qty' }}
           allowOver
-          empty="Everything on this card has been counted in."
+          empty="Everything on this card has been received."
           extraColumns={[...sizeColumns, ...whyColumns]}
           // Each bundle checked off as it is scanned (R20–R22): it starts at what was sent, so a scan only marks it.
           scan={{ moId, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card', unavailable, onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: transfer.toStep.name }}
@@ -1009,7 +1009,7 @@ export function CountInDialog({
               <span className="text-destructive mt-1 block text-[11px] font-medium">Say what was wrong, in a few words.</span>
             ) : (
               <span className="text-muted-foreground mt-1 block text-[11px]">
-                They are counted in and put among the damaged at {transfer.toStep.name}: decide there — rework, B-grade or write off.
+                They are received and put among the damaged at {transfer.toStep.name}: decide there — rework, B-grade or write off.
               </span>
             )}
           </label>

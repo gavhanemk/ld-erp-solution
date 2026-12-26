@@ -2,7 +2,7 @@
 // S.dest = destination step name; S.unit = outside unit (optional); S.rate; S.caption.
 if (S.caption) await h.say(S.caption)
 let d = h.dlg()
-if (!/Process transfer from/.test(await d.innerText())) { await d.getByRole('button', { name: /^Send to / }).first().click(); await h.sleep(1200); d = h.dlg() }
+if (!/Send from /.test(await d.innerText())) { await d.getByRole('button', { name: /^Send to / }).first().click(); await h.sleep(1200); d = h.dlg() }
 const card = d.getByRole('button').filter({ hasText: new RegExp('^' + S.dest) }).first()
 if (await card.count()) { await card.click(); await h.beat(800) }
 if (S.unit) {

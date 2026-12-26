@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react'
 import { Boxes, Droplets, Loader2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { ProblemNote, useSaveAttempt } from './saveAttempt'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { allScanned, BundleQtyTable, capturedNow, type QtyValues } from './BundleQtyTable'
@@ -38,6 +39,7 @@ export function StartWashLotDialog({ flow, step, onClose, onSaved }: { flow: Flo
   // How each bundle was added — scanned, picked on the screen, typed — saved with it (24 Dec 2026).
   const added = useAddedHow()
   const [saving, setSaving] = useState(false)
+  const saveTry = useSaveAttempt()
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
 
@@ -79,8 +81,8 @@ export function StartWashLotDialog({ flow, step, onClose, onSaved }: { flow: Flo
       subtitle={`${flow.mo.moNumber} · the bundles washed together, each keeping its own sticker`}
       width="max-w-3xl"
       primary={
-        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || !!blocker}>
-          {saving ? <Loader2 size={15} className="animate-spin" /> : <Droplets size={15} />} Start{chosen.length ? ` with ${chosen.length} ${chosen.length === 1 ? 'bundle' : 'bundles'}` : ''}
+        <button type="button" className="btn-primary" onClick={(e) => saveTry.run(e, blocker, () => void save())} disabled={saving}>
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Droplets size={15} />} Start lot{pieces ? ` · ${pcs(pieces)} pcs` : ''}
         </button>
       }
       footer={
@@ -88,7 +90,7 @@ export function StartWashLotDialog({ flow, step, onClose, onSaved }: { flow: Flo
           Cancel
         </button>
       }
-      footerNote={blocker ? <span className="warn-text">{blocker}</span> : `${pcs(pieces)} into the wash.`}
+      footerNote={blocker ? <ProblemNote problem={blocker} tried={saveTry.tried} /> : `${pcs(pieces)} into the wash.`}
       error={error}
       onClose={onClose}
       busy={saving}
@@ -127,7 +129,7 @@ export function StartWashLotDialog({ flow, step, onClose, onSaved }: { flow: Flo
           onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
           availableLabel="Available pcs"
           fill={{ label: 'All of them', column: 'in' }}
-          empty={`No bundle is in hand at ${step.name}${where ? ' with that unit' : ''} outside a lot. Count in what was sent here first.`}
+          empty={`No bundle is in hand at ${step.name}${where ? ' with that unit' : ''} outside a lot. Receive what was sent here first.`}
           scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this wash lot', onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: step.name }}
         />
       </Section>

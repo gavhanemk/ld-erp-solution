@@ -41,7 +41,7 @@ import { SplitBundleDialog } from './SplitBundleDialog'
 import { WorkCardButton } from './WorkCardButton'
 import { sendsFromHand } from './useFlow'
 import { transferStatus } from './transferStatus'
-import { bundleShort, isCheck, pcs, revisedQty, sizeMovesText, type FlowStep, type FlowTransfer, type JobCardDetail, type JobWorkReturn, type LogEntry } from './types'
+import { bundleShort, isCheck, pcs, revisedQty, sizeMovesText, type FlowStep, type FlowTransfer, type JobCardDetail, type JobWorkReturn, type LogEntry, type SheetIntent } from './types'
 import { BundleTable, type SheetPiece } from './BundleTable'
 import { PieceList } from './PieceList'
 
@@ -60,7 +60,7 @@ type Open =
   | { kind: 'settle'; transfer: FlowTransfer }
   | { kind: 'work' }
   | { kind: 'send' }
-  | { kind: 'decide'; from?: 'SHORT' }
+  | { kind: 'decide'; from?: 'SHORT' | 'REJECTED'; repair?: NonNullable<SheetIntent['repair']> }
   | { kind: 'rework' }
   | { kind: 'return'; jwoId: string }
   | { kind: 'sendBack'; jwoId: string }
@@ -175,7 +175,7 @@ export function sheetRows(d: JobCardDetail, step: FlowStep): SheetRow[] {
 const UNDOABLE = ['PROCESS', 'DECIDE', 'REWORK_DONE', 'VENDOR_RETURN', 'SETTLE']
 const EVENT_LABEL: Record<string, string> = {
   OPENING: 'Opening stock',
-  RECEIVE: 'Counted in',
+  RECEIVE: 'Received',
   EXCESS: 'Counted over',
   SETTLE: 'Short settled',
   PROCESS: 'Work recorded',
@@ -190,8 +190,8 @@ const EVENT_LABEL: Record<string, string> = {
   RECUT: 'Recut from an end-bit',
 }
 
-export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: FlowStep; onChanged: (message: string) => void }) {
-  const [open, setOpen] = useState<Open | null>(null)
+export function StageSheet({ d, step, onChanged, intent }: { d: JobCardDetail; step: FlowStep; onChanged: (message: string) => void; intent?: SheetIntent }) {
+  const [open, setOpen] = useState<Open | null>(intent?.repair ? { kind: 'decide', from: 'REJECTED', repair: intent.repair } : null)
   const [sizeId, setSizeId] = useState<string>('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -326,13 +326,13 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
       key: t.id,
       text: (
         <>
-          Count in <span className="font-mono text-xs">{t.transferNumber}</span> from {t.fromStep.name}: {pcs(sent)} pcs in {t.lines.length} {t.lines.length === 1 ? 'bundle' : 'bundles'}
+          Receive <span className="font-mono text-xs">{t.transferNumber}</span> from {t.fromStep.name}: {pcs(sent)} pcs in {t.lines.length} {t.lines.length === 1 ? 'bundle' : 'bundles'}
           {got ? `, ${pcs(got)} counted so far` : ''}
           <span className="text-muted-foreground"> — sent {formatDate(t.dispatchDate)}{t.issuedBy ? ` by ${t.issuedBy}` : ''}</span>
         </>
       ),
       actions: [
-        ...(mayCreate ? [{ label: 'Count in', icon: ClipboardCheck, primary: true, onClick: () => setOpen({ kind: 'count', transfer: t }) }] : []),
+        ...(mayCreate ? [{ label: 'Receive', icon: ClipboardCheck, primary: true, onClick: () => setOpen({ kind: 'count', transfer: t }) }] : []),
         { label: 'Print', icon: Printer, onClick: () => openWindow(`/print/transfer/${t.id}`) },
       ],
     })
@@ -372,7 +372,7 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
   if ((f?.waiting ?? 0) > 0) {
     steps.push({
       key: 'ready',
-      text: `${pcs(f!.waiting)} pcs ${check ? 'passed' : 'done'} and ready ${step.last ? 'to go into finished goods' : next ? `to send on to ${next.name}` : 'to send on'}`,
+      text: `${pcs(f!.waiting)} pcs ${check ? 'good' : 'done'} and ready ${step.last ? 'to go into finished goods' : next ? `to send on to ${next.name}` : 'to send on'}`,
       actions: step.last
         ? [packAction(true)]
         : mayCreate && sendOn
@@ -387,7 +387,7 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
     steps.push({
       key: 'decide',
       tone: 'warn',
-      text: `${pcs(toDecide)} pcs ${check ? 'failed or damaged' : 'damaged'} — decide: rework, B-grade or write off${jwos.some((j) => j.status === 'OPEN') ? ', or send back to the unit' : ''}`,
+      text: `${pcs(toDecide)} pcs ${check ? 'rejected or damaged' : 'damaged'} — decide: rework, B-grade or write off${jwos.some((j) => j.status === 'OPEN') ? ', or send back to the unit' : ''}`,
       actions: [
         ...(mayEdit ? [{ label: 'Decide', icon: Gavel, onClick: () => setOpen({ kind: 'decide' }) }] : []),
         ...(mayCreate && jwos.some((j) => j.status === 'OPEN') ? [{ label: 'Back to the unit', icon: Undo2, onClick: () => setOpen({ kind: 'sendBack', jwoId: jwos.find((j) => j.status === 'OPEN')!.id }) }] : []),
@@ -460,9 +460,9 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
             ...(sizesChanged ? [{ label: 'Revised (size changes)', of: (id: string) => revisedQty(sizes.find((z) => z.id === id) ?? { qty: 0 }), tone: 'muted' as const }] : []),
             { label: outside ? 'Sent to unit' : 'Received (in)', of: (id) => fig(id)?.received ?? 0 },
             ...(changedHere ? [{ label: 'Size changed here', of: (id: string) => (fig(id)?.sizeIn ?? 0) - (fig(id)?.sizeOut ?? 0), signed: true, tone: 'primary' as const }] : []),
-            { label: check ? 'Passed' : 'Processed', of: (id) => fig(id)?.completed ?? 0, tone: 'primary' },
+            { label: check ? 'Good' : 'Processed', of: (id) => fig(id)?.completed ?? 0, tone: 'primary' },
             { label: step.last ? 'Into finished goods' : 'Sent on', of: (id) => (step.last ? fig(id)?.packed ?? 0 : fig(id)?.sentOn ?? 0) },
-            { label: check ? 'Failed / damaged' : 'Damaged', of: (id) => (fig(id)?.damaged ?? 0) + (fig(id)?.rejected ?? 0), tone: 'warn' },
+            { label: check ? 'Rejected / damaged' : 'Damaged', of: (id) => (fig(id)?.damaged ?? 0) + (fig(id)?.rejected ?? 0), tone: 'warn' },
             { label: outside ? 'With the unit' : 'In hand (balance)', of: (id) => (outside ? fig(id)?.atVendor ?? 0 : (fig(id)?.inHand ?? 0) + (fig(id)?.waiting ?? 0)) },
             { label: 'On the way here', of: (id) => fig(id)?.inTransit ?? 0, tone: 'muted' },
           ]}
@@ -591,13 +591,13 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
                   <th>Bundle no.</th>
                   <th>Size</th>
                   <th style={{ textAlign: 'right' }}>In</th>
-                  <th style={{ textAlign: 'right' }}>{check ? 'Passed' : 'Processed'}</th>
+                  <th style={{ textAlign: 'right' }}>{check ? 'Good' : 'Processed'}</th>
                   <th style={{ textAlign: 'right' }}>Out</th>
                   <th style={{ textAlign: 'right' }} className="warn-text">
-                    {check ? 'Failed / damaged' : 'Damaged'}
+                    {check ? 'Rejected / damaged' : 'Damaged'}
                   </th>
                   {sizeStep && <th>Size change</th>}
-                  <th style={{ textAlign: 'right' }}>Balance</th>
+                  <th style={{ textAlign: 'right' }}>Pending</th>
                   <th>Sign</th>
                   <th>Document</th>
                   <th />
@@ -671,7 +671,7 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
                     <p className="text-muted-foreground mt-0.5 text-xs tabular-nums">
                       Sent {pcs(j.sent)}
                       {j.sentForRework ? ` (+${pcs(j.sentForRework)} to put right)` : ''} · accepted {pcs(j.accepted)}
-                      {j.rejected ? ` · failed ${pcs(j.rejected)}` : ''}
+                      {j.rejected ? ` · rejected ${pcs(j.rejected)}` : ''}
                       {j.damaged ? ` · damaged ${pcs(j.damaged)}` : ''} · <span className={j.held ? 'text-foreground font-medium' : ''}>they hold {pcs(j.held)}</span> · charged ₹
                       {j.charged.toLocaleString('en-IN')}
                       {j.billed ? ` · billed ₹${j.billed.toLocaleString('en-IN')}` : ''} ·{' '}
@@ -719,7 +719,7 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
                       <div key={r.eventId} className="text-muted-foreground flex flex-wrap items-center justify-between gap-2 text-xs">
                         <span>
                           {formatDate(r.date)} back{r.theirChallanNo ? ` on their challan ${r.theirChallanNo}` : ''}: {pcs(r.accepted)} accepted
-                          {r.rejected ? `, ${pcs(r.rejected)} failed` : ''}
+                          {r.rejected ? `, ${pcs(r.rejected)} rejected` : ''}
                           {r.damaged ? `, ${pcs(r.damaged)} damaged` : ''} · ₹{r.amount.toLocaleString('en-IN')}
                           {r.billNo ? ` · bill ${r.billNo}` : ''}
                         </span>
@@ -795,7 +795,7 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
           }}
         />
       )}
-      {open?.kind === 'decide' && <DecideDialog flow={d} stepId={step.id} start={open.from} onClose={() => setOpen(null)} onSaved={done} />}
+      {open?.kind === 'decide' && <DecideDialog flow={d} stepId={step.id} start={open.from} repair={open.repair} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'rework' && <ReworkDoneDialog flow={d} stepId={step.id} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'return' && <VendorReturnDialog flow={d} jobWorkOrderId={open.jwoId} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'sendBack' && (

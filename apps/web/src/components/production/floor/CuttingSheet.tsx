@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { AlertTriangle, Ban, Boxes, CalendarDays, FileSpreadsheet, PackageOpen, Pencil, Printer, Ruler, Scissors, Send, Users } from 'lucide-react'
+import { AlertTriangle, BadgeCheck, Ban, Boxes, CalendarDays, FileSpreadsheet, PackageOpen, Pencil, Printer, Ruler, Scissors, Send, Users } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
@@ -13,8 +13,9 @@ import { CutterIssueDialog } from './CutterIssueDialog'
 import { ReceiveCutDialog } from './ReceiveCutDialog'
 import { LayFabricDialog } from './LayFabricDialog'
 import { SendOnDialog } from './SendOnDialog'
+import { ConfirmStickersDialog } from './ConfirmStickersDialog'
 import { MoDetailsDialog } from '../MoDetailsDialog'
-import { fabricName, fabricQty, fabricRecordLines, pcs, type FlowStep, type JobCardCutting, type JobCardDetail } from './types'
+import { fabricName, fabricQty, fabricRecordLines, pcs, type FlowStep, type JobCardCutting, type JobCardDetail, type SheetIntent } from './types'
 
 /**
  * The cutting sheet of one job card: what the order wants by size, what has
@@ -29,7 +30,9 @@ import { fabricName, fabricQty, fabricRecordLines, pcs, type FlowStep, type JobC
  */
 
 type Open =
-  | { kind: 'issue' }
+  | { kind: 'issue'; replace?: NonNullable<SheetIntent['replace']> }
+  /** Confirm the stickers by scanning them once stuck on (Step 1, 24 Dec 2026). */
+  | { kind: 'confirm' }
   /** Its one Receive cut window: by roll, in total, or with other colours cut together (ReceiveCutDialog). */
   | { kind: 'receive'; issue: JobCardCutting }
   | { kind: 'send' }
@@ -63,8 +66,8 @@ const m3 = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 }
 const openWindow = (url: string) => window.open(url, '_blank', 'noopener')
 const day = (iso: string) => iso.slice(0, 10)
 
-export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: FlowStep; onChanged: (message: string) => void }) {
-  const [open, setOpen] = useState<Open | null>(null)
+export function CuttingSheet({ d, step, onChanged, intent }: { d: JobCardDetail; step: FlowStep; onChanged: (message: string) => void; intent?: SheetIntent }) {
+  const [open, setOpen] = useState<Open | null>(intent?.replace ? { kind: 'issue', replace: intent.replace } : null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [tab, setTab] = useState<'sizes' | 'lays' | 'days'>('sizes')
@@ -126,6 +129,8 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
     }
   }
 
+  // Bundles whose sticker is not confirmed yet (Step 1): they are scanned before they can be sent.
+  const toConfirm = d.bundles.filter((b) => !b.cancelled && !b.confirmed).length
   const done = (message: string) => {
     setOpen(null)
     onChanged(message)
@@ -369,9 +374,16 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
             ))}
           </div>
           {d.bundles.length > 0 && (
-            <button type="button" className="btn-ghost my-1.5 h-7 px-2.5 text-xs" onClick={() => openWindow(`/print/bundles?mo=${d.mo.id}&line=${d.card.moLineId}`)}>
-              <Boxes size={13} /> All {d.bundles.length} bundle stickers
-            </button>
+            <div className="flex items-center gap-1">
+              <button type="button" className="btn-ghost my-1.5 h-7 px-2.5 text-xs" onClick={() => openWindow(`/print/bundles?mo=${d.mo.id}&line=${d.card.moLineId}`)}>
+                <Boxes size={13} /> All {d.bundles.length} bundle stickers
+              </button>
+              {mayCreate && (
+                <button type="button" className={`my-1.5 h-7 px-2.5 text-xs ${toConfirm ? 'btn-secondary' : 'btn-ghost'}`} onClick={() => setOpen({ kind: 'confirm' })}>
+                  <BadgeCheck size={13} /> {toConfirm ? `Confirm stickers (${toConfirm} to scan)` : 'Stickers confirmed'}
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -545,7 +557,15 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
         </div>
       </section>
 
-      {open?.kind === 'issue' && <CutterIssueDialog d={d} onClose={() => setOpen(null)} onSaved={done} />}
+      {open?.kind === 'issue' && <CutterIssueDialog d={d} replaces={open.replace} onClose={() => setOpen(null)} onSaved={done} />}
+      {open?.kind === 'confirm' && (
+        <ConfirmStickersDialog
+          moId={d.mo.id}
+          title={`${d.mo.moNumber} · ${d.card.jobCardNumber}`}
+          bundles={d.bundles}
+          onClose={(n) => (n ? done(`${n} ${n === 1 ? 'sticker' : 'stickers'} confirmed.`) : setOpen(null))}
+        />
+      )}
       {open?.kind === 'edit' && <MoDetailsDialog moId={d.mo.id} issueId={open.issue.id} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'details' && <MoDetailsDialog moId={d.mo.id} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'fabric' && <LayFabricDialog lay={open.issue} onClose={() => setOpen(null)} onSaved={done} />}

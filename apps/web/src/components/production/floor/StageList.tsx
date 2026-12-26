@@ -50,7 +50,7 @@ export function whatWaits(r: StageRow): Array<{ text: string; tone: Tone }> {
   const f = r.figures
   const out: Array<{ text: string; tone: Tone }> = []
   const check = r.stage === 'QC'
-  if (r.toCountIn) out.push({ text: `${r.toCountIn} ${r.toCountIn === 1 ? 'transfer' : 'transfers'} from ${r.from.join(' / ') || 'the stage before'} to count in (${pcs(f.inTransit)} pcs)`, tone: 'act' })
+  if (r.toCountIn) out.push({ text: `${r.toCountIn} ${r.toCountIn === 1 ? 'transfer' : 'transfers'} from ${r.from.join(' / ') || 'the stage before'} to receive (${pcs(f.inTransit)} pcs)`, tone: 'act' })
   if (r.stage === 'CUTTING') {
     const left = Math.max(0, r.card.line.totalQty - f.completed - r.withCutters)
     if (r.withCutters) out.push({ text: `${pcs(r.withCutters)} pcs with cutting contractors — receive them when cut`, tone: 'info' })
@@ -61,8 +61,8 @@ export function whatWaits(r: StageRow): Array<{ text: string; tone: Tone }> {
     if (f.inHand && r.step.execution !== 'OUTSOURCED') {
       out.push({ text: check ? `${pcs(f.inHand)} pcs to check` : `${pcs(f.inHand)} pcs here to work on, then send to ${r.next?.name ?? 'finished goods'}`, tone: 'act' })
     }
-    if (f.waiting) out.push({ text: `${pcs(f.waiting)} pcs ${check ? 'passed' : 'done'}, ready to ${r.step.last ? 'go into finished goods' : `send on to ${r.next?.name ?? 'the next stage'}`}`, tone: 'act' })
-    if (f.damagedNow + f.rejectedNow) out.push({ text: `${pcs(f.damagedNow + f.rejectedNow)} pcs ${check ? 'failed or damaged' : 'damaged'} — decide what happens to them`, tone: 'warn' })
+    if (f.waiting) out.push({ text: `${pcs(f.waiting)} pcs ${check ? 'good' : 'done'}, ready to ${r.step.last ? 'go into finished goods' : `send on to ${r.next?.name ?? 'the next stage'}`}`, tone: 'act' })
+    if (f.damagedNow + f.rejectedNow) out.push({ text: `${pcs(f.damagedNow + f.rejectedNow)} pcs ${check ? 'rejected or damaged' : 'damaged'} — decide what happens to them`, tone: 'warn' })
     if (f.inRework) out.push({ text: `${pcs(f.inRework)} pcs in rework`, tone: 'warn' })
     if (f.short) out.push({ text: `${pcs(f.short)} pcs short on a transfer — settle it`, tone: 'warn' })
   }
@@ -87,7 +87,7 @@ function columnsOf(stage: Stage): Array<{ label: string; of: (r: StageRow) => nu
   }
   return [
     { label: 'Received', of: (r) => r.figures.received },
-    { label: stage === 'QC' ? 'Passed' : 'Processed', of: (r) => r.figures.completed },
+    { label: stage === 'QC' ? 'Good' : 'Processed', of: (r) => r.figures.completed },
     { label: 'Sent on', of: (r) => r.figures.sentOn + r.figures.packed },
     { label: 'Damaged', of: (r) => r.figures.damaged + r.figures.rejected, warn: true },
     { label: 'Here now', of: (r) => (r.step.execution === 'OUTSOURCED' ? r.figures.atVendor : r.figures.inHand + r.figures.waiting) },

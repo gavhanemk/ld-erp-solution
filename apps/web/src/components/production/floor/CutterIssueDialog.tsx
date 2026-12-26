@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { Layers, Loader2, Scissors, X } from 'lucide-react'
-import { api, ApiError, can } from '@/lib/api'
+import { mayReplaceCutRole, REPLACE_CUT_WHO } from '@ld-erp/shared'
+import { api, ApiError, can, currentUser } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -62,7 +63,19 @@ function ratioBySize(ratio: string, codes: string[]): Record<string, number> | n
   return out
 }
 
-export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; onClose: () => void; onSaved: (message: string) => void }) {
+export function CutterIssueDialog({
+  d,
+  replaces,
+  onClose,
+  onSaved,
+}: {
+  d: JobCardDetail
+  /** A replacement cut (Step 6): a bundle's rejected pieces cut again — its size, these pieces, a production manager's. */
+  replaces?: { bundleId: string; qty: number }
+  onClose: () => void
+  onSaved: (message: string) => void
+}) {
+  const replacing = replaces ? d.bundles.find((b) => b.id === replaces.bundleId) : undefined
   const cutting = d.steps.find((s) => s.kind === 'CUTTING')
   // The routing's cutting contractor, if it names one: who usually gets the lay.
   const routed = cutting?.contractor?.name ?? null
@@ -77,9 +90,10 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
   // This colour's own fabrics (a colour-wise BOM), and a manager's reason for cutting it from another.
   const [cutLine, setCutLine] = useState<CutLine | null>(null)
   const [overrideReason, setOverrideReason] = useState('')
-  const [qty, setQty] = useState<Record<string, string>>({})
+  const [qty, setQty] = useState<Record<string, string>>(() => (replacing?.size && replaces ? { [replacing.size.id]: String(replaces.qty) } : {}))
   // The sizes follow ratio × layers until someone types a size's pieces by hand.
-  const [byHand, setByHand] = useState(false)
+  // A replacement cut's pieces are set: the ratio does not fill them.
+  const [byHand, setByHand] = useState(!!replaces)
   // Issue pressed with something missing: said at the box it belongs to (the save is never silently greyed out).
   const [tried, setTried] = useState(false)
   // The rolls handed over with the lay, ticked (22 Dec 2026, the owner: scanned once already, at the store's issue —
@@ -179,7 +193,8 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
       (d.line?.sizes ?? []).map((z) => {
         const cut = d.sizeFigures[z.id]?.find((f) => f.stepId === cutting?.id)?.completed ?? 0
         const withCutters = d.cuttings.filter((c) => c.status === 'IN_PROGRESS').reduce((s, c) => s + Number(c.plannedBreakup?.[z.id] ?? 0), 0)
-        return { ...z, cut, withCutters, left: Math.max(0, z.qty - cut - withCutters) }
+        // A replacement cut may take its size over the order by the pieces it replaces.
+        return { ...z, cut, withCutters, left: Math.max(0, z.qty - cut - withCutters) + (replacing?.size?.id === z.id && replaces ? replaces.qty : 0) }
       }),
     [d, cutting?.id],
   )
@@ -187,11 +202,21 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
   const total = sizes.reduce((s, z) => s + n(qty[z.id]), 0)
   const over = sizes.find((z) => n(qty[z.id]) > z.left)
   const manager = can('production', 'approve')
+  // Replacing rejected pieces (Step 6): also Operations, the Store Manager and the admins (the owner, 24 Dec 2026).
+  const mayReplace = manager || mayReplaceCutRole((currentUser() as { role?: string; superAdmin?: boolean } | null)?.role) || !!(currentUser() as { superAdmin?: boolean } | null)?.superAdmin
   const picked = fabrics.find((f) => f.itemId === fabricItemId)
   // A colour-wise BOM: the colour's own fabric issued, the fabric its own (or a manager's reason), no more given than is left.
   const ownIssued = !cutLine?.ownFabrics || fabrics.some((f) => cutLine.ownFabrics!.includes(f.itemId) && f.issued > 0)
   const overGiven = !!cutLine?.ownFabrics && !!picked && picked.free != null && Number(fabricGiven) > picked.free + 1e-9
-  const blocker = !d.materials.issued
+  const wrongReplace =
+    replaces && replacing ? sizes.some((z) => (z.id === replacing.size?.id ? n(qty[z.id]) !== replaces.qty : n(qty[z.id]) > 0)) : false
+  const blocker = replaces && !mayReplace
+    ? `Replacing rejected pieces cuts more than the order plans, so it is for ${REPLACE_CUT_WHO}.`
+    : replaces && !replacing
+      ? 'That bundle is not on this work card.'
+      : wrongReplace
+        ? `A replacement cut is ${replaces!.qty} pcs of size ${replacing!.size?.code ?? ''} only.`
+        : !d.materials.issued
     ? 'The order’s materials have not been issued yet.'
     : !ownIssued && !(notOwnFabric(cutLine, picked) && overrideReason.trim())
       ? `${cutLine!.color}’s fabric (${cutLine!.ownFabricCodes.join(', ')}) has not been issued to the order yet.`
@@ -230,6 +255,7 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
         ...(notOwnFabric(cutLine, picked) && overrideReason.trim() ? { fabricOverrideReason: overrideReason.trim() } : {}),
         planned: sizes.map((z) => ({ sizeId: z.id, qty: n(qty[z.id]) })).filter((z) => z.qty > 0),
         allowExcess: allowExcess && manager,
+        ...(replaces ? { replaces: { bundleId: replaces.bundleId, qty: replaces.qty } } : {}),
         notes: notes.trim() || null,
       })
       onSaved(res.message ?? 'Issued.')
@@ -275,7 +301,7 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
   return (
     <FormFrame
       icon={Scissors}
-      title="Issue to cutting contractor"
+      title={replaces ? 'Cut again: replace rejected pieces' : 'Issue to cutting contractor'}
       subtitle={`${d.card.jobCardNumber} · ${d.line?.style.code} ${d.line?.color}`}
       // As wide as the cutting sheet it opens over (22 Dec 2026, the owner).
       width="max-w-7xl"
@@ -508,6 +534,11 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
       </Section>
 
       <Section icon={Scissors} title="Pieces to cut, by size">
+        {replaces && replacing && (
+          <p className="warn-text mb-3 text-sm" data-replacing>
+            Replacing {replaces.qty} rejected {replaces.qty === 1 ? 'piece' : 'pieces'} of {replacing.code}, size {replacing.size?.code ?? '—'}. The new bundle gets its own number and a link to {replacing.code}, whose pieces stay rejected.
+          </p>
+        )}
         {/* The lay's plan first: ratio × layers fills the sizes below (a size typed by hand stays). */}
         <div className="mb-3 grid grid-cols-1 items-start gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-12">
           <label className="block lg:col-span-3">

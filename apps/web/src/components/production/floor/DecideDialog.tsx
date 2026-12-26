@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react'
 import { Boxes, Gavel, Loader2 } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { ProblemNote, useSaveAttempt } from './saveAttempt'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { allScanned, BundleQtyTable, capturedNow, overRows, type QtyValues } from './BundleQtyTable'
@@ -25,13 +26,14 @@ import { isCheck, newClientKey, pcs, type Bucket, type Flow } from './types'
 type From = 'DAMAGED' | 'REJECTED' | 'DONE' | 'SHORT'
 type To = 'REWORK' | 'B_GRADE' | 'SCRAPPED' | 'DONE' | 'WIP' | 'DAMAGED' | 'REJECTED'
 
-const FROM_LABEL: Record<From, string> = { DAMAGED: 'Damaged', REJECTED: 'Failed the check', DONE: 'Done, found faulty after all', SHORT: 'Short when counted here' }
+const FROM_LABEL: Record<From, string> = { DAMAGED: 'Damaged', REJECTED: 'Rejected at the check', DONE: 'Done, found faulty after all', SHORT: 'Short when received here' }
 const FROMS: From[] = ['DAMAGED', 'REJECTED', 'SHORT', 'DONE']
 
 export function DecideDialog({
   flow,
   stepId,
   start,
+  repair,
   onClose,
   onSaved,
 }: {
@@ -39,6 +41,8 @@ export function DecideDialog({
   stepId: string
   /** The pieces it opens on: the short, from the stage's "short when counted here". */
   start?: From
+  /** From the bundle's page (Step 6): its rejected pieces, to repair, by the stage that caused them when one is known. */
+  repair?: { bundleId: string; reworkStepId?: string | null }
   onClose: () => void
   onSaved: (message: string) => void
 }) {
@@ -68,21 +72,26 @@ export function DecideDialog({
       : from === 'DONE'
       ? [
           { value: 'DAMAGED', label: 'Damaged' },
-          ...(isCheck(step) ? [{ value: 'REJECTED' as To, label: 'Failed the check' }] : []),
+          ...(isCheck(step) ? [{ value: 'REJECTED' as To, label: 'Rejected at the check' }] : []),
         ]
       : [
-          { value: 'REWORK', label: 'Put right (rework)' },
+          { value: 'REWORK', label: 'Repair (put right)' },
           { value: 'B_GRADE', label: 'Set aside as B-grade' },
           ...(isCheck(step) ? [{ value: 'WIP' as To, label: 'Check them again' }] : []),
           { value: 'DONE', label: 'Pass them as they are', manager: true },
           { value: 'SCRAPPED', label: 'Write them off', manager: true },
         ]
-  const [to, setTo] = useState<To>(toOptions[0].value)
+  const [to, setTo] = useState<To>(repair && toOptions.some((o) => o.value === 'REWORK') ? 'REWORK' : toOptions[0].value)
   const earlier = flow.steps.filter((s) => s.sequence <= step.sequence)
-  const [reworkStepId, setReworkStepId] = useState(step.id)
-  const [values, setValues] = useState<QtyValues>({})
+  const [reworkStepId, setReworkStepId] = useState(repair?.reworkStepId && earlier.some((s) => s.id === repair.reworkStepId) ? repair.reworkStepId : step.id)
+  // Repair from the bundle's page: all its rejected pieces here, to start with.
+  const [values, setValues] = useState<QtyValues>(() => {
+    const had = repair ? bundleRows(flow.bundles, { stepId, bucket: 'REJECTED' }).find((r) => r.id === repair.bundleId) : undefined
+    return had ? { [had.id]: { qty: String(had.available) } } : {}
+  })
   const [reason, setReason] = useState('')
   const [saving, setSaving] = useState(false)
+  const saveTry = useSaveAttempt()
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
   // Who did it (R37), the bundles scanned (R20–R23), and why done pieces are faulty after all (§4.4).
@@ -150,8 +159,8 @@ export function DecideDialog({
       subtitle={`${flow.mo.moNumber}: what happens to pieces that are not right`}
       width="max-w-3xl"
       primary={
-        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || !!blocker}>
-          {saving ? <Loader2 size={15} className="animate-spin" /> : <Gavel size={15} />} Decide {total ? `${pcs(total)} pcs` : ''}
+        <button type="button" className="btn-primary" onClick={(e) => saveTry.run(e, blocker, () => void save())} disabled={saving}>
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Gavel size={15} />} Decide{total ? ` · ${pcs(total)} pcs` : ''}
         </button>
       }
       footer={
@@ -159,7 +168,7 @@ export function DecideDialog({
           Cancel
         </button>
       }
-      footerNote={blocker ? <span className="warn-text">{blocker}</span> : null}
+      footerNote={blocker ? <ProblemNote problem={blocker} tried={saveTry.tried} /> : null}
       error={error}
       onClose={onClose}
       busy={saving}
@@ -231,7 +240,7 @@ export function DecideDialog({
               ? [
                   {
                     key: 'why',
-                    label: to === 'DAMAGED' ? 'Why damaged' : 'Why failed',
+                    label: to === 'DAMAGED' ? 'Why damaged' : 'Why rejected',
                     width: 'w-48',
                     cell: (r) =>
                       Number(values[r.id]?.qty) > 0 ? (

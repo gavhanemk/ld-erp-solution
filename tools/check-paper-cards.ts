@@ -31,7 +31,9 @@ import { createSalesOrderSchema, prepareOrder } from '../apps/api/src/routes/sal
 import { createMo, createMoSchema, releaseMo } from '../apps/api/src/routes/production.routes'
 import { applyRouting } from '../apps/api/src/services/route.service'
 import { createCutting, cuttingSchema } from '../apps/api/src/services/cutting.service'
-import { dispatch, dispatchSchema, receive, receiveSchema, recordWork, sendBack, sendBackSchema, vendorReturn, vendorReturnSchema, workSchema } from '../apps/api/src/services/floor.service'
+import { dispatchSchema, receive, receiveSchema, recordWork, sendBack, sendBackSchema, vendorReturn, vendorReturnSchema, workSchema } from '../apps/api/src/services/floor.service'
+// Stickers scanned before each send, as on the floor (Step 1): this check is not about stickers.
+import { dispatchScanned as dispatch } from './testStickers'
 import { writeLinks } from '../apps/api/src/services/sticker/traceLinks.service'
 import { findSticker } from '../apps/api/src/services/sticker/lookup'
 import { previewLay, laySchema } from '../apps/api/src/services/sticker/lay.service'
@@ -94,7 +96,13 @@ async function main() {
     return
   }
   const stamp = Date.now().toString(36).toUpperCase()
-  const style = await prisma.style.findFirstOrThrow({ where: { sizeGroup: { sizes: { some: {} } } }, include: { sizeGroup: { include: { sizes: true } } } })
+  // A style of the brand the order is made under (one order carries one brand): our own LD Cotton Mills brands, the first
+  // by name as the brand below, oldest first so the pick does not hang on row order.
+  const style = await prisma.style.findFirstOrThrow({
+    where: { sizeGroup: { sizes: { some: {} } }, OR: [{ brandId: null }, { brand: { is: { isActive: true, type: 'LD_COTTON_MILLS', NOT: { name: { contains: 'vhagar', mode: 'insensitive' } } } } }] },
+    orderBy: [{ brand: { name: 'asc' } }, { createdAt: 'asc' }],
+    include: { sizeGroup: { include: { sizes: true } } },
+  })
   const sizes = [...style.sizeGroup!.sizes].sort((a, b) => a.sequence - b.sequence)
   if (sizes.length < 2) throw new Error('This check needs a style with two sizes.')
   const [SA, SB] = sizes

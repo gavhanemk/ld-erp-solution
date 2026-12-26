@@ -9,6 +9,7 @@ import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
 import { dataWords, readTemplate } from './sticker/captureFields'
 import { bundleStageSums } from './sticker/stageSum'
 import { washLotsOf } from './sticker/washLotView'
+import { moBalance } from './sticker/moBalance.service'
 
 /**
  * What the floor screens show, read off the production ledger: an order's
@@ -76,7 +77,7 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
           // Who normally does it, from the routing: the cutting sheet and "Done by" start with them.
           contractor: { select: { id: true, name: true } },
           // The fields recorded at this process (docs/16 R31), and whether bundles go through it in lots (R25).
-          operation: { select: { captureFields: true, worksInLots: true } },
+          operation: { select: { captureFields: true, worksInLots: true, normalTurnaroundDays: true } },
         },
       },
     },
@@ -104,6 +105,8 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
         splitAtStepId: true,
         sizeChangeIn: { select: { undoneAt: true } },
         cuttingOrder: { select: { cutOrderNumber: true, status: true, lotNo: true } },
+        confirmedAt: true,
+        confirmedHow: true,
       },
     }),
     db.processTransfer.findMany({
@@ -223,6 +226,8 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
       ...s,
       captureFields: readTemplate(operation?.captureFields),
       worksInLots: operation?.worksInLots ?? false,
+      /** The process's normal days (Masters → Processes): a send's due date starts from them. */
+      normalDays: operation?.normalTurnaroundDays ?? null,
       ratePerPiece: s.ratePerPiece == null ? null : Number(s.ratePerPiece),
       next: next ? { id: next.id, name: next.name, execution: next.execution } : null,
       last: isLastStep(mo.steps, s.id),
@@ -271,6 +276,8 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
         cutting: b.cuttingOrder.cutOrderNumber,
         lotNo: b.cuttingOrder.lotNo,
         cancelled: b.cuttingOrder.status === 'CANCELLED',
+        /** Its sticker confirmed (Step 1): scanned, or an existing bundle; null while not confirmed. */
+        confirmed: b.confirmedAt ? { at: b.confirmedAt, how: b.confirmedHow ?? 'SCANNED' } : null,
         /** Made from this bundle at this step by a size change; undone when the change was taken back. */
         parent: b.parent ? { id: b.parent.id, code: b.parent.code, size: b.parent.size?.code ?? null } : null,
         madeAtStepId: b.splitAtStepId,
@@ -384,6 +391,8 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
     steps,
     bundles: bundleList,
     washLots: lots,
+    // The whole order's balance (Step 9, G16): cut and opening against where the pieces are now.
+    balance: moLineId ? null : await moBalance(db, mo.id),
     transfers,
     jobWorkOrders: jwos,
     events: events.map((e) => ({

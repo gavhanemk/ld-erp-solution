@@ -40,6 +40,8 @@ export interface Move {
    * balance, which is kept by place alone.
    */
   lossReasonId?: string | null
+  /** Rejected at a check: the earlier stage that caused it (Step 5). Only on a move into rejected. */
+  causedAtStepId?: string | null
 }
 
 /** The buckets a move may name a loss reason on. */
@@ -62,7 +64,7 @@ export const PLACE: Record<WipBucket, string> = {
   TRANSIT: 'on the way to',
   WIP: 'in hand at',
   DONE: 'done at',
-  REWORK: 'in rework at',
+  REWORK: 'under repair at',
   DAMAGED: 'damaged at',
   REJECTED: 'rejected at',
   SHORT: 'short at',
@@ -97,10 +99,10 @@ export async function balancesOf(tx: Db, moId: string, moLineId?: string): Promi
 function merge(moves: Move[]): Move[] {
   const out = new Map<string, Move>()
   for (const m of moves) {
-    const k = `${keyOf(m)}|${m.sizeId ?? ''}|${m.lossReasonId ?? ''}`
+    const k = `${keyOf(m)}|${m.sizeId ?? ''}|${m.lossReasonId ?? ''}|${m.causedAtStepId ?? ''}`
     const had = out.get(k)
     if (had) had.qty += m.qty
-    else out.set(k, { ...m, vendorId: m.vendorId ?? null, reworkStepId: m.reworkStepId ?? null, lossReasonId: m.lossReasonId ?? null })
+    else out.set(k, { ...m, vendorId: m.vendorId ?? null, reworkStepId: m.reworkStepId ?? null, lossReasonId: m.lossReasonId ?? null, causedAtStepId: m.causedAtStepId ?? null })
   }
   return [...out.values()].filter((m) => m.qty !== 0)
 }
@@ -215,6 +217,7 @@ export async function postEvent(tx: Db, e: EventInput) {
   for (const m of moves) {
     if (!Number.isInteger(m.qty)) throw new AppError('Pieces are whole numbers.', 400, 'NOT_WHOLE')
     if (m.lossReasonId && !LOSS_BUCKETS.includes(m.bucket)) throw new AppError('A loss reason goes only on damaged, rejected or short pieces.', 500, 'REASON_NOT_A_LOSS')
+    if (m.causedAtStepId && m.bucket !== 'REJECTED') throw new AppError('The stage that caused it goes only on rejected pieces.', 500, 'CAUSED_AT_NOT_REJECTED')
   }
   // Pieces move, they do not appear: every bundle's moves net to nothing,
   // except where a cutting makes them, a split hands them to a new bundle, or
@@ -378,6 +381,11 @@ export async function postEvent(tx: Db, e: EventInput) {
   const plannedAt = e.plannedStepId ?? e.stepId
   const planned = signedIn || e.contractorId !== undefined || !plannedAt ? null : ((await tx.mOStep.findUnique({ where: { id: plannedAt }, select: { contractorId: true } }))?.contractorId ?? null)
   const contractorId = signedIn ?? (e.contractorId !== undefined ? e.contractorId : planned)
+  // A contractor picked must be one still in use (24 Dec 2026, audit G23).
+  if (!signedIn && e.contractorId) {
+    const c = await tx.contractor.findUnique({ where: { id: e.contractorId }, select: { isActive: true, name: true } })
+    if (!c?.isActive) throw new AppError(`${c?.name ?? 'That contractor'} is not in use: pick another, or leave it as not said.`, 400, 'BAD_CONTRACTOR')
+  }
   const contractorSource = !contractorId
     ? null
     : signedIn
@@ -435,6 +443,7 @@ export async function postEvent(tx: Db, e: EventInput) {
             qty,
             reworkStepId: m.reworkStepId ?? null,
             lossReasonId: m.lossReasonId ?? null,
+            causedAtStepId: m.causedAtStepId ?? null,
           }
         }),
       },
@@ -469,7 +478,7 @@ export async function reverseEvent(tx: Db, eventId: string, reason: string, user
     createdById: userId,
     // Each entry taken back in its own size, so a bundle holding two sizes gets back exactly what it gave,
     // and with its own loss reason, so the undo nets the same rows (docs/16 §4.4).
-    moves: full.entries.map((x) => ({ stepId: x.stepId, bundleId: x.bundleId, bucket: x.bucket, qty: -x.qty, vendorId: x.vendorId, reworkStepId: x.reworkStepId, sizeId: x.sizeId, lossReasonId: x.lossReasonId })),
+    moves: full.entries.map((x) => ({ stepId: x.stepId, bundleId: x.bundleId, bucket: x.bucket, qty: -x.qty, vendorId: x.vendorId, reworkStepId: x.reworkStepId, sizeId: x.sizeId, lossReasonId: x.lossReasonId, causedAtStepId: x.causedAtStepId })),
     shortMessage: (detail) => `It cannot be undone: some of those pieces have moved on since (${detail}). Undo what came after it first.`,
   })
   await tx.wipEvent.update({ where: { id: full.id }, data: { reversedAt: new Date() } })

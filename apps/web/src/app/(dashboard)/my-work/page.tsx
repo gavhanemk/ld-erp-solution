@@ -78,7 +78,7 @@ interface Work {
 const EVENT_WORDS: Record<string, string> = {
   CUT: 'Cut',
   DISPATCH: 'Sent on',
-  RECEIVE: 'Counted in',
+  RECEIVE: 'Received',
   SHORT: 'Short',
   EXCESS: 'Over',
   SETTLE: 'Short settled',
@@ -376,7 +376,7 @@ function CountInBundle({
           <StepInput className="form-input min-h-[44px] text-lg font-semibold" value={counted} onValueChange={setCounted} aria-label={`${b.code} counted`} />
         </div>
         <button type="button" className="btn-primary min-h-[44px]" disabled={busy || kept || counted === '' || !(n >= 0)} onClick={() => void save()}>
-          {busy ? <Loader2 size={16} className="animate-spin" /> : <PackageCheck size={16} />} Count in
+          {busy ? <Loader2 size={16} className="animate-spin" /> : <PackageCheck size={16} />} Receive
         </button>
       </div>
       {kept && <p className="warn-text text-xs" data-kept-save>Saved on this phone: waiting for the signal.</p>}
@@ -415,7 +415,7 @@ function WorkBundle({
   const d = Number(done) || 0
   const x = Number(bad) || 0
   const fields = b.fields ?? []
-  const badWord = b.check ? 'failed' : 'damaged'
+  const badWord = b.check ? 'rejected' : 'damaged'
   const problem =
     d + x <= 0
       ? 'Enter the pieces worked on.'
@@ -486,11 +486,11 @@ function WorkBundle({
         <div className="space-y-2">
           <div className="grid grid-cols-2 gap-2">
             <label className="block">
-              <span className="form-label">{b.check ? 'Passed' : 'Done'}</span>
-              <StepInput className="form-input min-h-[44px] text-lg font-semibold" value={done} max={b.pieces} onValueChange={setDone} aria-label={`${b.code} ${b.check ? 'passed' : 'done'}`} />
+              <span className="form-label">{b.check ? 'Good' : 'Done'}</span>
+              <StepInput className="form-input min-h-[44px] text-lg font-semibold" value={done} max={b.pieces} onValueChange={setDone} aria-label={`${b.code} ${b.check ? 'good' : 'done'}`} />
             </label>
             <label className="block">
-              <span className="form-label warn-text">{b.check ? 'Failed' : 'Damaged'}</span>
+              <span className="form-label warn-text">{b.check ? 'Rejected' : 'Damaged'}</span>
               <StepInput className="form-input min-h-[44px] text-lg font-semibold" value={bad} max={b.pieces} placeholder="0" onValueChange={setBad} aria-label={`${b.code} ${badWord}`} />
             </label>
           </div>
@@ -570,7 +570,7 @@ function CountInRoll({ r, onDone, onError }: { r: Roll; onDone: (message: string
           <StepInput className="form-input min-h-[44px] text-lg font-semibold" value={counted} onValueChange={setCounted} decimals aria-label={`${r.code} counted`} />
         </div>
         <button type="button" className="btn-primary min-h-[44px]" disabled={busy || kept || counted === '' || !(n >= 0)} onClick={() => void save()}>
-          {busy ? <Loader2 size={16} className="animate-spin" /> : <PackageCheck size={16} />} Count in
+          {busy ? <Loader2 size={16} className="animate-spin" /> : <PackageCheck size={16} />} Receive
         </button>
       </div>
       {kept && <p className="warn-text text-xs" data-kept-save>Saved on this phone: waiting for the signal.</p>}

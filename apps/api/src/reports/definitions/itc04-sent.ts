@@ -206,7 +206,60 @@ export const itc04Sent: ReportDefinition = {
         }
       })
 
-    const all = [...fromStore, ...fromFloor].sort((a, b) => a.challanDate.getTime() - b.challanDate.getTime() || a.challanNumber.localeCompare(b.challanNumber))
+    // The trims that went with production's challans (24 Dec 2026): inputs on the same challan, a row each.
+    const trims = await tx.processTransferTrim.findMany({
+      where: { transfer: { vendorId: { not: null }, cancelledAt: null, dispatchDate: { gte: period.from, lte: period.to }, mo: { isJobWork: false } } },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        issuedQty: true,
+        valuePerUnit: true,
+        mrLine: { select: { ownership: true, item: { select: { name: true, ...ITEM_SHADE, hsnCode: true, uom: { select: { symbol: true } }, taxRate: { select: { rate: true } } } } } },
+        transfer: { select: { transferNumber: true, dispatchDate: true, toStep: { select: { name: true } }, mo: { select: { moNumber: true } }, vendor: { select: { name: true, gstin: true, state: true, stateCode: true } } } },
+      },
+    })
+    const fromFloorTrims = trims
+      .filter((x) => x.mrLine.ownership !== 'CUSTOMER_OWNED' && x.transfer.vendor)
+      .map((x) => {
+        const p = party(x.transfer.vendor!)
+        const item = x.mrLine.item
+        const qty = Number(x.issuedQty)
+        const rate = x.valuePerUnit == null ? null : Number(x.valuePerUnit)
+        const hsnCode = item.hsnCode || null
+        const hsn = findHsn(hsnIndex, hsnCode)
+        const gst = hsn ? gstRateFor(hsn, rate) : item.taxRate ? Number(item.taxRate.rate) : null
+        const intra = ourState && p.stateCode ? ourState === p.stateCode : null
+        const split = gst != null && intra != null ? splitGstRate(gst, intra) : null
+        return {
+          jwGstin: p.gstin ?? '',
+          jwState: p.stateLabel,
+          jwType: p.type,
+          jobWorker: p.name,
+          challanNumber: x.transfer.transferNumber,
+          challanDate: x.transfer.dispatchDate,
+          goodsType: 'Inputs',
+          description: `${itemLabel(item.name, item)} (trims with the pieces) — ${x.transfer.mo.moNumber}`,
+          uqc: uqcOf(item.uom?.symbol),
+          qty: r3(qty),
+          taxableValue: rate == null ? null : round2(qty * rate),
+          igstRate: split ? split.igst : null,
+          cgstRate: split ? split.cgst : null,
+          sgstRate: split ? split.sgst : null,
+          cess: 0,
+          hsn: hsnCode ?? '',
+          process: x.transfer.toStep.name,
+          source: 'Production',
+          check: [
+            !p.gstin && !p.stateLabel ? 'Job worker has no GSTIN or state' : '',
+            rate == null || rate === 0 ? 'No value: the trim had no issue rate' : '',
+            gst == null ? 'No GST rate: give the trim its HSN, and the HSN to the HSN master' : '',
+            gst != null && intra == null ? 'State unknown: cannot split the tax' : '',
+          ]
+            .filter(Boolean)
+            .join('; '),
+        }
+      })
+
+    const all = [...fromStore, ...fromFloor, ...fromFloorTrims].sort((a, b) => a.challanDate.getTime() - b.challanDate.getTime() || a.challanNumber.localeCompare(b.challanNumber))
     const rows = all.slice(0, rowCap)
     const value = round2(all.reduce((s, r) => s + (r.taxableValue ?? 0), 0))
     const toCheck = all.filter((r) => r.check)

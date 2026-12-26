@@ -8,7 +8,7 @@ import { requireAnyPermission, requirePermission, userCan, type AuthRequest } fr
 import { writeAuditLog } from '../lib/audit'
 import { getPrintHeader } from '../lib/printData'
 import { dryRun } from '../lib/dryRun'
-import { PREVIEW_NUMBER } from '@ld-erp/shared'
+import { PREVIEW_NUMBER, shortBundleNo, mayReplaceCutRole } from '@ld-erp/shared'
 import { ITEM_SHADE } from '../lib/fabric'
 import { applyRouting, assertSameStages, editRoute, editRouteSchema, passedBy, routeFromRouting, routeStepSchema, routingsFor } from '../services/route.service'
 import {
@@ -59,6 +59,12 @@ import { approveChallanValue, askChallanValue, askValueSchema, bomValueUpTo, cha
 import { lossReasonsFor } from '../services/jobWork/lossReasons'
 import { reasonsRequired } from '../services/sticker/floorReasons'
 import { bundlesEndingWith, bundleWhere } from '../services/sticker/bundleScan'
+import { confirmSticker } from '../services/sticker/confirm.service'
+import { ackPhotoFolder, acknowledgeSchema, acknowledgeTransfer } from '../services/sticker/acknowledge.service'
+import { notifyProductionManagers } from '../services/sticker/flagPm.service'
+import { settleTrimsSchema, trimsFor, trimsOn } from '../services/sticker/challanTrims.service'
+import { settleTrims } from '../services/sticker/trimSettle.service'
+import { MAX_FILE_BYTES, signedDownloadUrl, signedUploadUrl, statObject, storagePathFor } from '../lib/storage'
 import { NOT_YOUR_STEP } from '../services/sticker/scope'
 import { stickerAddress } from '../services/sticker/site'
 import type { NextFunction, Response } from 'express'
@@ -519,8 +525,13 @@ async function processTransferPrintData(db: Prisma.TransactionClient | typeof pr
     t.isRework && t.vendorId
       ? await firstChallanOf(db as Prisma.TransactionClient, { id: t.id, moId: t.moId, toStepId: t.toStepId, vendorId: t.vendorId, dispatchDate: t.dispatchDate, bundleIds: t.lines.map((l) => l.bundle.id) })
       : null
+  // The card's QR opens it in the ERP (Step 2): this system's sticker link address, as every QR.
+  const linkAddress = stickerAddress((await db.company.findFirst({ select: { stickerLinkAddress: true } }))?.stickerLinkAddress)
   return {
     ...header,
+    linkAddress,
+    // The trims that went with it (Step 3), printed under the bundles.
+    trims: await trimsOn(db, t.id),
     brand: await orderBrand(db, { moId: t.moId }),
     transfer: { ...t, lines: t.lines.map((l) => ({ ...l, sizesNow: sizesOf(l.bundle.id) })) },
     goods,
@@ -528,6 +539,118 @@ async function processTransferPrintData(db: Prisma.TransactionClient | typeof pr
     gstFrom: first ? { challan: first.transferNumber, date: first.dispatchDate } : null,
   }
 }
+
+/**
+ * GET /transfers/:id/acknowledge-view — a challan as the phone shows it once its QR is scanned (Step 2, 24 Dec
+ * 2026): to whom it went, each bundle and what was sent, and whether the unit's count was taken.
+ */
+router.get('/transfers/:id/acknowledge-view', requirePermission(MODULE, 'view'), async (req, res) => {
+  const t = await prisma.processTransfer.findUnique({
+    where: { id: req.params.id },
+    select: {
+      id: true,
+      transferNumber: true,
+      status: true,
+      dispatchDate: true,
+      expectedBackOn: true,
+      partsSent: true,
+      issuedBy: true,
+      vendor: { select: { name: true } },
+      toStep: { select: { name: true } },
+      mo: { select: { id: true, moNumber: true } },
+      acknowledgedAt: true,
+      acknowledgedById: true,
+      acknowledgedName: true,
+      acknowledgedHow: true,
+      acknowledgedPhoto: true,
+      lines: { select: { id: true, dispatchedQty: true, acknowledgedQty: true, receivedQty: true, bundle: { select: { code: true, bundleNo: true, size: { select: { code: true } } } } }, orderBy: { bundle: { bundleNo: 'asc' } } },
+    },
+  })
+  if (!t) throw new AppError('Transfer not found', 404, 'NOT_FOUND')
+  const by = t.acknowledgedById ? ((await prisma.user.findUnique({ where: { id: t.acknowledgedById }, select: { name: true } }))?.name ?? null) : null
+  const trims = await trimsOn(prisma, t.id)
+  const given = await prisma.processTransfer.findUnique({ where: { id: t.id }, select: { contractor: { select: { name: true } } } })
+  res.json({
+    success: true,
+    data: {
+      id: t.id,
+      transferNumber: t.transferNumber,
+      status: t.status,
+      outside: !!t.vendor,
+      vendor: t.vendor?.name ?? null,
+      toStep: t.toStep.name,
+      mo: t.mo,
+      dispatchDate: t.dispatchDate,
+      expectedBackOn: t.expectedBackOn,
+      partsSent: t.partsSent,
+      issuedBy: t.issuedBy,
+      lines: t.lines.map((l) => ({ id: l.id, code: l.bundle.code, size: l.bundle.size?.code ?? null, sent: l.dispatchedQty, acknowledged: l.acknowledgedQty, received: l.receivedQty })),
+      acknowledged: t.acknowledgedAt ? { at: t.acknowledgedAt, by, signedBy: t.acknowledgedName, how: t.acknowledgedHow, photo: !!t.acknowledgedPhoto } : null,
+      contractor: given?.contractor?.name ?? null,
+      trims,
+    },
+  })
+})
+
+/**
+ * POST /orders/:id/trims-suggest — the trims a send of these pieces to the next step takes, from the BOM (the
+ * receiving process's own materials, not fabric), with what was issued to that department and is left to give.
+ */
+router.post('/orders/:id/trims-suggest', requirePermission(MODULE, 'view'), async (req, res) => {
+  const d = z.object({ toStepId: z.string().min(1), lines: z.array(z.object({ bundleId: z.string().min(1), qty: z.coerce.number().int().min(0) })).max(1000) }).parse(req.body)
+  res.json({ success: true, data: await trimsFor(prisma, req.params.id, d.toStepId, d.lines) })
+})
+
+/**
+ * POST /transfers/:id/trims/settle — what became of a card's trims with its contractor (Step 3): used, returned,
+ * damaged, short. Returned ones go back into the store on the requisition's floor return, at the rate they went
+ * out at; the rest were out of stock already. Never more than the contractor still has.
+ */
+router.post('/transfers/:id/trims/settle', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const d = settleTrimsSchema.parse(req.body)
+  const out = await prisma.$transaction((tx) => settleTrims(tx, req.params.id, d, req.user!.id), T)
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProcessTransfer', entityId: req.params.id, after: { trimsSettled: d, floorReturns: out.backs } })
+  res.json({ success: true, message: `${out.transferNumber}: trims settled with ${out.who}.${out.backs.length ? ` Returned into the store on ${out.backs.join(', ')}.` : ''}` })
+})
+
+/** POST /transfers/:id/acknowledge — the unit's count at handover and who signed; a difference is flagged. */
+router.post('/transfers/:id/acknowledge', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const d = acknowledgeSchema.parse(req.body)
+  const out = await prisma.$transaction((tx) => acknowledgeTransfer(tx, req.params.id, d, req.user!.id), T)
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProcessTransfer', entityId: req.params.id, after: { acknowledged: out } })
+  res.json({
+    success: true,
+    message: out.differs
+      ? `${out.transferNumber}: the unit counted ${pcs(out.counted)} of ${pcs(out.sent)} pcs. Saved, and the production manager is told; what was sent stays ${pcs(out.sent)}.`
+      : `${out.transferNumber}: acknowledged, ${pcs(out.counted)} pcs as sent.`,
+    data: out,
+  })
+})
+
+/** POST /transfers/:id/ack-photo-url — where to put a photo of the signed challan (optional). */
+router.post('/transfers/:id/ack-photo-url', requirePermission(MODULE, 'create'), async (req, res) => {
+  const { fileName } = z
+    .object({
+      fileName: z.string().min(1, 'The photo needs a name').max(255),
+      sizeBytes: z.number().int().positive('That file is empty').max(MAX_FILE_BYTES, `Photos have to be ${MAX_FILE_BYTES / 1024 / 1024}MB or smaller`),
+    })
+    .parse(req.body)
+  const t = await prisma.processTransfer.findUnique({ where: { id: req.params.id }, select: { id: true } })
+  if (!t) throw new AppError('Transfer not found', 404, 'NOT_FOUND')
+  // challan-acks/<transfer id>/…: the acknowledgement takes only a photo in this challan's own folder.
+  const path = storagePathFor('challan-acks', t.id, fileName)
+  if (!path.startsWith(ackPhotoFolder(t.id))) throw new AppError('Could not place that photo.', 500, 'BAD_PHOTO_PATH')
+  const { uploadUrl } = await signedUploadUrl(path)
+  res.json({ success: true, data: { uploadUrl, storagePath: path, fileName } })
+})
+
+/** GET /transfers/:id/ack-photo — the photo of the signed challan. */
+router.get('/transfers/:id/ack-photo', requirePermission(MODULE, 'view'), async (req, res) => {
+  const t = await prisma.processTransfer.findUnique({ where: { id: req.params.id }, select: { acknowledgedPhoto: true } })
+  if (!t?.acknowledgedPhoto) throw new AppError('No photo was kept for that challan.', 404, 'NOT_FOUND')
+  await statObject(t.acknowledgedPhoto)
+  res.json({ success: true, data: { url: await signedDownloadUrl(t.acknowledgedPhoto) } })
+})
 
 router.get('/transfers/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
   const data = await processTransferPrintData(prisma, req.params.id)
@@ -666,8 +789,8 @@ router.post('/orders/:id/transfers', requirePermission(MODULE, 'create'), async 
       : t.vendor
         ? `${t.transferNumber}: ${pcs(total)} pieces in ${t.lines.length} ${t.lines.length === 1 ? 'bundle' : 'bundles'} sent to ${t.vendor.name} for ${t.toStep.name}, on ${t.jobWorkOrder?.orderNumber}. Print the job-work challan to go with them.`
         : t.fromStep.departmentId === t.toStep.departmentId
-          ? `${pcs(total)} pieces moved on to ${t.toStep.name}. Both are ${t.toStep.department.name}, so they are there now: nothing to count in, no card to print.`
-          : `${t.transferNumber}: ${pcs(total)} pieces in ${t.lines.length} ${t.lines.length === 1 ? 'bundle' : 'bundles'} sent from ${t.fromStep.name} to ${t.toStep.name}, waiting to be counted in.`,
+          ? `${pcs(total)} pieces moved on to ${t.toStep.name}. Both are ${t.toStep.department.name}, so they are there now: nothing to receive, no card to print.`
+          : `${t.transferNumber}: ${pcs(total)} pieces in ${t.lines.length} ${t.lines.length === 1 ? 'bundle' : 'bundles'} sent from ${t.fromStep.name} to ${t.toStep.name}, waiting to be received.`,
     data: t,
   })
 })
@@ -682,11 +805,21 @@ router.post('/transfers/:id/receive', floorOrOwnStep(transferStep), async (req: 
   const got = t.lines.reduce((s, l) => s + l.receivedQty, 0)
   const short = t.lines.reduce((s, l) => s + l.shortQty - l.settledQty, 0)
   const excess = t.lines.reduce((s, l) => s + l.excessQty, 0)
+  // Closed short, or more than was sent accepted: flagged to the production manager (Step 2, the owner's decision 7).
+  if (!out.duplicate && ((data.close && short > 0) || (data.excess && excess > 0))) {
+    const sentAll = t.lines.reduce((s, l) => s + l.dispatchedQty, 0)
+    await notifyProductionManagers(prisma, {
+      type: 'COUNT_IN_DIFFERS',
+      title: `${t.transferNumber}: ${pcs(got)} of ${pcs(sentAll)} pcs received at ${t.toStep.name}`,
+      message: `${short ? `${pcs(short)} pcs short, to be settled. ` : ''}${data.excess && excess ? `${pcs(excess)} pcs more than was sent, accepted: ${data.excess.reason}. ` : ''}Received by ${t.receivedBy ?? 'the desk'}.`,
+      href: `/s/${encodeURIComponent(t.transferNumber)}`,
+    })
+  }
   res.json({
     success: true,
     message: out.duplicate
       ? 'That count was already saved.'
-      : `${t.transferNumber}: ${pcs(got)} counted in at ${t.toStep.name}.${excess ? ` ${pcs(excess)} more than was sent — taken off ${t.fromStep.name}.` : ''}${short ? ` ${pcs(short)} short, to be settled.` : t.status === 'PARTLY_RECEIVED' ? ' The rest is still on its way.' : ''}${
+      : `${t.transferNumber}: ${pcs(got)} received at ${t.toStep.name}.${excess ? ` ${pcs(excess)} more than was sent — taken off ${t.fromStep.name}.` : ''}${short ? ` ${pcs(short)} short, to be settled.` : t.status === 'PARTLY_RECEIVED' ? ' The rest is still on its way.' : ''}${
           out.damaged ? ` ${pcs(out.damaged)} arrived damaged: decide on the ${t.toStep.name} sheet — rework, B-grade or write off.` : ''
         }${
           out.sizes?.moves?.length ? ` Sizes changed: ${sizeMoves(out.sizes.moves)}, in their own bundles.${wholeNote(out.sizes.whole)}` : ''
@@ -961,11 +1094,22 @@ router.get('/job-work-orders/:id/terms', requirePermission(MODULE, 'view'), asyn
 })
 router.post('/job-work-orders/:id/return', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = vendorReturnSchema.parse(req.body)
-  const out = await prisma.$transaction((tx) => vendorReturn(tx, req.params.id, data, req.user!.id), T)
+  // More back than the unit held needs a production manager (24 Dec 2026, G5): the server decides who that is.
+  const out = await prisma.$transaction((tx) => vendorReturn(tx, req.params.id, data, req.user!.id, { mayApprove: mayApprove(req) }), T)
   if (!('event' in out)) return res.json({ success: true, message: 'That return was already saved.' })
   const ev = out.event
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'WipEvent', entityId: ev.id, after: data })
-  const t = (k: 'accepted' | 'rejected' | 'damaged') => data.lines.reduce((s, l) => s + (l[k] ?? 0), 0)
+  const t = (k: 'accepted' | 'rejected' | 'damaged' | 'short') => data.lines.reduce((s, l) => s + (l[k] ?? 0), 0)
+  // Short at the unit, or more back than they held: flagged to the production manager (Step 2).
+  if (t('short') || data.excess) {
+    const j = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, select: { orderNumber: true, vendor: { select: { name: true } } } })
+    await notifyProductionManagers(prisma, {
+      type: 'RETURN_DIFFERS',
+      title: `${j?.orderNumber ?? 'A job work order'}: ${j?.vendor.name ?? 'the unit'} returned ${t('short') ? `${pcs(t('short'))} pcs short` : 'more than they held'}`,
+      message: `${t('short') ? `${pcs(t('short'))} pcs short at the unit. ` : ''}${data.excess ? `More back than they held, accepted: ${data.excess.reason}. ` : ''}Entered by ${data.personName || 'the desk'}.`,
+      href: '/production/floor',
+    })
+  }
   const charged = ev.chargeQty ?? 0
   const charge = !charged
     ? ' Nothing charged.'
@@ -974,7 +1118,7 @@ router.post('/job-work-orders/:id/return', requirePermission(MODULE, 'create'), 
       : ` Charged: ${pcs(charged)} pcs${out.chargeAmount != null ? `, ₹${out.chargeAmount.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : ''}.`
   res.status(201).json({
     success: true,
-    message: `Back from the unit: ${pcs(t('accepted'))} accepted${t('rejected') ? `, ${pcs(t('rejected'))} failed` : ''}${t('damaged') ? `, ${pcs(t('damaged'))} damaged` : ''}.${charge}${
+    message: `Back from the unit: ${pcs(t('accepted'))} good${t('rejected') ? `, ${pcs(t('rejected'))} rejected` : ''}${t('damaged') ? `, ${pcs(t('damaged'))} damaged` : ''}${t('short') ? `, ${pcs(t('short'))} short` : ''}${data.excess ? ' (more than they held, accepted by a production manager)' : ''}.${charge}${
       out.proposed ? ` ${pcs(out.proposed)} they pay for: a debit note to them is proposed under Job Work Out → Settle & bills.` : ''
     }${out.warning ? ` ${out.warning}` : ''}`,
   })
@@ -1148,12 +1292,18 @@ router.get('/employees', requirePermission(MODULE, 'view'), async (_req, res) =>
   res.json({ success: true, data })
 })
 
-router.get('/contractors', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/contractors', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const stepId = text(req.query.stepId)
   const step = stepId ? await prisma.mOStep.findUnique({ where: { id: stepId }, select: { operationId: true, contractor: { select: { id: true, name: true } } } }) : null
   const operationId = text(req.query.operationId) ?? step?.operationId
   if (!operationId) throw new AppError('Say which process', 400, 'NO_PROCESS')
-  res.json({ success: true, data: await contractorsFor(prisma, operationId), planned: step?.contractor ?? null })
+  const [data, process] = await Promise.all([contractorsFor(prisma, operationId), prisma.operation.findUnique({ where: { id: operationId }, select: { name: true } })])
+  // Every other contractor in use too, after the process's own (24 Dec 2026, the owner: "pick another contractor
+  // responsible for fusing"). Not to a contractor's own login: it sees only its own name.
+  const others = req.user?.contractorId
+    ? []
+    : await prisma.contractor.findMany({ where: { isActive: true, id: { notIn: data.map((c) => c.id) } }, select: { id: true, name: true }, orderBy: { name: 'asc' } })
+  res.json({ success: true, data, others, operationId, process: process?.name ?? null, planned: step?.contractor ?? null })
 })
 
 /**
@@ -1179,7 +1329,8 @@ router.get('/cutting-issues/:id/rolls', requirePermission(MODULE, 'view'), async
 /** POST /orders/:id/cutting-issues — sizes issued to a cutting contractor, on the cutting sheet, with the rolls handed over. */
 router.post('/orders/:id/cutting-issues', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = cutterIssueSchema.parse(req.body)
-  const issue = await prisma.$transaction((tx) => issueToCutter(tx, req.params.id, data, req.user!.id, { mayApprove: mayApprove(req) }), T)
+  // Replacing rejected pieces (Step 6): also Operations, the Store Manager and the admins (the owner, 24 Dec 2026).
+  const issue = await prisma.$transaction((tx) => issueToCutter(tx, req.params.id, data, req.user!.id, { mayApprove: mayApprove(req), mayReplace: !!req.user?.superAdmin || mayReplaceCutRole(req.user?.role) }), T)
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'CuttingOrder', entityId: issue.id, after: issue })
   const rolls = issue.rollsGiven ? ` ${issue.rollsGiven} ${issue.rollsGiven === 1 ? 'roll' : 'rolls'} handed over.` : ''
   res.status(201).json({ success: true, message: `${issue.cutOrderNumber}: ${pcs(issue.plannedPieces)} pieces issued to ${issue.cutterName} for cutting.${rolls}`, data: issue })
@@ -1261,6 +1412,8 @@ export async function bundleStickers(db: Prisma.TransactionClient | typeof prism
       sizeId: true,
       size: { select: { code: true } },
       parent: { select: { code: true, bundleNo: true, size: { select: { code: true } } } },
+      // Split from it (Step 8): printed on its sticker, so the old and new stickers name each other.
+      children: { where: { splitAtStepId: { not: null } }, select: { code: true }, orderBy: { bundleNo: 'asc' } },
       sizeChangeIn: { select: { undoneAt: true } },
       moLine: { select: { color: true, style: { select: { code: true, name: true } } } },
       // An opening cut record ties opening pieces to the order: the sticker says "Opening" and the date.
@@ -1370,6 +1523,23 @@ router.post('/bundles/printed', requirePermission(MODULE, 'view'), async (req: A
     await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProductionBundle', entityId: b.id, before: { printCount: b.printCount }, after: { reprinted: b.code, printCount: b.printCount + 1 } })
   }
   res.json({ success: true, reprinted: before.filter((x) => x.printCount > 0).map((x) => x.code) })
+})
+
+/**
+ * POST /bundles/confirm — a bundle's sticker confirmed by a scan once stuck on (Step 1, 24 Dec 2026): only a
+ * confirmed bundle is sent on. The window takes a scanner or the camera only, never typing. A sticker of another
+ * order (when the window says which), a cancelled bundle and a code that is no bundle are refused in so many words;
+ * one confirmed already changes nothing.
+ */
+router.post('/bundles/confirm', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const d = z.object({ code: z.string().trim().min(1).max(300), moId: z.string().min(1).optional() }).parse(req.body)
+  const out = await prisma.$transaction((tx) => confirmSticker(tx, d, req.user!.id))
+  if (!out.already) await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProductionBundle', entityId: out.bundle.id, after: { stickerConfirmed: out.bundle.code, how: 'SCANNED' } })
+  res.json({
+    success: true,
+    message: out.already ? 'Already confirmed.' : `${shortBundleNo(out.bundle.code)} confirmed.`,
+    data: { id: out.bundle.id, code: out.bundle.code, size: out.bundle.size?.code ?? null, qty: out.bundle.qty, confirmedAt: out.bundle.confirmedAt, confirmedHow: out.bundle.confirmedHow, already: out.already },
+  })
 })
 
 /** GET /cutting/:id/print — the cutting document: the lay, sizes planned and cut, the bundles, and any made from them later as another size. */

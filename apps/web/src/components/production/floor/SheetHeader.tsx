@@ -141,10 +141,10 @@ export function SheetFigures({ d, step }: { d: JobCardDetail; step: FlowStep }) 
       : [
           { label: 'On the way here', value: f?.inTransit ?? 0 },
           { label: outside ? 'Sent to unit' : 'Received', value: f?.received ?? 0 },
-          { label: check ? 'Passed' : 'Processed', value: f?.completed ?? 0, tone: 'primary' },
+          { label: check ? 'Good' : 'Processed', value: f?.completed ?? 0, tone: 'primary' },
           { label: step.last ? 'Into finished goods' : 'Sent on', value: step.last ? (f?.packed ?? 0) : (f?.sentOn ?? 0) },
           { label: outside ? 'With the unit' : 'In hand', value: outside ? (f?.atVendor ?? 0) : (f?.inHand ?? 0) + (f?.waiting ?? 0) },
-          { label: check ? 'Failed / damaged' : 'Damaged', value: (f?.damaged ?? 0) + (f?.rejected ?? 0), tone: 'warn' },
+          { label: check ? 'Rejected / damaged' : 'Damaged', value: (f?.damaged ?? 0) + (f?.rejected ?? 0), tone: 'warn' },
         ]
   return (
     <div className={cn('grid grid-cols-3 gap-2', tiles.length === 6 ? 'lg:grid-cols-6' : 'lg:grid-cols-5')} aria-label={`${step.name} figures`}>

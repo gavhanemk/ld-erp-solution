@@ -12,6 +12,7 @@ import { captureFields, captureOf } from './sticker/floorCapture'
 import { bomByColour, linesForColour } from '../lib/bomColours'
 import { giveRolls, rollsGivenOn, rollsToGive, takeRollsBack } from './sticker/cuttingRolls.service'
 import { getNumericPreference } from '../lib/preferences'
+import { linkReplacement, replacementFor } from './sticker/replaceCut.service'
 
 /**
  * Cutting, recorded against a manufacturing order — the cutting document.
@@ -397,6 +398,8 @@ export const cutterIssueSchema = z.object({
   /** Pieces to cut, for a line without sizes. */
   pieces: z.number().int().min(0).optional(),
   allowExcess: z.boolean().optional(),
+  /** A replacement cut (Step 6): a bundle's rejected pieces cut again — its size only, a production manager's. */
+  replaces: z.object({ bundleId: z.string().min(1), qty: z.number().int().min(1) }).nullish(),
   /** A colour given a fabric not its own on a colour-wise BOM: a production manager's reason, kept on the lay. */
   fabricOverrideReason: z.string().trim().max(300).optional().nullable(),
   notes: z.string().trim().max(1000).optional().nullable(),
@@ -541,7 +544,7 @@ function layPieces(
   return { planned, pieces }
 }
 
-export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutterIssueSchema>, userId: string, opts: { mayApprove?: boolean } = {}) {
+export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutterIssueSchema>, userId: string, opts: { mayApprove?: boolean; mayReplace?: boolean } = {}) {
   await lockMo(tx, moId)
   const prep = await cuttingPrep(tx, moId)
   const { mo } = prep
@@ -555,6 +558,8 @@ export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutt
   }
   const line = prep.lines.find((l) => l.id === d.moLineId)
   if (!line) throw new AppError(`That colour is not on ${mo.moNumber}`, 400, 'BAD_LINE')
+  // A replacement cut is more than the order plans by its nature: checked against the bundle's rejected pieces instead.
+  const replacing = await replacementFor(tx as Prisma.TransactionClient, moId, line, d, !!(opts.mayApprove || opts.mayReplace))
   if (d.fabricItemId && !prep.fabrics.some((f) => f.itemId === d.fabricItemId)) {
     throw new AppError(`That fabric has not been issued to ${mo.moNumber}. Issue it on the order's requisition first.`, 400, 'FABRIC_NOT_ISSUED')
   }
@@ -592,7 +597,7 @@ export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutt
 
   // With the contractors still: issued and not yet received back.
   const open = prep.cuttings.filter((c) => c.moLineId === line.id && c.status === 'IN_PROGRESS')
-  const { planned, pieces } = layPieces(line, open, d, excessOk)
+  const { planned, pieces } = layPieces(line, open, d, excessOk || !!replacing)
 
   const created = await tx.cuttingOrder.create({
     data: {
@@ -607,6 +612,7 @@ export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutt
       lotNo: d.lotNo || null,
       ratio: d.ratio || null,
       cutterName: await canonicalCutter(tx, d.cutterName),
+      ...(replacing ?? {}),
       plannedBreakup: Object.keys(planned).length ? planned : undefined,
       plannedPieces: pieces,
       actualPieces: 0,
@@ -677,7 +683,7 @@ export async function updateCutterIssue(
   d: z.infer<typeof cutterIssueDetailsSchema>,
   opts: { mayApprove?: boolean; saving?: Map<string, LayHolding> } = {},
 ) {
-  const issue = await tx.cuttingOrder.findUnique({ where: { id: d.id }, select: { id: true, moId: true, moLineId: true, status: true, cutOrderNumber: true, fabricItemId: true, fabricIssued: true, cutterName: true } })
+  const issue = await tx.cuttingOrder.findUnique({ where: { id: d.id }, select: { id: true, moId: true, moLineId: true, status: true, cutOrderNumber: true, fabricItemId: true, fabricIssued: true, cutterName: true, replacesBundleId: true, plannedBreakup: true, plannedPieces: true } })
   if (!issue || issue.moId !== moId) throw new AppError('That issue to a cutting contractor is not on this order', 404, 'NOT_FOUND')
   if (issue.status !== 'IN_PROGRESS') {
     throw new AppError(`${issue.cutOrderNumber} is ${issue.status === 'CANCELLED' ? 'cancelled' : 'already received'}, so it can no longer be changed.`, 409, 'NOT_WITH_CUTTER')
@@ -716,11 +722,18 @@ export async function updateCutterIssue(
     const line = prep.lines.find((l) => l.id === issue.moLineId)
     if (!line) throw new AppError(`${issue.cutOrderNumber} is not for a colour on ${prep.mo.moNumber}`, 400, 'BAD_LINE')
     if (d.allowExcess && !opts.mayApprove) throw new AppError('Cutting more than the order plans needs a production manager.', 403, 'NEEDS_APPROVAL')
+    // A replacement cut (Step 6): its pieces stay as issued — they were checked against the bundle's rejected pieces then.
+    if (issue.replacesBundleId) {
+      const was = breakupOf(issue.plannedBreakup)
+      const asked = Object.fromEntries((d.planned ?? []).filter((z) => z.qty > 0).map((z) => [z.sizeId, z.qty]))
+      const same = d.planned !== undefined ? Object.keys(was).length === Object.keys(asked).length && Object.entries(asked).every(([k, q]) => Number(was[k] ?? 0) === q) : d.pieces === issue.plannedPieces
+      if (!same) throw new AppError(`${issue.cutOrderNumber} replaces rejected pieces: its pieces stay as issued. Cancel it and issue it again to change them.`, 409, 'REPLACEMENT_FIXED')
+    }
     // The colour's other lays still out, each at what it will hold if it is in this same save.
     const others = prep.cuttings
       .filter((c) => c.moLineId === line.id && c.status === 'IN_PROGRESS' && c.id !== issue.id)
       .map((c) => opts.saving?.get(c.id) ?? c)
-    const shaped = layPieces(line, others, d, !!(d.allowExcess && opts.mayApprove))
+    const shaped = layPieces(line, others, d, !!(d.allowExcess && opts.mayApprove) || !!issue.replacesBundleId)
     pieces = { ...(line.sizes.length ? { plannedBreakup: shaped.planned } : {}), plannedPieces: shaped.pieces }
   }
   return tx.cuttingOrder.update({
@@ -915,6 +928,9 @@ export async function createCutting(
   }
   const excessOk = !!(data.allowExcess && opts.mayApprove)
   if (data.allowExcess && !opts.mayApprove) throw new AppError('Cutting more than the order plans needs a production manager.', 403, 'NEEDS_APPROVAL')
+  // Received against a replacement cut (Step 6): the manager allowed it over the plan when it was issued; what is
+  // still with the cutter stays the limit.
+  const planOk = excessOk || !!issue?.replacesBundleId
 
   // Pieces: by size when there are sizes, never more than planned unless allowed.
   let pieces: number
@@ -926,7 +942,7 @@ export async function createCutting(
       const pooled = prep.sizes.find((x) => x.sizeId === z.sizeId)
       const own = line?.sizes.find((x) => x.sizeId === z.sizeId)
       if (!pooled || (line && !own)) throw new AppError(`That size is not on ${line ? `${line.style.code} ${line.color}` : mo.moNumber}`, 400, 'BAD_SIZE')
-      if (!excessOk) {
+      if (!planOk) {
         if (own && own.cut + z.qty > own.planned) {
           throw new AppError(`${line!.style.code} ${line!.color}, size ${own.code}: ${own.planned} planned and ${own.cut} already cut, so ${z.qty} more is too many.`, 400, 'MORE_THAN_PLANNED')
         }
@@ -941,7 +957,7 @@ export async function createCutting(
     pieces = data.pieces ?? 0
     const plannedHere = line ? line.totalQty : mo.totalPlannedQty
     const cutHere = line ? line.cut : mo.totalCutQty
-    if (!excessOk && cutHere + pieces > plannedHere) {
+    if (!planOk && cutHere + pieces > plannedHere) {
       throw new AppError(`${plannedHere} planned and ${cutHere} already cut, so ${pieces} more is too many`, 400, 'MORE_THAN_PLANNED')
     }
   }
@@ -1114,6 +1130,8 @@ export async function createCutting(
       tx,
       bundles.map((b) => ({ parentKind: 'LAY' as const, parentCode: created.cutOrderNumber, childKind: 'BUNDLE' as const, childCode: b.code, qty: b.qty, uom: 'pcs', eventType: 'BUNDLE', eventId: b.id })),
     )
+    // A replacement cut's bundles: linked to the bundle whose rejected pieces they replace (Step 6).
+    if (issue?.replacesBundleId) await linkReplacement(tx as Prisma.TransactionClient, issue, bundles)
     await postEvent(tx, {
       moId,
       type: 'CUT',

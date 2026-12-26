@@ -149,20 +149,20 @@ const stageYield: ReportDefinition = {
 }
 
 const STATUS = { ON_TIME: 'On time', LATE: 'Late', OPEN: 'Still there', OPEN_LATE: 'Still there, late', NO_DUE: 'No due date' }
-const DUE_FROM = { ORDER: 'Job work order', PROCESS: 'Process', SETTING: 'Days-held setting' }
+const DUE_FROM = { SEND: 'Its card or challan', ORDER: 'Job work order' }
 
 /**
  * Turnaround (docs/16 §9): bundle by bundle at each stage, the time on the
  * way (sent → counted in) and the work (counted in → sent on; at a unit, sent
- * → back). Late (owner, 12 Dec 2026): at an outside unit, against its job
- * work order's due date; on our floor, against the process's normal
- * turnaround (Process Master), or the days-held setting when it names none.
+ * → back). Late (owner, 24 Dec 2026, decision 8): against the due date on its
+ * own card or challan — filled from the process's normal days when it was sent —
+ * else at a unit its job work order's. With none, never late: only its days.
  */
 const turnaround: ReportDefinition = {
   id: 'floor-performance-turnaround',
   module: 'production',
   title: 'Turnaround',
-  description: 'Bundle by bundle at each stage: days on the way and days at work, against the job work order’s due date at a unit, or on our floor the process’s normal turnaround (the days-held setting where it names none).',
+  description: 'Bundle by bundle at each stage: days on the way and days at work, against the due date on its own card or challan (or at a unit, its job work order’s). With no due date it is never late: its days show how long it has been out.',
   filters: [...dateRangeFilters, { key: 'q', label: 'Order or bundle', type: 'text' }],
   columns: [
     { key: 'status', label: 'Result', type: 'badge', width: 14, badges: STATUS, badgeTones: { ON_TIME: 'good', LATE: 'bad', OPEN: 'info', OPEN_LATE: 'warn', NO_DUE: 'neutral' } },
@@ -201,7 +201,7 @@ const turnaround: ReportDefinition = {
           { label: 'Late, still there', value: times.filter((t) => t.status === 'OPEN_LATE').length, format: 'integer', basis: 'bundles past due at their stage', tone: times.some((t) => t.status === 'OPEN_LATE') ? 'bad' : 'good' },
         ],
         exceptions: times.some((t) => t.status === 'NO_DUE')
-          ? [{ label: 'At a unit with no due date', value: times.filter((t) => t.status === 'NO_DUE').length, format: 'integer', basis: 'their job work orders name no due date, so nothing can be late', tone: 'warn' }]
+          ? [{ label: 'No due date', value: times.filter((t) => t.status === 'NO_DUE').length, format: 'integer', basis: 'sent with no due date, so never late: their days show how long they have been out', tone: 'warn' }]
           : [],
         panels: [
           {

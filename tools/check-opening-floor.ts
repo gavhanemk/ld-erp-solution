@@ -54,7 +54,9 @@ import { createMo, createMoSchema, cuttingList, moEditBlock, moInclude, moListBl
 import { bundleStickers } from '../apps/api/src/routes/productionFloor.routes'
 import { closeSchema, closeWashLot, markWashed, splitBundle, splitSchema, startSchema, startWashLot } from '../apps/api/src/services/sticker/washLot.service'
 import { applyRouting } from '../apps/api/src/services/route.service'
-import { changeSizes, destinationsOf, dispatch, dispatchSchema, figuresFrom, sizeChangeSchema, stepFigures, syncProgress, workFigures } from '../apps/api/src/services/floor.service'
+import { changeSizes, destinationsOf, dispatchSchema, figuresFrom, sizeChangeSchema, stepFigures, syncProgress, workFigures } from '../apps/api/src/services/floor.service'
+// Stickers scanned before each send, as on the floor (Step 1): this check is not about stickers.
+import { dispatchScanned as dispatch } from './testStickers'
 import { approveChangeIn, requestChangeIn, setOpeningRateIn } from '../apps/api/src/services/openingControl.service'
 import { postEvent, reverseEvent } from '../apps/api/src/services/wip.service'
 import { closedPeriodWords, recordMovement } from '../apps/api/src/services/stock.service'
@@ -111,7 +113,14 @@ async function main() {
     return
   }
   const stamp = Date.now().toString(36).toUpperCase()
-  const style = await prisma.style.findFirstOrThrow({ where: { sizeGroup: { sizes: { some: {} } } }, include: { sizeGroup: { include: { sizes: true } } } })
+  // A style of the brand the order is made under (one order carries one brand): our own LD Cotton Mills brands, the first
+  // by name as the brand below, oldest first so the pick does not hang on row order.
+  const style = await prisma.style.findFirstOrThrow({
+    // No approved BOM for every colour: this check needs a colour with none (§6 release rule).
+    where: { sizeGroup: { sizes: { some: {} } }, boms: { none: { color: null, status: 'APPROVED' } }, OR: [{ brandId: null }, { brand: { is: { isActive: true, type: 'LD_COTTON_MILLS', NOT: { name: { contains: 'vhagar', mode: 'insensitive' } } } } }] },
+    orderBy: [{ brand: { name: 'asc' } }, { createdAt: 'asc' }],
+    include: { sizeGroup: { include: { sizes: true } } },
+  })
   const sizes = [...style.sizeGroup!.sizes].sort((a, b) => a.sequence - b.sequence)
   const S = sizes[0]
   const fgTemplate = await prisma.item.findFirstOrThrow({ where: { type: 'FINISHED_GOOD', isActive: true } })

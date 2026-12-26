@@ -55,11 +55,11 @@ function measuresFor(step: FlowStep, steps: FlowStep[]): Array<{ key: Measure; l
   const outside = step.execution === 'OUTSOURCED'
   const next = step.next ? steps.find((s) => s.id === step.next!.id) : null
   return [
-    { key: 'done', label: cutting ? 'Cut' : isCheck(step) ? 'Passed' : 'Processed' },
+    { key: 'done', label: cutting ? 'Cut' : isCheck(step) ? 'Good' : 'Processed' },
     { key: 'hand', label: cutting ? 'Cut, to send' : outside ? 'With the unit' : 'In hand' },
     { key: 'sent', label: cutting ? `Sent to ${next?.name ?? 'next'}` : step.last ? 'Into finished goods' : 'Sent on' },
-    { key: 'dmg', label: isCheck(step) ? 'Failed / damaged' : 'Damaged' },
-    { key: 'bal', label: 'Balance' },
+    { key: 'dmg', label: isCheck(step) ? 'Rejected / damaged' : 'Damaged' },
+    { key: 'bal', label: 'Pending' },
   ]
 }
 

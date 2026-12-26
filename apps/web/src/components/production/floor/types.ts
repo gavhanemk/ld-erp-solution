@@ -47,6 +47,8 @@ export interface FlowStep {
   ratePerPiece: number | null
   instructions: string | null
   operationId: string
+  /** The process's normal days (Masters → Processes): a send's due date starts from them. */
+  normalDays?: number | null
   departmentId: string
   department: { id: string; name: string }
   workstationId: string | null
@@ -84,6 +86,8 @@ export interface FlowBundle {
   cutting: string
   lotNo: string | null
   cancelled: boolean
+  /** Its sticker confirmed (Step 1, 24 Dec 2026): scanned, or an existing bundle; null while not confirmed. */
+  confirmed?: { at: string; how: 'SCANNED' | 'EXISTING' } | null
   /** Made from this bundle by a size change at stitching (its pieces were cut there, as another size). */
   parent?: { id: string; code: string; size: string | null } | null
   madeAtStepId?: string | null
@@ -251,6 +255,8 @@ export interface Flow {
   bundles: FlowBundle[]
   /** The order's wash lots (docs/16 R25). */
   washLots?: FlowWashLot[]
+  /** The whole order's balance (Step 9, G16): cut and opening against where the pieces are now; null for one work card. */
+  balance?: { cut: number; opening: number; places: Array<{ key: string; label: string; qty: number }>; total: number; difference: number } | null
   transfers: FlowTransfer[]
   jobWorkOrders: FlowJobWorkOrder[]
   events: FlowEvent[]
@@ -369,6 +375,12 @@ export interface FabricFigures {
 }
 
 /** A job card and everything its sheets show, as GET /production/job-cards/:id returns it. */
+/** A link's ask of a stage's sheet (Step 6): repair a bundle's rejected pieces, or cut them again. */
+export interface SheetIntent {
+  repair?: { bundleId: string; reworkStepId?: string | null }
+  replace?: { bundleId: string; qty: number }
+}
+
 export interface JobCardDetail extends Flow {
   card: JobCardHeader
   line: Flow['lines'][number]

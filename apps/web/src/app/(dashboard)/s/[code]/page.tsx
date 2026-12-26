@@ -7,6 +7,8 @@ import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, Lock, MapPin, Packa
 import { api, ApiError } from '@/lib/api'
 import { Lineage } from '@/components/sticker/Lineage'
 import { StickerHistory } from '@/components/sticker/StickerHistory'
+import { BundleFacts } from '@/components/sticker/BundleFacts'
+import { TransferFacts } from '@/components/sticker/TransferFacts'
 import { KIND_WORD, PRINT_PAGE, TONE_BADGE, type Sticker } from '@/components/sticker/stickerTypes'
 import { isContractorLogin } from '@/lib/contractorLogin'
 import { PackageCard } from '@/components/packages/PackageCard'
@@ -217,6 +219,10 @@ export default function StickerPage() {
         )}
       </section>
       )}
+
+      {s.bundle && <BundleFacts b={s.bundle} />}
+      {/* A transfer card or challan from its QR: what went, and the outside unit's acknowledgement (Step 2). */}
+      {s.kind === 'DOCUMENT' && s.title === 'Transfer card' && !isContractorLogin() && <TransferFacts id={s.id} />}
 
       {s.traceKind && (
         <div className="grid gap-4 lg:grid-cols-2">

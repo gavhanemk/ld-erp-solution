@@ -205,6 +205,58 @@ async function storeRows(tx: Tx, period: { from: Date; to: Date }, table: '5A' |
   return { rows, theirs }
 }
 
+/**
+ * The trims a unit had with production's challans (24 Dec 2026), as they were settled in the period: returned unused,
+ * and damaged or short as losses (5A). Trims used went back inside the pieces they were used on: no row of their own.
+ */
+async function floorTrimRows(tx: Tx, period: { from: Date; to: Date }): Promise<Row[]> {
+  const settles = await tx.processTransferTrimSettle.findMany({
+    where: { settledOn: { gte: period.from, lte: period.to }, trim: { transfer: { vendorId: { not: null }, cancelledAt: null, mo: { isJobWork: false } } } },
+    orderBy: { settledOn: 'asc' },
+    select: {
+      returnedQty: true,
+      damagedQty: true,
+      shortQty: true,
+      theirChallanNo: true,
+      settledOn: true,
+      trim: {
+        select: {
+          mrLine: { select: { ownership: true, item: { select: { name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } } } },
+          transfer: { select: { transferNumber: true, dispatchDate: true, toStep: { select: { name: true } }, mo: { select: { moNumber: true } }, vendor: { select: { name: true, gstin: true, state: true, stateCode: true } } } },
+        },
+      },
+    },
+  })
+  return settles
+    .filter((s) => s.trim.mrLine.ownership !== 'CUSTOMER_OWNED' && s.trim.transfer.vendor && Number(s.returnedQty) + Number(s.damagedQty) + Number(s.shortQty) > 0)
+    .map((s) => {
+      const p = party(s.trim.transfer.vendor!)
+      const item = s.trim.mrLine.item
+      const theirNo = s.theirChallanNo?.trim() || ''
+      const loss = r3(Number(s.damagedQty) + Number(s.shortQty))
+      return {
+        jwGstin: p.gstin ?? '',
+        jwState: p.stateLabel,
+        jwType: p.type,
+        jobWorker: p.name,
+        originalChallan: s.trim.transfer.transferNumber,
+        originalDate: s.trim.transfer.dispatchDate,
+        theirChallan: theirNo,
+        theirDate: s.settledOn,
+        nature: s.trim.transfer.toStep.name,
+        description: `${itemLabel(item.name, item)} (trims, back unused) — ${s.trim.transfer.mo.moNumber}`,
+        uqc: uqcOf(item.uom?.symbol),
+        qty: r3(Number(s.returnedQty)),
+        lossUqc: loss ? uqcOf(item.uom?.symbol) : '',
+        lossQty: loss,
+        ourReceipt: '',
+        sentOnBy: '',
+        source: 'Production',
+        check: [!p.gstin && !p.stateLabel ? 'Job worker has no GSTIN or state' : '', !theirNo ? "Their challan no. missing: ask the job worker" : ''].filter(Boolean).join('; '),
+      } satisfies Row
+    })
+}
+
 /** Production's returns from outside units, own orders only: always back from the unit they went to (5A). */
 async function floorRows(tx: Tx, period: { from: Date; to: Date }) {
   const touched = await tx.wipEvent.findMany({
@@ -320,7 +372,9 @@ function receivedTable(table: '5A' | '5B'): ReportDefinition {
       const period = await itc04Period(params)
       const store = await storeRows(tx, period, table)
       const floor = a ? await floorRows(tx, period) : { rows: [] as Row[], theirOrders: 0 }
-      const all = [...store.rows, ...floor.rows].sort((x, y) => x.theirDate.getTime() - y.theirDate.getTime())
+      // Trims settled with outside units (24 Dec 2026): returned unused, or lost.
+      const trimRows = a ? await floorTrimRows(tx, period) : []
+      const all = [...store.rows, ...floor.rows, ...trimRows].sort((x, y) => x.theirDate.getTime() - y.theirDate.getTime())
       const rows = all.slice(0, rowCap)
       const toCheck = all.filter((r) => r.check)
       const withLoss = all.filter((r) => r.lossQty > 0)
@@ -360,6 +414,7 @@ function receivedTable(table: '5A' | '5B'): ReportDefinition {
               ? 'Table 5A: back from the job worker the goods were first sent to. Goods sent on to another job worker and back from that one are in Table 5B.'
               : 'Table 5B: back from a job worker other than the one first sent to. The original challan is ours to the first job worker, found by walking the onward challans back; a receipt from two original challans is split between them by what each sent on. The CA confirms this mapping before the first filing (docs/15 §8, Q9).',
             "Only our own inputs; a customer's material is theirs to declare as principal.",
+            ...(a ? ["Trims sent with production's challans: those returned unused, and those damaged or short, are listed on the day they were settled; those used came back inside the pieces they were used on, so they have no row of their own."] : []),
             "The job worker's challan date is their challan's own date when it was entered on our receipt; the day we received the goods otherwise.",
             'Losses & wastes are the process loss (above the allowance too), what was damaged at the unit, and what was written off as lost — in the unit the goods went out in.',
             'Material sent back unworked is received back too: in the quantity when the same item came back, else on a row of its own as the item that went out.',

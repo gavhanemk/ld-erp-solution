@@ -6,6 +6,7 @@ import { bundleTail } from '@ld-erp/shared'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { fetchEveryPage } from '@/lib/export'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { ProblemNote, useSaveAttempt } from './saveAttempt'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
@@ -76,6 +77,21 @@ interface EWayCheck {
 
 const RATE_WORDS: Record<string, string> = { PER_DOZEN: 'a dozen', PER_KG: 'a kg', PER_1000_STITCHES: 'per 1,000 stitches' }
 
+/** A trim a send can take (POST /orders/:id/trims-suggest). */
+interface TrimRow {
+  itemId: string
+  code: string
+  name: string
+  unit: string | null
+  places: number
+  suggested: number
+  available: number
+  mrLineId: string | null
+  mrNumber: string | null
+  /** Its value a unit on a job-work challan: the rate it left the store at. */
+  rate?: number | null
+}
+
 export function SendOnDialog({
   flow,
   fromStepId,
@@ -112,6 +128,14 @@ export function SendOnDialog({
   // Read again after the value is asked for, approved or rejected.
   const [termsKey, setTermsKey] = useState(0)
   const [expectedBy, setExpectedBy] = useState('')
+  // The due date as the person set it; until then it follows the sent date and the process's normal days.
+  const [dueTouched, setDueTouched] = useState(false)
+  const [partsSent, setPartsSent] = useState('')
+  // Trims with the bundles (Step 3): from the BOM for the pieces going, out of what the store issued to the next
+  // department; our own floor only (to an outside unit they go on a store job-work challan, for GST).
+  const [trims, setTrims] = useState<TrimRow[]>([])
+  const [trimQty, setTrimQty] = useState<Record<string, string>>({})
+  const [trimTouched, setTrimTouched] = useState<Set<string>>(new Set())
   // Who hands them over, from Masters → Employees (24 Dec 2026).
   const [issuedById, setIssuedById] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
@@ -130,6 +154,7 @@ export function SendOnDialog({
   const [suppliers, setSuppliers] = useState<Supplier[]>([])
   const [cards, setCards] = useState<WorkerProcess[]>([])
   const [saving, setSaving] = useState(false)
+  const saveTry = useSaveAttempt()
   /** The card (or challan) is being drawn on the server for the preview. */
   const [drawing, setDrawing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -142,7 +167,13 @@ export function SendOnDialog({
 
   // A working step sends straight from in hand; a check or cutting what it has done or passed.
   const fromHand = sendsFromHand(from)
-  const ready = useMemo(() => bundleRows(flow.bundles, { stepId: from.id, bucket: fromHand ? ['DONE', 'WIP'] : 'DONE' }), [flow, from.id, fromHand])
+  // A bundle whose sticker is not confirmed yet says so on its row, and is added by a scan only (Step 1, 24 Dec 2026).
+  const unconfirmed = useMemo(() => new Set(flow.bundles.filter((b) => !b.cancelled && !b.confirmed).map((b) => b.id)), [flow])
+  const ready = useMemo(
+    () =>
+      bundleRows(flow.bundles, { stepId: from.id, bucket: fromHand ? ['DONE', 'WIP'] : 'DONE' }).map((r) => (unconfirmed.has(r.id) ? { ...r, note: 'Sticker not confirmed: scan it' } : r)),
+    [flow, from.id, fromHand, unconfirmed],
+  )
   const columns = [{ key: 'qty', label: 'Send pcs' }]
   // No more of a bundle than the next step still takes.
   const rows = useMemo(() => (dest ? ready.map((r) => ({ ...r, available: Math.min(r.available, dest.caps[r.id] ?? 0) })).filter((r) => r.available > 0) : []), [ready, dest])
@@ -185,10 +216,23 @@ export function SendOnDialog({
     }
   }, [flow.mo.id, from.id])
 
+  // The due date starts from the next process's normal days, counted from the sent date (24 Dec 2026, the owner):
+  // optional, changed or cleared at will; with none, the work is never late, only "Out for N days".
+  const normalDays = to?.normalDays ?? null
+  useEffect(() => {
+    if (dueTouched) return
+    if (!normalDays || !date) return setExpectedBy('')
+    const d = new Date(`${date}T00:00:00`)
+    d.setDate(d.getDate() + normalDays)
+    setExpectedBy(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`)
+  }, [date, normalDays, dueTouched])
+  const dueBad = !!expectedBy && !!date && expectedBy < date
+
   // The next stage's own way of working, unit and rate.
   useEffect(() => {
     if (!to) return
     setOutside(to.execution === 'OUTSOURCED')
+    setDueTouched(false)
     setVendorId(to.workstation?.supplier?.id ?? '')
     setValues({})
     // Only when the destination changes.
@@ -284,6 +328,37 @@ export function SendOnDialog({
   const askValue = () => void valueAction(`/production/orders/${flow.mo.id}/challan-values`, { bundleId: firstBundle, fromStepId: from.id, valuePerPiece: Number(typedValue) })
 
   const chosen = rows.map((r) => ({ bundleId: r.id, qty: Number(values[r.id]?.qty) || 0 })).filter((l) => l.qty > 0)
+  const chosenKey = chosen.map((l) => `${l.bundleId}:${l.qty}`).join(',')
+  useEffect(() => {
+    if (!to || !chosen.length) {
+      setTrims([])
+      return
+    }
+    let live = true
+    const t = setTimeout(() => {
+      api
+        .post<{ data: TrimRow[] }>(`/production/orders/${flow.mo.id}/trims-suggest`, { toStepId: to.id, lines: chosen })
+        .then((r) => {
+          if (!live) return
+          setTrims(r.data)
+          setTrimQty((q) => {
+            const next = { ...q }
+            for (const x of r.data) if (!trimTouched.has(x.itemId)) next[x.itemId] = x.available > 0 ? String(Math.min(x.suggested, x.available)) : ''
+            return next
+          })
+        })
+        .catch(() => live && setTrims([]))
+    }, 400)
+    return () => {
+      live = false
+      clearTimeout(t)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chosenKey, to?.id, flow.mo.id])
+  // To our own contractors and to outside units alike (24 Dec 2026): to a unit they go on the job-work challan.
+  const trimsGoing = trims.filter((x) => x.mrLineId && Number(trimQty[x.itemId]) > 0).map((x) => ({ mrLineId: x.mrLineId!, qty: Number(trimQty[x.itemId]), suggested: x.suggested }))
+  const trimOver = trims.find((x) => Number(trimQty[x.itemId]) > x.available + 1e-9)
+  const trimsValue = Math.round(trims.reduce((s, x) => s + (x.mrLineId ? (Number(trimQty[x.itemId]) || 0) * (x.rate ?? 0) : 0), 0) * 100) / 100
   const total = chosen.reduce((s, l) => s + l.qty, 0)
   const over = overRows(rows, values, columns)
 
@@ -298,7 +373,8 @@ export function SendOnDialog({
 
   // Whether the consignment needs an e-way bill, asked of Send out's own check a moment after the pieces stop changing.
   const perPiece = terms?.value?.perPiece ?? (terms?.asked?.approved ? terms.asked.perPiece : null)
-  const consignment = perPiece != null ? Math.round(perPiece * total * 100) / 100 : 0
+  // The trims on the same challan count too.
+  const consignment = perPiece != null ? Math.round((perPiece * total + trimsValue) * 100) / 100 : 0
   const eWayStore = terms?.eWay?.toWarehouseId ?? ''
   const eWayItems = terms?.eWay?.itemIds.join(',') ?? ''
   const eWayKnown = !!terms?.eWay
@@ -347,7 +423,11 @@ export function SendOnDialog({
                   ? 'The e-way bill number is 12 digits.'
                   : eWayStops
                     ? `${eWay!.reason}. Type the e-way bill number to send it out.`
-                    : fieldProblem(closeFields, fieldValues, true)
+                    : dueBad
+                      ? 'The due date is before the sent date.'
+                      : trimOver
+                        ? `${trimOver.name}: only ${trimOver.available} ${trimOver.unit ?? ''} issued to ${to?.name ?? 'the next stage'} is left to give.`
+                      : fieldProblem(closeFields, fieldValues, true)
 
   /** The send as the server is sent it: by the preview, and by the save. */
   const bodyOf = () => ({
@@ -355,7 +435,9 @@ export function SendOnDialog({
     toStepId: to?.id ?? null,
     vendorId: outside ? vendorId : null,
     toContractorId: outside ? null : givenTo || null,
-    expectedBy: outside && expectedBy ? expectedBy : null,
+    expectedBy: expectedBy || null,
+    partsSent: partsSent.trim() || null,
+    trims: trimsGoing,
     lines: chosen,
     issuedById: issuedById || null,
     vehicleNo: outside ? vehicleNo.trim() || null : null,
@@ -432,15 +514,15 @@ export function SendOnDialog({
       // The main button once, in the footer (24 Dec 2026, the owner).
       primaryInHeader={false}
       icon={Send}
-      title={`Process transfer from ${from.name}`}
+      title={`Send from ${from.name}`}
       subtitle={
         // The order alone: the route is the first section's heading (24 Dec 2026, the owner: "remove unnecessary text").
         from.last ? `${flow.mo.moNumber}: ${from.name} is the last step` : flow.mo.moNumber
       }
       width="max-w-4xl"
       primary={
-        <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={saving || drawing || !!blocker}>
-          {saving || drawing ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />} {outside ? 'Send out' : sameDept ? 'Move' : 'Send'} {total ? `${pcs(total)} pcs` : ''}
+        <button type="button" className="btn-primary" onClick={(e) => saveTry.run(e, blocker, () => void attempt())} disabled={saving || drawing}>
+          {saving || drawing ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />} {outside ? 'Send out' : sameDept ? 'Move' : 'Send'}{total ? ` · ${pcs(total)} pcs` : ''}
         </button>
       }
       footer={
@@ -450,9 +532,9 @@ export function SendOnDialog({
       }
       footerNote={
         blocker ? (
-          <span className="warn-text">{blocker}</span>
+          <ProblemNote problem={blocker} tried={saveTry.tried} />
         ) : sameDept ? (
-          `${chosen.length} ${chosen.length === 1 ? 'bundle' : 'bundles'} — the same department does both, so nothing to count in and no card to print`
+          `${chosen.length} ${chosen.length === 1 ? 'bundle' : 'bundles'} — the same department does both, so nothing to receive and no card to print`
         ) : (
           `${chosen.length} ${chosen.length === 1 ? 'bundle' : 'bundles'} on one card`
         )
@@ -478,12 +560,29 @@ export function SendOnDialog({
           title={`${from.name} → ${to.name}${outside ? ' · at an outside unit, on a job-work challan' : sameDept ? ' · same department, they go straight in' : to.department.name !== to.name ? ` · ${to.department.name}` : ' · next on the route'}`}
         >
           <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
-            {to.execution !== 'OUTSOURCED' && (
-              <label className="flex items-center gap-2 text-xs sm:col-span-2 lg:col-span-4">
-                <input type="checkbox" className="accent-primary" checked={outside} onChange={(e) => setOutside(e.target.checked)} />
-                Give this lot to an outside unit instead of our own floor
-              </label>
-            )}
+            {/* In-house or an outside contractor: from the stage, changed here for this lot (24 Dec 2026, the owner). */}
+            <div className="sm:col-span-2 lg:col-span-4">
+              <span className="form-label">Done by</span>
+              <div className="border-border inline-flex rounded-lg border p-0.5" role="radiogroup" aria-label="Done by">
+                {([
+                  [false, 'In-house'],
+                  [true, 'Outside contractor'],
+                ] as const).map(([out, label]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    role="radio"
+                    aria-checked={outside === out}
+                    disabled={!out && to.execution === 'OUTSOURCED'}
+                    title={!out && to.execution === 'OUTSOURCED' ? `${to.name} is done outside on this order's route` : undefined}
+                    className={`h-8 rounded-md px-3 text-sm font-medium transition ${outside === out ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground disabled:opacity-40'}`}
+                    onClick={() => setOutside(out)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
             {outside && (
               <>
                 <label className="block sm:col-span-2">
@@ -521,10 +620,6 @@ export function SendOnDialog({
                     {orderStitches ? <span className="text-muted-foreground mt-1 block text-[11px]">As on {terms?.order?.orderNumber}: one design per order.</span> : null}
                   </label>
                 )}
-                <label className="block">
-                  <span className="form-label">Due back</span>
-                  <input type="date" className="form-input" value={expectedBy} min={date} onChange={(e) => setExpectedBy(e.target.value)} />
-                </label>
                 <label className="block">
                   <span className="form-label">Vehicle no.</span>
                   <input className="form-input" value={vehicleNo} maxLength={30} placeholder="MH 04 AB 1234" onChange={(e) => setVehicleNo(e.target.value.toUpperCase())} />
@@ -572,7 +667,30 @@ export function SendOnDialog({
             {!outside && (
               <ContractorField operationId={to.operationId} planned={to.contractor} value={givenTo} onChange={setGivenTo} label={`Given to (at ${to.name})`} ariaLabel="Given to" />
             )}
-            <label className="block sm:col-span-2 lg:col-span-4">
+            <label className="block">
+              <span className="form-label">Due date</span>
+              <input
+                type="date"
+                className={`form-input ${dueBad ? 'border-red-500' : ''}`}
+                value={expectedBy}
+                min={date}
+                onChange={(e) => {
+                  setDueTouched(true)
+                  setExpectedBy(e.target.value)
+                }}
+                aria-invalid={dueBad || undefined}
+              />
+              {dueBad ? (
+                <span className="mt-1 block text-[11px] text-red-400">Before the sent date.</span>
+              ) : (
+                <span className="text-muted-foreground mt-1 block text-[11px]">{normalDays ? `${normalDays} normal days for ${to.name}; optional` : 'Optional'}</span>
+              )}
+            </label>
+            <label className="block">
+              <span className="form-label">Parts sent</span>
+              <input className="form-input" value={partsSent} maxLength={200} placeholder="All parts" onChange={(e) => setPartsSent(e.target.value)} />
+            </label>
+            <label className="block sm:col-span-2 lg:col-span-2">
               <span className="form-label">Note</span>
               <input className="form-input" value={notes} maxLength={1000} placeholder="Optional" onChange={(e) => setNotes(e.target.value)} />
             </label>
@@ -658,10 +776,77 @@ export function SendOnDialog({
           onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
           availableLabel="Available pcs"
           fill={{ label: 'Send all', column: 'qty' }}
-          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card', unavailable, onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: from.name }}
-          empty={fromHand ? `Nothing is at ${from.name} to send. Count in what was sent here first.` : `Nothing is ${from.kind === 'CUTTING' ? 'cut' : 'passed'} at ${from.name} yet.`}
+          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card', unavailable, onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: from.name, check: (row, how) => (how !== 'SCANNED' && unconfirmed.has(row.id) ? `Scan ${bundleTail(row.code)}'s sticker: it has not been confirmed yet, and a scan confirms it.` : null) }}
+          empty={fromHand ? `Nothing is at ${from.name} to send. Receive what was sent here first.` : from.kind === 'CUTTING' ? `Nothing is cut at ${from.name} yet.` : `Nothing at ${from.name} is ready to send yet.`}
         />
       </Section>
+      {to && trims.length > 0 && (
+        <Section icon={Boxes} title="Trims going with it">
+          {(
+            <div className="border-border overflow-x-auto rounded-lg border">
+              <table className="w-full border-collapse text-sm">
+                <thead>
+                  <tr className="text-muted-foreground border-border border-b text-left text-xs">
+                    <th className="px-2 py-1.5 font-medium">Item</th>
+                    <th className="px-2 py-1.5 text-right font-medium">From the BOM</th>
+                    <th className="px-2 py-1.5 text-right font-medium">Issued, left to give</th>
+                    <th className="w-28 px-2 py-1.5 text-right font-medium">Giving</th>
+                    {outside && <th className="px-2 py-1.5 text-right font-medium">Value (₹)</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {trims.map((x) => {
+                    const over = Number(trimQty[x.itemId]) > x.available + 1e-9
+                    return (
+                      <tr key={x.itemId} className="border-border h-9 border-b last:border-b-0">
+                        <td className="px-2 py-1">
+                          {x.name} <span className="text-muted-foreground text-xs">{x.code}</span>
+                          {x.available <= 0 && (
+                            <span className="text-muted-foreground block text-[11px]">
+                              Nothing issued to {to.name} yet{x.mrNumber ? ` — issue ${x.mrNumber} from the store` : ''}, or send without it.
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-2 py-1 text-right tabular-nums">
+                          {x.suggested} {x.unit ?? ''}
+                        </td>
+                        <td className="px-2 py-1 text-right tabular-nums">
+                          {x.available} {x.unit ?? ''}
+                        </td>
+                        <td className="px-2 py-1 text-right">
+                          <StepInput
+                            wheel={false}
+                            decimals={x.places > 0}
+                            disabled={x.available <= 0}
+                            className={`form-input ml-auto h-8 w-24 text-right tabular-nums ${over ? 'border-red-500 text-red-400' : ''}`}
+                            value={trimQty[x.itemId] ?? ''}
+                            onValueChange={(v) => {
+                              setTrimTouched((s) => new Set(s).add(x.itemId))
+                              setTrimQty((q) => ({ ...q, [x.itemId]: v }))
+                            }}
+                            aria-label={`${x.name} giving`}
+                          />
+                          {over && <span className="mt-0.5 block text-[11px] text-red-400">Only {x.available} left</span>}
+                        </td>
+                        {outside && (
+                          <td className="px-2 py-1 text-right tabular-nums" title={x.rate != null ? `₹${x.rate} a ${x.unit ?? 'unit'}, the rate it left the store at` : undefined}>
+                            {x.rate != null && Number(trimQty[x.itemId]) > 0 ? (Number(trimQty[x.itemId]) * x.rate).toLocaleString('en-IN', { maximumFractionDigits: 2 }) : '—'}
+                          </td>
+                        )}
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+              {outside && (
+                <p className="text-muted-foreground border-border border-t px-2 py-1.5 text-xs" data-trims-on-challan>
+                  On the job-work challan with the bundles, at the rate they left the store at{trimsValue ? ` — ₹${trimsValue.toLocaleString('en-IN', { maximumFractionDigits: 2 })}, counted in the challan's value` : ''}. Settle them on the challan's page when the unit sends back what is left.
+                </p>
+              )}
+            </div>
+          )}
+        </Section>
+      )}
       <PreviewConfirmDialog
         preview={preview}
         docName={outside ? 'Job Work Challan' : 'Process Transfer'}

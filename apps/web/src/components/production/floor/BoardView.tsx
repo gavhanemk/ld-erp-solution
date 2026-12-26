@@ -177,11 +177,11 @@ export function todosOf(c: BoardCard, h: Handlers): Todo[] {
         tone: 'act',
         text: (
           <>
-            Count in {pcs(t.pcs)} pcs at {s.name} — <span className="font-mono text-xs">{t.transferNumber}</span> from {t.from}
+            Receive {pcs(t.pcs)} pcs at {s.name} — <span className="font-mono text-xs">{t.transferNumber}</span> from {t.from}
             <span className="text-muted-foreground">, sent {formatDate(t.dispatchDate)}{t.issuedBy ? ` by ${t.issuedBy}` : ''}</span>
           </>
         ),
-        action: mayCreate ? { label: 'Count in', icon: ClipboardCheck, primary: true, run: () => h.count(t.id) } : undefined,
+        action: mayCreate ? { label: 'Receive', icon: ClipboardCheck, primary: true, run: () => h.count(t.id) } : undefined,
       })
     }
     if (s.kind === 'CUTTING') {
@@ -199,9 +199,9 @@ export function todosOf(c: BoardCard, h: Handlers): Todo[] {
       send(f.inHand + f.waiting, 'worked')
     }
     if (f.damagedNow + f.rejectedNow) {
-      out.push({ key: `decide-${s.id}`, tone: 'warn', text: `${pcs(f.damagedNow + f.rejectedNow)} pcs ${isCheck(s) ? 'failed or damaged' : 'damaged'} at ${s.name} — decide: rework, B-grade or write off`, action: { label: 'Decide', icon: Gavel, run: () => h.sheet(s.id) } })
+      out.push({ key: `decide-${s.id}`, tone: 'warn', text: `${pcs(f.damagedNow + f.rejectedNow)} pcs ${isCheck(s) ? 'rejected or damaged' : 'damaged'} at ${s.name} — decide: rework, B-grade or write off`, action: { label: 'Decide', icon: Gavel, run: () => h.sheet(s.id) } })
     }
-    if (f.inRework) out.push({ key: `rework-${s.id}`, tone: 'info', text: `${pcs(f.inRework)} pcs in rework at ${s.name} — mark them when put right`, action: { label: 'Rework done', icon: Wrench, run: () => h.sheet(s.id) } })
+    if (f.inRework) out.push({ key: `rework-${s.id}`, tone: 'info', text: `${pcs(f.inRework)} pcs under repair at ${s.name} — mark them when put right`, action: { label: 'Rework done', icon: Wrench, run: () => h.sheet(s.id) } })
   }
   return out
 }
@@ -524,7 +524,7 @@ function SendLauncher({ jobCardId, stepId, onClose, onSaved }: { jobCardId: stri
   return (
     <FormFrame
       icon={Send}
-      title="Process transfer"
+      title="Send"
       primary={
         <button type="button" className="btn-primary" disabled>
           <Send size={15} /> Send

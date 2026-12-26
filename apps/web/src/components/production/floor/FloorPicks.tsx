@@ -1,8 +1,10 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { api } from '@/lib/api'
+import { api, can } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
+import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
+import { contractorFormFields } from '@/components/masters/contractorFormFields'
 
 /*
  * Two picks the floor windows share (docs/16 Phase 3): who did the work, from
@@ -14,6 +16,10 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
  * The contractor who did it (R37). Picked, the work is recorded as theirs. Left
  * as it is, nobody is named: the routing's contractor is recorded and marked
  * "planned, not confirmed" — so nothing is confirmed that nobody looked at.
+ *
+ * The process's own contractors come first, then every other contractor in use,
+ * and someone new can be added from the box, the process already ticked (24 Dec
+ * 2026, the owner: "pick another contractor name responsible for fusing").
  */
 export function ContractorField({
   operationId,
@@ -34,18 +40,24 @@ export function ContractorField({
   label?: string
   ariaLabel?: string
 }) {
-  const [list, setList] = useState<Array<{ id: string; name: string }>>([])
-  const [read, setRead] = useState<{ id: string; name: string } | null>(null)
+  type Person = { id: string; name: string }
+  const [list, setList] = useState<Person[]>([])
+  const [others, setOthers] = useState<Person[]>([])
+  const [process, setProcess] = useState<{ id: string | null; name: string | null }>({ id: operationId ?? null, name: null })
+  const [read, setRead] = useState<Person | null>(null)
+  const [adding, setAdding] = useState<string | null>(null)
   const planned = given ?? read
   useEffect(() => {
     const q = operationId ? `operationId=${encodeURIComponent(operationId)}` : stepId ? `stepId=${encodeURIComponent(stepId)}` : null
     if (!q) return
     let alive = true
     api
-      .get<{ data: Array<{ id: string; name: string }>; planned?: { id: string; name: string } | null }>(`/production/contractors?${q}`)
+      .get<{ data: Person[]; others?: Person[]; operationId?: string; process?: string | null; planned?: Person | null }>(`/production/contractors?${q}`)
       .then((r) => {
         if (!alive) return
         setList(r.data)
+        setOthers(r.others ?? [])
+        setProcess({ id: r.operationId ?? operationId ?? null, name: r.process ?? null })
         setRead(r.planned ?? null)
       })
       .catch(() => {})
@@ -53,19 +65,58 @@ export function ContractorField({
       alive = false
     }
   }, [operationId, stepId])
-  const options = planned && !list.some((c) => c.id === planned.id) ? [planned, ...list] : list
+  const own = planned && !list.some((c) => c.id === planned.id) && !others.some((c) => c.id === planned.id) ? [planned, ...list] : list
+  const rest = others.filter((c) => !own.some((o) => o.id === c.id))
+  const doesIt = process.name ? `Does ${process.name}` : 'Does this process'
+  const option = (c: Person, sub: string) => (
+    <option key={c.id} value={c.id} data-sub={c.id === planned?.id ? 'On the routing' : sub}>
+      {c.name}
+    </option>
+  )
   return (
-    <label className="block">
-      <span className="form-label">{label}</span>
-      <SmartSelect className="form-input" value={value} onChange={(e) => onChange(e.target.value)} aria-label={ariaLabel}>
-        <option value="">{planned ? `Not said (routing: ${planned.name}, not confirmed)` : 'Not said'}</option>
-        {options.map((c) => (
-          <option key={c.id} value={c.id} data-sub={c.id === planned?.id ? 'On the routing' : 'Contractors master'}>
-            {c.name}
-          </option>
-        ))}
-      </SmartSelect>
-    </label>
+    <>
+      <label className="block">
+        <span className="form-label">{label}</span>
+        <SmartSelect
+          className="form-input"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          aria-label={ariaLabel}
+          createNoun="contractor"
+          onCreate={can('masters', 'create') ? (typed) => setAdding(typed) : undefined}
+        >
+          <option value="">{planned ? `Not said (routing: ${planned.name}, not confirmed)` : 'Not said'}</option>
+          {own.length > 0 && rest.length > 0 ? (
+            <>
+              <optgroup label={process.name ? `Do ${process.name}` : 'Do this process'}>{own.map((c) => option(c, doesIt))}</optgroup>
+              <optgroup label="Other contractors">{rest.map((c) => option(c, process.name ? `Not marked for ${process.name} in Masters` : 'Contractors master'))}</optgroup>
+            </>
+          ) : (
+            [...own.map((c) => option(c, doesIt)), ...rest.map((c) => option(c, process.name ? `Not marked for ${process.name} in Masters` : 'Contractors master'))]
+          )}
+        </SmartSelect>
+      </label>
+      {/* Outside the label, so a click in the form does not reach the box behind it. */}
+      {adding !== null && (
+        <MasterFormDialog<Person & Record<string, unknown>>
+          open
+          stacked
+          onClose={() => setAdding(null)}
+          onSaved={() => {}}
+          onCreated={(row) => {
+            setList((l) => [...l, { id: row.id, name: row.name }].sort((a, b) => a.name.localeCompare(b.name)))
+            onChange(row.id)
+            setAdding(null)
+          }}
+          resource="contractors"
+          fields={contractorFormFields}
+          initialValues={{ ...(adding.trim() ? { name: adding.trim() } : {}), operationIds: process.id ? [process.id] : [], isActive: true }}
+          title="Contractor"
+          columns={3}
+          sheet
+        />
+      )}
+    </>
   )
 }
 

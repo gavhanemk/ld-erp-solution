@@ -40,6 +40,39 @@ export interface Sticker {
   printable: boolean
   cameFrom: StepView[]
   wentTo: StepView[]
+  /** A bundle's page (Step 1, 24 Dec 2026): each place, who has it, since when, late; lot, rolls, sticker. */
+  bundle?: BundlePage
+}
+
+/** The API's services/sticker/bundlePage.service.ts. */
+export interface BundlePage {
+  places: Array<{
+    qty: number
+    place: string
+    step: string
+    bucket: string
+    holder: string | null
+    card: string | null
+    since: string | null
+    days: number | null
+    away: boolean
+    due: string | null
+    daysLate: number | null
+  }>
+  lot: string | null
+  rolls: string[]
+  rejected: Array<{ qty: number; step: string; stepId?: string; causedAt?: string[]; causedAtIds?: string[] }>
+  /** For Repair and Replace (Step 6). */
+  id?: string
+  card?: { jobCardId: string | null; cuttingStepId: string | null }
+  replacement?: { left: number; cutting: Array<{ cutOrderNumber: string; qty: number }>; bundles: Array<{ code: string; qty: number }> }
+  replaces?: string | null
+  splitFrom?: string | null
+  splitInto?: Array<{ code: string; qty: number }>
+  sticker: { how: 'SCANNED' | 'EXISTING' | null; words: string; at: string | null; by: string | null; printCount: number; lastPrintedAt: string | null }
+  rebundledInto: Array<{ code: string; lot: string }>
+  /** Packed (Step 7): the carton each part went into, or the receipt when it went into stock without one. */
+  packed?: Array<{ qty: number; grade: 'A' | 'B'; carton: string | null; receipt: string; on: string }>
 }
 
 /** How each kind is named on screen. */

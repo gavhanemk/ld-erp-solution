@@ -18,9 +18,9 @@ export function StageSumCell({ sum, stepId, inHand, entered, check }: { sum: Sta
   const used = Object.values(entered).reduce((s: number, x) => s + (x ?? 0), 0)
   const left = inHand - used
   const parts: Array<[string, number]> = [
-    [check ? 'passed' : 'done', base.done + (entered.done ?? 0)],
+    [check ? 'good' : 'done', base.done + (entered.done ?? 0)],
     ['damaged', base.damaged + (entered.damaged ?? 0)],
-    [check ? 'failed' : 'rejected', base.rejected + (entered.rejected ?? 0)],
+    ['rejected', base.rejected + (entered.rejected ?? 0)],
     ['rework', base.rework + (entered.rework ?? 0)],
     ['B-grade', base.bGrade + (entered.bGrade ?? 0)],
     ['short', base.short + (entered.short ?? 0)],

@@ -23,7 +23,6 @@ import {
   closeJobWorkOrder,
   decide,
   decideSchema,
-  dispatch,
   dispatchSchema,
   holdMo,
   receive,
@@ -48,6 +47,8 @@ import {
   vendorReturnSchema,
   workSchema,
 } from '../apps/api/src/services/floor.service'
+// Stickers scanned before each send, as on the floor (Step 1): this check is not about stickers.
+import { dispatchScanned as dispatch } from './testStickers'
 import { applyRouting, checkRouteSteps, editRoute, editRouteSchema, restoreStep, routingsFor, skipStep } from '../apps/api/src/services/route.service'
 import { flowSummary } from '../apps/api/src/services/floorView.service'
 import { stageSheets } from '../apps/api/src/services/jobCard.service'
@@ -518,7 +519,10 @@ async function main() {
         check('approved before it went: the challan carries ₹150 a piece, typed by one person and approved by another', Number(wash.valuePerPiece) === 150 && wash.valueTypedById === user.id && wash.valueApprovedById === user2.id && !!wash.valueApprovedAt, { v: wash.valuePerPiece, source: wash.valueSource })
         let FB = await figures(moB.id)
         check('200 held by the washer, not in our stores', FB('Washing').atVendor === 200 && FB('Washing').inHand === 0)
-        await refuses('the unit cannot return more than it holds', () => vendorReturn(tx, jwo.id, vendorReturnSchema.parse({ lines: [{ bundleId: bB[0].id, accepted: 21 }] }), user.id), 'NOT_ENOUGH_PIECES')
+        // More back than the unit holds (Step 2, G5): refused, unless a production manager accepts it with a reason.
+        await refuses('more back than the unit holds, no reason: refused', () => vendorReturn(tx, jwo.id, vendorReturnSchema.parse({ lines: [{ bundleId: bB[0].id, accepted: 21 }] }), user.id), 'MORE_THAN_HELD')
+        await refuses('…with a reason, not a production manager: refused', () => vendorReturn(tx, jwo.id, vendorReturnSchema.parse({ excess: { reason: 'one more found in the drum' }, lines: [{ bundleId: bB[0].id, accepted: 21 }] }), user.id, { mayApprove: false }), 'NEEDS_APPROVAL')
+        await refuses('…a production manager, but stitching has no more done to account for it: refused, count again', () => vendorReturn(tx, jwo.id, vendorReturnSchema.parse({ excess: { reason: 'one more found in the drum' }, lines: [{ bundleId: bB[0].id, accepted: 21 }] }), user.id, { mayApprove: true }), 'NOT_ENOUGH_PIECES')
         await refuses('rejected or damaged need a reason', () => vendorReturn(tx, jwo.id, vendorReturnSchema.parse({ lines: [{ bundleId: bB[0].id, accepted: 18, damaged: 2 }] }), user.id), 'NO_REASON')
         await refuses("a return at another rate is refused: the rate is the order's", () => vendorReturn(tx, jwo.id, vendorReturnSchema.parse({ rate: 7, lines: [{ bundleId: bB[0].id, accepted: 1 }] }), user.id), 'RATE_IS_THE_ORDERS')
         await vendorReturn(
@@ -591,6 +595,12 @@ async function main() {
         check('a charge for the 196 back from embroidery', (await tx.jobWorkCharge.count({ where: { wipEventId: firstId } })) === 1)
         await undoEvent(tx, firstId, 'counted on the wrong order', user.id)
         check('undone before billing: its charge goes with it', (await tx.jobWorkCharge.count({ where: { wipEventId: firstId } })) === 0)
+        // Short at the unit (Step 2, G5), tried and taken back: one piece of the first bundle not come back.
+        await tx.$executeRawUnsafe('SAVEPOINT short_at_unit')
+        await vendorReturn(tx, jwo2.id, vendorReturnSchema.parse({ lines: washed.map((r, i) => ({ bundleId: r.bundleId, accepted: i === 0 ? r.qty - 1 : r.qty, short: i === 0 ? 1 : 0 })) }), user.id)
+        const shortHere = await at(moB.id, bEMB, 'SHORT', embroiderer)
+        check('a return with 1 short: the short is kept against the embroiderer, nothing left with them', shortHere.length === 1 && shortHere[0].qty === 1 && shortHere[0].bundleId === washed[0].bundleId && (await at(moB.id, bEMB, 'WIP', embroiderer)).length === 0, JSON.stringify(shortHere))
+        await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT short_at_unit')
         await embBack()
         FB = await figures(moB.id)
         check('embroidery: 196 back and done', FB('Embroidery').completed === 196 && FB('Embroidery').atVendor === 0)

@@ -80,7 +80,7 @@ export function TransferDetailDialog({
       primary={
         toCount && can('production', 'create') ? (
           <button type="button" className="btn-primary" onClick={onCountIn}>
-            <ClipboardCheck size={15} /> Count in
+            <ClipboardCheck size={15} /> Receive
           </button>
         ) : t.status === 'DISCREPANCY' && can('production', 'edit') ? (
           <button type="button" className="btn-primary" onClick={onSettle}>
@@ -149,7 +149,7 @@ export function TransferDetailDialog({
                 <th>Bundle</th>
                 <th>Size</th>
                 <th style={{ textAlign: 'right' }}>Sent</th>
-                <th style={{ textAlign: 'right' }}>{t.vendor ? 'Back' : 'Counted in'}</th>
+                <th style={{ textAlign: 'right' }}>{t.vendor ? 'Back' : 'Received'}</th>
                 <th style={{ textAlign: 'right' }}>Difference</th>
               </tr>
             </thead>

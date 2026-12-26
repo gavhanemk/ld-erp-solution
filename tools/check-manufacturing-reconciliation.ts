@@ -34,7 +34,9 @@ import { createFgReceipt, createSchema as fgSchema, fgRates } from '../apps/api/
 import { issueRequisition, returnFromFloor } from '../apps/api/src/routes/inventory.routes'
 import { cancelChallan, dispatchChallan, loadOpenOrder, writeChallan } from '../apps/api/src/routes/challan.routes'
 import { createCutting, cuttingSchema, cutterIssueSchema, issueToCutter } from '../apps/api/src/services/cutting.service'
-import { dispatch, dispatchSchema, receive, receiveSchema, recordWork, workSchema } from '../apps/api/src/services/floor.service'
+import { dispatchSchema, receive, receiveSchema, recordWork, workSchema } from '../apps/api/src/services/floor.service'
+// Stickers scanned before each send, as on the floor (Step 1): this is not about stickers.
+import { dispatchScanned as dispatch } from './testStickers'
 import { applyRouting } from '../apps/api/src/services/route.service'
 import { balancesOf } from '../apps/api/src/services/wip.service'
 import { balanceOf, recordMovement } from '../apps/api/src/services/stock.service'

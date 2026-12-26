@@ -24,7 +24,6 @@ import {
   closeJobWorkOrder,
   decide,
   decideSchema,
-  dispatch,
   dispatchSchema,
   receive,
   receiveSchema,
@@ -38,6 +37,8 @@ import {
   vendorReturnSchema,
   workSchema,
 } from '../apps/api/src/services/floor.service'
+// Stickers scanned before each send, as on the floor (Step 1): this is not about stickers.
+import { dispatchScanned as dispatch } from './testStickers'
 import { applyRouting } from '../apps/api/src/services/route.service'
 import { jobCardDetail, listJobCards, stageSheets, updateJobCard, jobCardSchema } from '../apps/api/src/services/jobCard.service'
 import { balancesOf } from '../apps/api/src/services/wip.service'
@@ -179,7 +180,9 @@ async function main() {
         check('stitching: 398 in hand after the short was found', sti.received === 398 && sti.inHand === 398 && sti.short === 0, JSON.stringify({ r: sti.received, h: sti.inHand }))
 
         // ── Stitching: 10 damaged, then sends on straight from hand ──
-        await recordWork(tx, mo.id, STI, workSchema.parse({ lines: [{ bundleId: bundles[1].id, damaged: 10 }], reason: 'needle holes', personName: 'Line 3' }), user.id)
+        // Damaged pieces carry their reason once Masters → Loss Reasons has any (docs/16 §4.4); made inside the rollback.
+        const holes = await tx.lossReason.create({ data: { name: `ZZ Needle holes ${Date.now()}`, appliesTo: 'PIECES', paidBy: 'US' } })
+        await recordWork(tx, mo.id, STI, workSchema.parse({ lines: [{ bundleId: bundles[1].id, damaged: 10, damagedReasonId: holes.id }], reason: 'needle holes', personName: 'Line 3' }), user.id)
         const toWash = bundles.slice(0, 8)
         await refuses('a working step sends no more than it holds', () => dispatch(tx, mo.id, dispatchSchema.parse({ fromStepId: STI, vendorId: washer, rate: 6, lines: [{ bundleId: bundles[1].id, qty: 25 }] }), user.id), 'NOT_ENOUGH_PIECES')
         const held = await balancesOf(tx, mo.id)
@@ -230,9 +233,9 @@ async function main() {
         check('packing counts them done and packed', pk.packed === s1Qty && pk.completed === s1Qty, JSON.stringify({ p: pk.packed, c: pk.completed }))
 
         // ── The sheets ──
-        const rows = (await stageSheets(tx, { stage: 'STITCHING', show: 'all', page: 1, limit: 200 })).data.filter((r) => r.card.id === card.id)
+        const rows = (await stageSheets(tx, { stage: 'STITCHING', q: mo.moNumber, show: 'all', page: 1, limit: 200 })).data.filter((r) => r.card.id === card.id)
         check('the stitching sheets list the job card with its figures', rows.length === 1 && rows[0].figures.received === 398 && rows[0].next?.name === steps[2].name)
-        const cutRows = (await stageSheets(tx, { stage: 'CUTTING', show: 'all', page: 1, limit: 200 })).data.filter((r) => r.card.id === card.id)
+        const cutRows = (await stageSheets(tx, { stage: 'CUTTING', q: mo.moNumber, show: 'all', page: 1, limit: 200 })).data.filter((r) => r.card.id === card.id)
         check('the cutting sheets list it too', cutRows.length === 1 && cutRows[0].figures.completed === 398)
         const list = (await listJobCards(tx, { show: 'all', moId: mo.id, page: 1, limit: 10 })).data
         check('the job card list shows where it is', list.length === 1 && list[0].cut === 398 && list[0].state === 'IN_PROGRESS' && list[0].atStages.length > 0, JSON.stringify(list[0]?.atStages))

@@ -69,7 +69,7 @@ try {
     await shot(page, `contractor-my-work-${theme}`)
     if (theme === 'dark') {
       // Count one in, as the cutter would.
-      await page.getByRole('button', { name: /Count in/ }).first().click()
+      await page.getByRole('button', { name: /^Receive/ }).first().click()
       check('a roll counted in from My Work', await visible(page.getByText(/counted in/)))
       check('…and it is now with them', await visible(page.getByRole('heading', { name: /With me/ })))
       // Their own sticker opens from the scan box; its page offers only the way back to My Work.
