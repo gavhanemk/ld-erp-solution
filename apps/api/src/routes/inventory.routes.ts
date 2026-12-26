@@ -50,6 +50,7 @@ import {
   createRequisitionSchema,
   requisitionSourcingSchema,
   requisitionPlanSchema,
+  issueAllSchema,
   issueRequisitionSchema,
   linkRequisitionMoSchema,
   rejectRequisitionSchema,
@@ -93,7 +94,7 @@ import { assertNoVariantParents } from '../lib/variants'
 import { afterChallanRollsBack, afterChallanRollsSent, assertNoRollsOnFloor, onFloorRules, rollsSentOn, undoEndBitReturns } from '../services/sticker/custody.service'
 import { lotTakenBy, moveBackMoved, PUT_BACK_REF, putBackOnStickers, takeBackPutBacks } from '../services/sticker/putBack.service'
 import { assertNoExpenseItems } from '../services/itemGroups.service'
-import { stickerFacts } from '../services/requisitionIssue.service'
+import { checkSticker, issueAll, stickerFacts } from '../services/requisitionIssue.service'
 import { dryRun } from '../lib/dryRun'
 import { receiveOf, unnumbered } from '../services/jobWork/receive.service'
 import { PREVIEW_NUMBER } from '@ld-erp/shared'
@@ -3045,6 +3046,84 @@ router.post(
     })
   },
 )
+
+/**
+ * The requisition window's one issue (26 Dec 2026, the owner: "scan, then
+ * confirm once"): the stickers on its list and the typed quantities, together.
+ * /preview runs it and rolls it back to draw the slip; the save runs it once
+ * (a repeat of the same press issues nothing more). One refusal, nothing issued.
+ */
+router.post('/requisitions/:id/issue-all/preview', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const body = issueAllSchema.parse(req.body ?? {})
+  await assertNotSavedAlready(req.body, 'MR_ISSUE_ALL')
+  const sheet = await dryRun(async (tx) => {
+    await issueAll(tx, req.params.id, body, req.user)
+    return requisitionPrintData(tx, req.params.id)
+  })
+  if (!sheet) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
+  res.json({ success: true, data: sheet })
+})
+
+router.post('/requisitions/:id/issue-all', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const body = issueAllSchema.parse(req.body ?? {})
+  let first: Awaited<ReturnType<typeof issueAll>> | null = null
+  const once = await prisma.$transaction(
+    (tx) =>
+      onceFor(tx, body.requestId, 'MR_ISSUE_ALL', req.user?.id ?? null, async () => {
+        const result = await issueAll(tx, req.params.id, body, req.user)
+        first = result
+        return {
+          message:
+            result.stillOwed === 0
+              ? `${result.mrNumber} issued in full.`
+              : `Issued against ${result.mrNumber}: ${result.handedOver.join(', ')}. ${result.stillOwed} ${result.stillOwed === 1 ? 'line is' : 'lines are'} still to be handed over.`,
+          mrNumber: result.mrNumber,
+          stillOwed: result.stillOwed,
+          // What each sticker did: what is left on it, a cut-off sticker to print, a roll handed onto the floor.
+          issued: result.stickers.map(({ audit: _audit, ...x }) => x),
+        }
+      }),
+    { timeout: 120_000, maxWait: 20_000 },
+  )
+  if (first) {
+    const r = first as Awaited<ReturnType<typeof issueAll>>
+    for (const x of r.stickers) {
+      await writeAuditLog(req, {
+        module: MODULE,
+        action: 'UPDATE',
+        entityType: 'StockPackage',
+        entityId: x.scannedId ?? x.pkgId,
+        after: { issued: true, against: x.mrNumber, issuedAs: x.issuedAs, left: x.left, newSticker: x.newSticker?.code ?? null, fifoReason: x.fifoReason ?? null },
+      })
+    }
+    const mrAfter = await prisma.materialRequisition.findUnique({ where: { id: req.params.id }, include: mrInclude })
+    await writeAuditLog(req, {
+      module: MODULE,
+      action: 'UPDATE',
+      entityType: 'MaterialRequisition',
+      entityId: req.params.id,
+      after: { ...(mrAfter ?? {}), handedOverNow: r.handedOver, byScanOf: r.stickers.map((x) => x.code) },
+    })
+  }
+  res.json({
+    success: true,
+    message: once.repeat ? `${once.result.message} (That was the same press again: nothing more was issued.)` : once.result.message,
+    data: once.result,
+    repeat: once.repeat,
+  })
+})
+
+const checkStickerSchema = zod.object({
+  code: zod.string().trim().min(1, 'Scan a sticker, or type its code').max(400),
+  picked: zod.array(zod.object({ packageId: zod.string().min(1), lineId: zod.string().min(1), qty: zod.number().min(0) })).max(200).default([]),
+  fifoReason: zod.string().trim().max(200).nullish(),
+})
+
+/** POST /requisitions/:id/check-sticker — a sticker scanned or picked in the window, checked at once; nothing is issued. */
+router.post('/requisitions/:id/check-sticker', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const body = checkStickerSchema.parse(req.body ?? {})
+  res.json({ success: true, data: await checkSticker(req.params.id, body, req.user) })
+})
 
 /**
  * Cancelling a requisition, or closing one that is part issued.

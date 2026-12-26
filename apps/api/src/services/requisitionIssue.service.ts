@@ -1,8 +1,12 @@
 import type { Prisma } from '@prisma/client'
+import type { z } from 'zod'
+import { prisma } from '@ld-erp/database'
+import { dryRun } from '../lib/dryRun'
+import type { issueAllSchema } from '../schemas/inventory.schemas'
 import { AppError } from '../middleware/errorHandler'
 import type { AuthRequest } from '../middleware/auth'
 import { issueRequisition } from '../routes/inventory.routes'
-import { checkFifo, lockPackage, packageRules, positionOf, replacementsOf, round3, takeFromPackage } from './package.service'
+import { checkFifo, lockPackage, packageRules, positionOf, replacementsOf, round3, scanWhere, takeFromPackage } from './package.service'
 import { issueToFloor, onFloorRules, receiverFor } from './sticker/custody.service'
 
 type Db = Prisma.TransactionClient
@@ -186,4 +190,107 @@ export async function issueFromPackage(tx: Db, packageId: string, input: Package
         ? `${input.qty} ${unit} issued from ${pkg.code} against ${issued.after.mrNumber}. ${left} ${unit} left on the same sticker.`
         : `${input.qty} ${unit} issued from ${pkg.code} against ${issued.after.mrNumber}. The package is now empty.`,
   }
+}
+
+export type IssueAllInput = Pick<z.infer<typeof issueAllSchema>, 'stickers' | 'lines'>
+
+/**
+ * The requisition window's one issue (26 Dec 2026, the owner: "scan, then
+ * confirm once"): every sticker on the list through the same rules as a scan,
+ * then the typed quantities through the issue's own rules — which still refuse
+ * a typed quantity for an item issued by sticker. Inside the caller's
+ * transaction, so one refusal leaves nothing issued.
+ */
+export async function issueAll(tx: Db, mrId: string, body: IssueAllInput, user: AuthRequest['user']) {
+  const ids = body.stickers.map((s) => s.packageId)
+  const twice = ids.find((id, i) => ids.indexOf(id) !== i)
+  if (twice) {
+    const code = (await tx.stockPackage.findUnique({ where: { id: twice }, select: { code: true } }))?.code ?? 'A sticker'
+    throw new AppError(`${code} is on the list twice. Take one off, or change its quantity.`, 400, 'SAME_STICKER_TWICE')
+  }
+  const stickers: Array<Awaited<ReturnType<typeof issueFromPackage>>> = []
+  for (const s of body.stickers) {
+    stickers.push(
+      await issueFromPackage(tx, s.packageId, { mrId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null, toContractorId: s.toContractorId ?? null }, user, {
+        exclude: ids.filter((id) => id !== s.packageId),
+      }),
+    )
+  }
+  const typed = body.lines.length ? await issueRequisition(tx, mrId, { lines: body.lines }, user) : null
+  const after = await tx.materialRequisition.findUniqueOrThrow({ where: { id: mrId }, select: { mrNumber: true, lines: { select: { requestedQty: true, issuedQty: true } } } })
+  const handedOver = [...stickers.flatMap((s) => (Array.isArray(s.audit.handedOver) ? (s.audit.handedOver as string[]) : [])), ...(typed?.handedOver ?? [])]
+  const stillOwed = after.lines.filter((l) => Number(l.requestedQty) - Number(l.issuedQty) > 0.0005).length
+  return { mrNumber: after.mrNumber, stickers, typed, handedOver, stillOwed }
+}
+
+/** A sticker scanned into the window's list: where it goes, how much of it, or why it cannot. */
+export type StickerCheck =
+  | { ok: true; packageId: string; code: string; lineId: string; qty: number; max: number; unit: string; item: string; store: string; onFloor: boolean }
+  | { ok: false; packageId: string | null; code: string; lineId: string | null; problem: { code: string; message: string } }
+
+/**
+ * A sticker scanned or picked in the requisition window, checked at once
+ * (26 Dec 2026): the line it is for — its item and owner, the one with most
+ * still owed after the stickers already on the list — how much of it to take
+ * (what is still owed, never more than it holds), and every rule of the issue,
+ * run and rolled back. Nothing is issued here.
+ */
+export async function checkSticker(
+  mrId: string,
+  input: { code: string; picked: Array<{ packageId: string; lineId: string; qty: number }>; fifoReason?: string | null },
+  user: AuthRequest['user'],
+): Promise<StickerCheck> {
+  const raw = input.code.trim()
+  const no = (code: string, message: string, extra: { packageId?: string | null; lineId?: string | null; code?: string } = {}): StickerCheck => ({
+    ok: false,
+    packageId: extra.packageId ?? null,
+    code: extra.code ?? raw,
+    lineId: extra.lineId ?? null,
+    problem: { code, message },
+  })
+  const found = raw ? await prisma.stockPackage.findFirst({ where: await scanWhere(prisma, raw), select: { id: true } }) : null
+  if (!found) return no('NOT_FOUND', `No sticker with the code ${raw || '(nothing)'}. Check the sticker, or type the number under the QR.`)
+  const pkg = await prisma.stockPackage.findUniqueOrThrow({
+    where: { id: found.id },
+    select: {
+      id: true,
+      code: true,
+      qty: true,
+      itemId: true,
+      ownership: true,
+      ownerCustomerId: true,
+      item: { select: { name: true, categoryId: true, uom: { select: { symbol: true } } } },
+      warehouse: { select: { name: true } },
+    },
+  })
+  const unit = pkg.item.uom?.symbol ?? ''
+  const at = { packageId: pkg.id, code: pkg.code }
+  if (input.picked.some((p) => p.packageId === pkg.id)) return no('SAME_STICKER_TWICE', `${pkg.code} is already on the list. Change its quantity there instead.`, at)
+  const mr = await prisma.materialRequisition.findUnique({
+    where: { id: mrId },
+    select: { mrNumber: true, lines: { select: { id: true, itemId: true, ownership: true, ownerCustomerId: true, requestedQty: true, issuedQty: true } } },
+  })
+  if (!mr) return no('NOT_FOUND', 'That requisition no longer exists.', at)
+  const ofItem = mr.lines.filter((l) => l.itemId === pkg.itemId)
+  if (!ofItem.length) return no('NOT_ON_REQUISITION', `${pkg.code} is ${pkg.item.name}, which is not asked for on ${mr.mrNumber}.`, at)
+  const mine = ofItem.filter((l) => l.ownership === pkg.ownership && (l.ownerCustomerId ?? null) === (pkg.ownerCustomerId ?? null))
+  if (!mine.length) {
+    const theirs = pkg.ownership === 'CUSTOMER_OWNED'
+    return no('WRONG_OWNER', `${pkg.code} is ${theirs ? "the customer's own" : 'our own'} stock; ${mr.mrNumber} asks for ${theirs ? 'our own' : "the customer's own"}.`, at)
+  }
+  const owed = (l: (typeof mine)[number]) =>
+    round3(Number(l.requestedQty) - Number(l.issuedQty) - input.picked.filter((p) => p.lineId === l.id).reduce((t, p) => t + p.qty, 0))
+  const line = [...mine].sort((a, b) => owed(b) - owed(a))[0]
+  if (owed(line) <= 0.0005) return no('NOTHING_OWED', `${pkg.item.name} is already covered on the list: nothing more of it is still owed on ${mr.mrNumber}.`, { ...at, lineId: line.id })
+  const qty = round3(Math.min(Number(pkg.qty), owed(line)))
+  try {
+    await dryRun((tx) =>
+      issueFromPackage(tx, pkg.id, { mrId, lineId: line.id, qty, fifoReason: input.fifoReason ?? null }, user, { exclude: input.picked.map((p) => p.packageId) }),
+    )
+  } catch (e) {
+    if (e instanceof AppError) return no(e.code ?? 'REFUSED', e.message, { ...at, lineId: line.id })
+    throw e
+  }
+  const onFloor = (await onFloorRules(prisma))(pkg.item.categoryId)
+  return { ok: true, ...at, lineId: line.id, qty, max: Number(pkg.qty), unit, item: pkg.item.name, store: pkg.warehouse?.name ?? '', onFloor }
 }

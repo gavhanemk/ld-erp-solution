@@ -11,7 +11,8 @@
 //   DIRECT_URL="postgresql://postgres:demo@localhost:5433/lderp_reqissue_test?schema=ld_erp" \
 //   npx tsx ../../tools/check-requisition-issue.ts
 import { prisma } from '../packages/database/src/index'
-import { issueFromPackage, stickerFacts } from '../apps/api/src/services/requisitionIssue.service'
+import { checkSticker, issueAll, issueFromPackage, stickerFacts } from '../apps/api/src/services/requisitionIssue.service'
+import { issueAllSchema } from '../apps/api/src/schemas/inventory.schemas'
 
 let pass = 0
 let fail = 0
@@ -88,6 +89,39 @@ async function main() {
         check("a sticker against another item's line is refused", wrong.code === 'WRONG_ITEM', String(wrong.code))
         const excused = await codeOf(() => issueFromPackage(tx, newer.id, { ...base, qty: 3 }, asAdmin, { exclude: [older.id] }))
         check('the newer sticker is not held back by an older one in the same go', excused.code === null, String(excused.code))
+
+        // ── Task 3: stickers and typed lines in one go ──
+        const store = await tx.warehouse.findFirstOrThrow({ where: { name: 'LD COTTON' }, select: { id: true } })
+        const go = {
+          stickers: [
+            { packageId: older.id, lineId: stickered.id, qty: Number(older.qty) },
+            { packageId: newer.id, lineId: stickered.id, qty: 150 - Number(older.qty) },
+          ],
+          lines: [{ lineId: typed.id, warehouseId: store.id, issueQty: 20 }],
+        }
+        const all = await codeOf(async () => {
+          await issueAll(tx, mr.id, go, asAdmin)
+          const ls = await tx.materialRequisitionLine.findMany({ where: { mrId: mr.id }, select: { id: true, issuedQty: true } })
+          const pk = await tx.stockPackage.findMany({ where: { id: { in: [older.id, newer.id] } }, select: { id: true, qty: true, status: true } })
+          return { ls, pk }
+        })
+        const got = all.out as { ls: Array<{ id: string; issuedQty: unknown }>; pk: Array<{ id: string; qty: unknown; status: string }> } | null
+        const issuedOf = (id: string) => Number(got?.ls.find((l) => l.id === id)?.issuedQty ?? -1)
+        check('one go: the fabric line issued 150 from its two stickers', all.code === null && Math.abs(issuedOf(stickered.id) - 150) < 1e-6, `${all.code} ${issuedOf(stickered.id)}`)
+        check('one go: the typed line issued 20', Math.abs(issuedOf(typed.id) - 20) < 1e-6, String(issuedOf(typed.id)))
+        const pOld = got?.pk.find((p) => p.id === older.id)
+        const pNew = got?.pk.find((p) => p.id === newer.id)
+        check('the older sticker leaves the store (used up, or on the floor for a roll kept tracked)', pOld?.status === 'EMPTY' || pOld?.status === 'ON_FLOOR', JSON.stringify(pOld))
+        check('the newer keeps the rest', Math.abs(Number(pNew?.qty ?? -1) - (Number(older.qty) + Number(newer.qty) - 150)) < 1e-6, JSON.stringify(pNew))
+        const twice = await codeOf(() => issueAll(tx, mr.id, { stickers: [go.stickers[0], { ...go.stickers[0], qty: 1 }], lines: [] }, asAdmin))
+        check('the same sticker twice in one go is refused', twice.code === 'SAME_STICKER_TWICE', String(twice.code))
+        const held = await codeOf(async () => {
+          await tx.stockPackage.update({ where: { id: newer.id }, data: { grade: 'R' } })
+          return issueAll(tx, mr.id, { stickers: go.stickers, lines: [] }, asAdmin)
+        })
+        check('a held sticker stops the whole go', held.code === 'HELD', String(held.code))
+        const typedSticker = await codeOf(() => issueAll(tx, mr.id, { stickers: [], lines: [{ lineId: loose.id, warehouseId: store.id, issueQty: 8 }] }, asAdmin))
+        check('a sticker item still cannot be typed', typedSticker.code === 'SCAN_TO_ISSUE', String(typedSticker.code))
         throw new Rollback()
       },
       { timeout: 120_000, maxWait: 20_000 },
@@ -95,6 +129,21 @@ async function main() {
   } catch (e) {
     if (!(e instanceof Rollback)) throw e
   }
+
+  // ── Task 3: the schema, and a sticker checked as it is scanned (each a dry run of its own) ──
+  check('the schema refuses a go with nothing in it', !issueAllSchema.safeParse({ stickers: [], lines: [] }).success)
+  check('the schema takes stickers alone', issueAllSchema.safeParse({ stickers: [{ packageId: 'p', lineId: 'l', qty: 2 }] }).success)
+  const fresh = await checkSticker(mr.id, { code: newer.code, picked: [] }, asAdmin)
+  check('scanning the newer sticker first says the older goes first', !fresh.ok && fresh.problem.code === 'FIFO_OLDER', JSON.stringify(fresh))
+  const after = await checkSticker(mr.id, { code: newer.code, picked: [{ packageId: older.id, lineId: stickered.id, qty: Number(older.qty) }] }, asAdmin)
+  check('with the older on the list, the newer is taken for what is still owed', after.ok && after.lineId === stickered.id && Math.abs(after.qty - (150 - Number(older.qty))) < 1e-6, JSON.stringify(after))
+  const again = await checkSticker(mr.id, { code: older.code, picked: [{ packageId: older.id, lineId: stickered.id, qty: 1 }] }, asAdmin)
+  check('a sticker already on the list is not taken twice', !again.ok && again.problem.code === 'SAME_STICKER_TWICE', JSON.stringify(again))
+  const unknown = await checkSticker(mr.id, { code: 'NOPE-0000', picked: [] }, asAdmin)
+  check('an unknown code says so', !unknown.ok && unknown.problem.code === 'NOT_FOUND', JSON.stringify(unknown))
+  const other = await prisma.stockPackage.findFirstOrThrow({ where: { status: 'IN_STOCK', item: { code: 'PAC-001' } }, select: { code: true } })
+  const notAsked = await checkSticker(mr.id, { code: other.code, picked: [] }, asAdmin)
+  check('a sticker of an item not on the requisition says so', !notAsked.ok && notAsked.problem.code === 'NOT_ON_REQUISITION', JSON.stringify(notAsked))
 
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1

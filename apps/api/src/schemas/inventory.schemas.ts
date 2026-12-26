@@ -350,6 +350,42 @@ export const issueRequisitionSchema = z.object({
 })
 
 /**
+ * The requisition window's one issue (26 Dec 2026): the stickers scanned or
+ * picked, each with how much of it goes, and the typed quantities of items
+ * not issued by sticker — saved together, or not at all.
+ */
+export const issueAllSchema = z
+  .object({
+    /** The screen's id for this one press of Confirm: a repeat of it issues nothing more. */
+    requestId: z.string().min(8).max(100).optional(),
+    stickers: z
+      .array(
+        z.object({
+          packageId: z.string().min(1),
+          lineId: z.string().min(1),
+          qty: z.number({ invalid_type_error: 'Quantity has to be a number' }).positive('Each sticker needs a quantity above nothing'),
+          /** The store manager's reason for a newer sticker before an older one. */
+          fifoReason: z.string().trim().max(200).nullish(),
+          /** "To whom", for a roll kept tracked on the floor. */
+          toContractorId: z.string().nullish(),
+        }),
+      )
+      .max(200)
+      .default([]),
+    lines: z
+      .array(
+        z.object({
+          lineId: z.string().min(1),
+          issueQty: z.number({ invalid_type_error: 'Quantity has to be a number' }).positive('Quantity has to be more than nothing'),
+          warehouseId: z.string().optional().nullable(),
+        }),
+      )
+      .max(200)
+      .default([]),
+  })
+  .refine((d) => d.stickers.length + d.lines.length > 0, { message: 'Nothing to issue: scan a sticker or type a quantity.' })
+
+/**
  * Taking a transfer back out.
  *
  * The reason is required for the same purpose as on any other cancellation: a
