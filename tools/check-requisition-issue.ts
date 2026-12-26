@@ -11,7 +11,7 @@
 //   DIRECT_URL="postgresql://postgres:demo@localhost:5433/lderp_reqissue_test?schema=ld_erp" \
 //   npx tsx ../../tools/check-requisition-issue.ts
 import { prisma } from '../packages/database/src/index'
-import { stickerFacts } from '../apps/api/src/services/requisitionIssue.service'
+import { issueFromPackage, stickerFacts } from '../apps/api/src/services/requisitionIssue.service'
 
 let pass = 0
 let fail = 0
@@ -56,7 +56,46 @@ async function main() {
   check('…and has no stock without a sticker', !facts.loose.some((x) => x.lineId === stickered.id))
   check('an item whose category is not by sticker is typed', !facts.bySticker.includes(typed.id) && !facts.loose.some((x) => x.lineId === typed.id))
 
-  void Rollback
+  // ── Task 2: one sticker's issue, as the scan route does it ──
+  const admin = await prisma.user.findFirstOrThrow({ where: { email: 'test.admin@ldcm.test' }, select: { id: true, name: true } })
+  const asAdmin = { id: admin.id, email: '', name: admin.name, roleId: '', role: 'Super Admin', superAdmin: true, permissions: [] } as never
+  const [older, newer] = await prisma.stockPackage.findMany({
+    where: { item: { code: 'FAB-012/02' }, status: 'IN_STOCK' },
+    orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
+    select: { id: true, code: true, qty: true },
+  })
+  try {
+    await prisma.$transaction(
+      async (tx) => {
+        const codeOf = async (run: () => Promise<unknown>) => {
+          await tx.$executeRawUnsafe('SAVEPOINT r')
+          try {
+            const out = await run()
+            await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT r')
+            return { code: null as string | null, out }
+          } catch (e) {
+            await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT r')
+            return { code: ((e as { code?: string }).code ?? 'ERROR') as string | null, out: null }
+          }
+        }
+        const base = { mrId: mr.id, lineId: stickered.id }
+        const fifo = await codeOf(() => issueFromPackage(tx, newer.id, { ...base, qty: 3 }, asAdmin))
+        check('the newer sticker without a reason is refused: older first', fifo.code === 'FIFO_OLDER', String(fifo.code))
+        const part = await codeOf(() => issueFromPackage(tx, older.id, { ...base, qty: 3 }, asAdmin))
+        const left = (part.out as { left?: number } | null)?.left
+        check('3 of the older sticker issued, the rest stays on it', part.code === null && Math.abs((left ?? -1) - (Number(older.qty) - 3)) < 1e-6, `${part.code} left ${left}`)
+        const wrong = await codeOf(() => issueFromPackage(tx, older.id, { mrId: mr.id, lineId: typed.id, qty: 1 }, asAdmin))
+        check("a sticker against another item's line is refused", wrong.code === 'WRONG_ITEM', String(wrong.code))
+        const excused = await codeOf(() => issueFromPackage(tx, newer.id, { ...base, qty: 3 }, asAdmin, { exclude: [older.id] }))
+        check('the newer sticker is not held back by an older one in the same go', excused.code === null, String(excused.code))
+        throw new Rollback()
+      },
+      { timeout: 120_000, maxWait: 20_000 },
+    )
+  } catch (e) {
+    if (!(e instanceof Rollback)) throw e
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`)
   if (fail) process.exitCode = 1
 }
