@@ -1550,12 +1550,14 @@ router.post('/bundles/printed', requirePermission(MODULE, 'view'), async (req: A
  * one confirmed already changes nothing.
  */
 router.post('/bundles/confirm', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
-  const d = z.object({ code: z.string().trim().min(1).max(300), moId: z.string().min(1).optional() }).parse(req.body)
+  // why: confirmed without a scan (26 Dec 2026, the owner), with the reason; kept in the history below.
+  const d = z.object({ code: z.string().trim().min(1).max(300), moId: z.string().min(1).optional(), why: z.string().trim().min(3, 'Say why it is confirmed without a scan').max(200).optional() }).parse(req.body)
   const out = await prisma.$transaction((tx) => confirmSticker(tx, d, req.user!.id))
-  if (!out.already) await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProductionBundle', entityId: out.bundle.id, after: { stickerConfirmed: out.bundle.code, how: 'SCANNED' } })
+  const how = out.bundle.confirmedHow === 'MANUAL' ? 'MANUAL' : 'SCANNED'
+  if (!out.already) await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProductionBundle', entityId: out.bundle.id, after: { stickerConfirmed: out.bundle.code, how, ...(how === 'MANUAL' ? { why: d.why } : {}) } })
   res.json({
     success: true,
-    message: out.already ? 'Already confirmed.' : `${shortBundleNo(out.bundle.code)} confirmed.`,
+    message: out.already ? 'Already confirmed.' : how === 'MANUAL' ? `${shortBundleNo(out.bundle.code)} confirmed without scan.` : `${shortBundleNo(out.bundle.code)} confirmed.`,
     data: { id: out.bundle.id, code: out.bundle.code, size: out.bundle.size?.code ?? null, qty: out.bundle.qty, confirmedAt: out.bundle.confirmedAt, confirmedHow: out.bundle.confirmedHow, already: out.already },
   })
 })

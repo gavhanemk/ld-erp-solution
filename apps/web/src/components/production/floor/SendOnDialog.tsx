@@ -914,7 +914,7 @@ export function SendOnDialog({
               })
             },
             stepName: from.name,
-            check: (row, how) => (how !== 'SCANNED' && unconfirmed.has(row.id) ? `Scan ${bundleTail(row.code)}'s sticker: it has not been confirmed yet, and a scan confirms it.` : null),
+            check: (row, how) => (how !== 'SCANNED' && how !== 'MANUAL' && unconfirmed.has(row.id) ? `Scan ${bundleTail(row.code)}'s sticker: it has not been confirmed yet, and a scan confirms it.` : null),
             extras: offerSizes ? { rowBelow, rowAction, groupWords: (size: string) => `${pcs(fig.sizeNow(size))} pcs`, groupAction, groupBelow } : undefined,
           }}
           empty={fromHand ? `Nothing is at ${from.name} to send. Receive what was sent here first.` : from.kind === 'CUTTING' ? `Nothing is cut at ${from.name} yet.` : `Nothing at ${from.name} is ready to send yet.`}

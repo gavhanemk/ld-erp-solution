@@ -34,7 +34,9 @@ import { pcs } from './types'
  * that others depend on (`canRemove`).
  */
 
-export type AddedHow = 'SCANNED' | 'PICKED' | 'TYPED'
+export type AddedHow = 'SCANNED' | 'PICKED' | 'TYPED' | 'MANUAL'
+/** What a window saves of how a bundle came in: the way, or — added without scanning (26 Dec 2026) — the way and why. */
+export type AddedValue = Exclude<AddedHow, 'MANUAL'> | { how: 'MANUAL'; why: string }
 /** A bundle of the window's order that cannot be added here, and why: "Already at Fusing", "Cancelled". */
 export interface UnavailableBundle {
   id: string
@@ -44,7 +46,7 @@ export interface UnavailableBundle {
 }
 type Note = { tone: 'ok' | 'info' | 'warn'; text: string }
 
-const HOW_WORDS: Record<AddedHow, string> = { SCANNED: 'Scanned', PICKED: 'Picked by hand', TYPED: 'Typed' }
+const HOW_WORDS: Record<AddedHow, string> = { SCANNED: 'Scanned', PICKED: 'Picked by hand', TYPED: 'Typed', MANUAL: 'Added without scanning' }
 const SCANNER_MODE_KEY = 'scanner-mode'
 /** Past this many bundles, each size opens and closes, its heading carrying its own totals. */
 const MANY = 40
@@ -145,7 +147,8 @@ export function BundlePicker({
   /** The stage this window works at, for the refusals' words. */
   stepName?: string
   unavailable?: UnavailableBundle[]
-  onAdded: (rowId: string, how: AddedHow) => void
+  /** why: the reason, for a bundle added without scanning. */
+  onAdded: (rowId: string, how: AddedHow, why?: string) => void
   onRemoved: (rowId: string) => void
   /** A bundle that is not one of the rows: the window may take it itself. Return words to show, or null to refuse it. */
   onUnknown?: (b: ScannedBundle) => Note | null | Promise<Note | null>
@@ -185,6 +188,8 @@ export function BundlePicker({
    */
   const [waiting, setWaiting] = useState<string[]>([])
   const [asked, setAsked] = useState(0)
+  // The reason given last for adding without scanning: offered again until the window is closed (26 Dec 2026).
+  const [lastWhy, setLastWhy] = useState<string | null>(null)
   // A bundle that has left the list (sent on elsewhere, the window reloaded) is no longer asked for.
   useEffect(() => {
     const ids = new Set(rows.map((r) => r.id))
@@ -242,12 +247,12 @@ export function BundlePicker({
   const sizeWords = (row: BundleRow) => (row.size ? ` · size ${row.size}` : '')
 
   /** Picks a bundle with all its pieces, quietly. The window's own refusal, if it has one, comes back instead. */
-  const pick = (row: BundleRow, way: AddedHow): string | null => {
+  const pick = (row: BundleRow, way: AddedHow, reason?: string): string | null => {
     const why = check?.(row, way)
     if (why) return why
     for (const c of columns) onChange(row.id, c.key, c.key === fillColumn ? String(fullOf(row)) : '')
     setHow((h) => ({ ...h, [row.id]: way }))
-    onAdded(row.id, way)
+    onAdded(row.id, way, reason)
     return null
   }
   /** Takes a bundle off, quietly: its boxes emptied, how it came forgotten. */
@@ -448,6 +453,27 @@ export function BundlePicker({
     setWaiting([])
     setNote({ tone: 'info', text: 'Nothing more added.' })
   }
+  /**
+   * Added without scanning (26 Dec 2026, the owner): exactly what a scan does — the window's own checks, all the
+   * bundle's pieces, the same status — with the reason kept in its history. One bundle, or every one still waiting.
+   */
+  const addWithout = (list: BundleRow[], why: string) => {
+    setLastWhy(why)
+    const refused: string[] = []
+    let added = 0
+    for (const row of list) {
+      if (picked(row.id)) continue
+      const no = pick(row, 'MANUAL', why)
+      if (no) refused.push(`${bundleTail(row.code)}: ${no}`)
+      else added++
+    }
+    setWaiting((w) => w.filter((id) => !list.some((r) => r.id === id)))
+    if (refused.length) return refuse(refused.join(' '))
+    const one = list.length === 1 ? list[0] : null
+    setNote({ tone: 'ok', text: one ? `${bundleTail(one.code)}${sizeWords(one)} · Added without scanning · ${pcs(fullOf(one))} pcs` : `${added} bundles added without scanning.` })
+    if (one) bring(one)
+  }
+  const remainingRows = waiting.map((id) => rows.find((r) => r.id === id)).filter((r): r is BundleRow => !!r && !picked(r.id))
   const clearAll = () => {
     const kept = pickedRows.map((r) => canRemove?.(r)).find(Boolean)
     pickedRows.filter((r) => !canRemove?.(r)).forEach(drop)
@@ -701,7 +727,13 @@ export function BundlePicker({
                                 {on && <Check size={13} />}
                                 {bundleTail(r.code)}
                               </button>
-                              {on && how[r.id] && <span className="text-muted-foreground hidden text-xs sm:inline">{HOW_WORDS[how[r.id]]}</span>}
+                              {on && how[r.id] === 'MANUAL' ? (
+                                <span className="rounded border border-amber-500/50 px-1.5 text-[10px] font-medium text-amber-600" title="Added without scanning">
+                                  Not scanned
+                                </span>
+                              ) : (
+                                on && how[r.id] && <span className="text-muted-foreground hidden text-xs sm:inline">{HOW_WORDS[how[r.id]]}</span>
+                              )}
                               {r.note && <span className="text-muted-foreground truncate text-xs">{r.note}</span>}
                             </div>
                           </td>
@@ -829,6 +861,13 @@ export function BundlePicker({
             onCamera: hasCamera ? () => setCamera(true) : undefined,
             // A scan refused while the sticker is up: said on it, not only on the line behind it.
             message: note?.tone === 'warn' ? note.text : null,
+            // No scanner or camera, or a sticker that cannot be read: added from here all the same.
+            manual: {
+              remaining: [asking, ...remainingRows.filter((r) => r.id !== asking.id)].map((r) => r.code),
+              lastWhy,
+              onOne: (why) => addWithout([asking], why),
+              onAll: (why) => addWithout([asking, ...remainingRows.filter((r) => r.id !== asking.id)], why),
+            },
           }}
         />
       )}
@@ -837,13 +876,16 @@ export function BundlePicker({
 }
 
 /** The window's `addedHow` for a save: how each bundle saved was added, by bundle id. */
-export const addedHowFor = (bundleIds: string[], how: Record<string, AddedHow>) =>
-  Object.fromEntries(bundleIds.filter((id) => how[id]).map((id) => [id, how[id]])) as Record<string, AddedHow>
+export const addedHowFor = (bundleIds: string[], how: Record<string, AddedValue>) =>
+  Object.fromEntries(bundleIds.filter((id) => how[id]).map((id) => [id, how[id]])) as Record<string, AddedValue>
 
-/** Keeps how each bundle was added, for the save, and its "scanned" set. */
+/** Keeps how each bundle was added (and why, without scanning), for the save. */
 export function useAddedHow() {
-  const [how, setHow] = useState<Record<string, AddedHow>>({})
-  const onAdded = useCallback((rowId: string, way: AddedHow) => setHow((h) => ({ ...h, [rowId]: way })), [])
+  const [how, setHow] = useState<Record<string, AddedValue>>({})
+  const onAdded = useCallback(
+    (rowId: string, way: AddedHow, why?: string) => setHow((h) => ({ ...h, [rowId]: way === 'MANUAL' ? { how: 'MANUAL', why: why ?? '' } : way })),
+    [],
+  )
   const onRemoved = useCallback(
     (rowId: string) =>
       setHow((h) => {

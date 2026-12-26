@@ -137,9 +137,14 @@ export function StickerFace({ b, data, layout }: { b: StickerPayload['bundles'][
         {data.mo.openingRef ? ` · ${data.mo.openingRef}` : ''} ·{' '}
         {/* Opening stock was put on the floor, not cut in a lay: "Opening" and its date. */}
         {b.cuttingOrder.isOpening ? `Opening ${day(b.cuttingOrder.cutDate)}` : `${b.cuttingOrder.cutOrderNumber.split('-').pop()} ${day(b.cuttingOrder.cutDate)}`}
-        {b.cuttingOrder.lotNo ? ` · lot ${b.cuttingOrder.lotNo}` : ''}
         {moCustomer(data.mo) ? ` · ${moCustomer(data.mo)}` : ''}
       </div>
+      {/* The fabric lot on its own line, always in full (26 Dec 2026, the owner: it was cut off). */}
+      {b.cuttingOrder.lotNo && (
+        <div style={{ fontSize: big ? '7pt' : '5.8pt', color: '#333', overflowWrap: 'anywhere' }} data-sticker-lot>
+          Lot {b.cuttingOrder.lotNo}
+        </div>
+      )}
     </div>
   )
 }

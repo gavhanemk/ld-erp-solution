@@ -74,7 +74,7 @@ export interface RowScan {
   what?: string
   onUnknown?: (b: ScannedBundle) => { tone: 'ok' | 'info' | 'warn'; text: string } | null | Promise<{ tone: 'ok' | 'info' | 'warn'; text: string } | null>
   /** How each bundle was added (24 Dec 2026): scanned, picked on the screen or typed — for the save. */
-  onAdded?: (rowId: string, how: AddedHow) => void
+  onAdded?: (rowId: string, how: AddedHow, why?: string) => void
   /** A bundle taken off again: not scanned, not added. */
   onRemoved?: (rowId: string) => void
   /** Bundles of the order that cannot be added here, and why ("Already at Fusing"). */
@@ -177,9 +177,9 @@ export function BundleQtyTable({
         stepName={scan.stepName}
         unavailable={scan.unavailable}
         onUnknown={scan.onUnknown}
-        onAdded={(rowId, how) => {
+        onAdded={(rowId, how, why) => {
           if (how === 'SCANNED') scan.onScanned(rowId)
-          scan.onAdded?.(rowId, how)
+          scan.onAdded?.(rowId, how, why)
         }}
         onRemoved={(rowId) => scan.onRemoved?.(rowId)}
         {...scan.extras}

@@ -2,7 +2,7 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { bundleTail } from '@ld-erp/shared'
 import { PLACE, TERMINAL } from '../wip.service'
 import { CONFIRM_WORDS, type ConfirmHow } from './confirm.service'
-import { CONTRACTOR_SELECT } from './floorCapture'
+import { CONTRACTOR_SELECT, manualWhy } from './floorCapture'
 import { replaceable } from './replaceCut.service'
 import { bundleMovesOf } from '../sizeChanges.service'
 
@@ -51,7 +51,8 @@ export interface BundlePage {
   /** Split from another bundle (Step 8): that bundle; and the bundles split from this one. */
   splitFrom: string | null
   splitInto: Array<{ code: string; qty: number }>
-  sticker: { how: ConfirmHow | null; words: string; at: Date | null; by: string | null; printCount: number; lastPrintedAt: Date | null }
+  /** why: the reason, when it was confirmed without a scan (26 Dec 2026). */
+  sticker: { how: ConfirmHow | null; words: string; why: string | null; at: Date | null; by: string | null; printCount: number; lastPrintedAt: Date | null }
   /** Re-bundled in a wash lot: the bundles its pieces went into. */
   rebundledInto: Array<{ code: string; lot: string }>
   /** Packed (Step 7): the carton each part went into, or the receipt when it went into stock without one. */
@@ -206,6 +207,12 @@ export async function bundlePage(db: Db, bundleId: string, now = new Date()): Pr
 
   const how = (b.confirmedHow as ConfirmHow | null) ?? null
   const by = b.confirmedById ? ((await db.user.findUnique({ where: { id: b.confirmedById }, select: { name: true } }))?.name ?? null) : null
+  // Confirmed without a scan: the reason given, from the bundle's history (on Confirm stickers), or the entry it came in on.
+  const why =
+    how === 'MANUAL'
+      ? (((await db.auditLog.findFirst({ where: { entityType: 'ProductionBundle', entityId: b.id, after: { path: ['how'], equals: 'MANUAL' } }, orderBy: { createdAt: 'desc' }, select: { after: true } }))?.after as { why?: string } | null)?.why ??
+        (await manualWhyOnEntries(db, b.id)))
+      : null
   return {
     id: b.id,
     places,
@@ -220,6 +227,7 @@ export async function bundlePage(db: Db, bundleId: string, now = new Date()): Pr
     sticker: {
       how: b.confirmedAt ? (how ?? 'SCANNED') : null,
       words: b.confirmedAt ? CONFIRM_WORDS[how ?? 'SCANNED'] : 'Not confirmed yet: scan the sticker before the bundle is sent',
+      why,
       at: b.confirmedAt,
       by,
       printCount: b.printCount,
@@ -229,6 +237,12 @@ export async function bundlePage(db: Db, bundleId: string, now = new Date()): Pr
     packed: [...packed.values()],
     pieces: { cut: b.qty, now: onFloor, out: sizeOut, in: sizeIn },
   }
+}
+
+/** The reason a bundle was added without scanning on the floor entry that confirmed it (a send), if any. */
+async function manualWhyOnEntries(db: Db, bundleId: string): Promise<string | null> {
+  const evs = await db.wipEvent.findMany({ where: { entries: { some: { bundleId } }, addedHow: { path: [bundleId, 'how'], equals: 'MANUAL' } }, orderBy: { createdAt: 'asc' }, take: 1, select: { addedHow: true } })
+  return evs.length ? manualWhy((evs[0].addedHow as Record<string, unknown> | null)?.[bundleId]) : null
 }
 
 /** What is read of the entry that put pieces in a place, to say who has them (namedHolder). */

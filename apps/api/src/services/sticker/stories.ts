@@ -1,7 +1,7 @@
 import type { Prisma, PrismaClient, WipEventType } from '@prisma/client'
 import { openingSteps, type Phase, type Step } from '../trace.service'
 import { PLACE } from '../wip.service'
-import { CONTRACTOR_SELECT, contractorLabel } from './floorCapture'
+import { CONTRACTOR_SELECT, contractorLabel, manualWhy } from './floorCapture'
 import { dataWords } from './captureFields'
 
 /*
@@ -41,9 +41,14 @@ const pcs = (n: number) => `${n} ${n === 1 ? 'pc' : 'pcs'}`
  * (openingSteps): "Opening: 10 at Stitching" with the opening stock entry,
  * "Opening taken back: …" with the change that took it back.
  */
-/** How a bundle was added to the window it was saved from (24 Dec 2026): "Scanned", "Picked by hand", "Typed". */
+/**
+ * How a bundle was added to the window it was saved from (24 Dec 2026): "Scanned", "Picked by hand", "Typed" — or
+ * "Added without scanning: No scanner here" (26 Dec 2026).
+ */
 function howWords(addedHow: unknown, bundleId: string): string | null {
-  const how = addedHow && typeof addedHow === 'object' ? (addedHow as Record<string, string>)[bundleId] : undefined
+  const how = addedHow && typeof addedHow === 'object' ? (addedHow as Record<string, unknown>)[bundleId] : undefined
+  const why = manualWhy(how)
+  if (why) return `Added without scanning: ${why}`
   return how === 'SCANNED' ? 'Scanned' : how === 'PICKED' ? 'Picked by hand' : how === 'TYPED' ? 'Typed' : null
 }
 

@@ -87,7 +87,7 @@ export interface FlowBundle {
   lotNo: string | null
   cancelled: boolean
   /** Its sticker confirmed (Step 1, 24 Dec 2026): scanned, or an existing bundle; null while not confirmed. */
-  confirmed?: { at: string; how: 'SCANNED' | 'EXISTING' } | null
+  confirmed?: { at: string; how: 'SCANNED' | 'EXISTING' | 'MANUAL' } | null
   /** Made from this bundle by a size change at stitching (its pieces were cut there, as another size). */
   parent?: { id: string; code: string; size: string | null } | null
   madeAtStepId?: string | null

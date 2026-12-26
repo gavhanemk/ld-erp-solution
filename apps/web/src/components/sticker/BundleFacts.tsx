@@ -152,10 +152,15 @@ export function BundleFacts({ b }: { b: BundlePage }) {
         </div>
         <div>
           <p className="text-muted-foreground text-xs">Sticker</p>
-          <p className={`flex items-start gap-1.5 text-sm ${b.sticker.how ? 'text-emerald-500' : 'warn-text'}`} data-bundle-sticker>
+          <p className={`flex items-start gap-1.5 text-sm ${b.sticker.how === 'MANUAL' ? 'text-amber-600' : b.sticker.how ? 'text-emerald-500' : 'warn-text'}`} data-bundle-sticker>
             {b.sticker.how ? <BadgeCheck size={14} className="mt-0.5 shrink-0" /> : <CircleDashed size={14} className="mt-0.5 shrink-0" />}
             <span>
-              {b.sticker.how === 'SCANNED' ? `Confirmed by scan${b.sticker.at ? ` on ${day(b.sticker.at)}` : ''}${b.sticker.by ? ` by ${b.sticker.by}` : ''}` : b.sticker.words}
+              {b.sticker.how === 'SCANNED'
+                ? `Confirmed by scan${b.sticker.at ? ` on ${day(b.sticker.at)}` : ''}${b.sticker.by ? ` by ${b.sticker.by}` : ''}`
+                : b.sticker.how === 'MANUAL'
+                  ? // Not scanned (26 Dec 2026): why, who and when; the first real scan makes it "Confirmed by scan".
+                    `Confirmed without scan${b.sticker.why ? `: ${b.sticker.why}` : ''}${b.sticker.at ? ` · ${day(b.sticker.at)}` : ''}${b.sticker.by ? ` by ${b.sticker.by}` : ''}`
+                  : b.sticker.words}
             </span>
           </p>
           <p className="text-muted-foreground text-xs">
