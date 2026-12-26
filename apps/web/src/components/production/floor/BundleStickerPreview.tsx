@@ -113,21 +113,26 @@ export function BundleStickerPreview({
             </div>
           </>
         )}
-        {ask?.manual && <ManualAddPanel key={code} code={code} manual={ask.manual} />}
-        {/* Skip and the camera stay, even when this sticker cannot be shown: the bundle's own sticker still scans. */}
-        {ask && (ask.onSkip || ask.onCamera) && (
-          <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-            {ask.onCamera && (
-              <button type="button" className="btn-primary h-9" onClick={ask.onCamera}>
-                <Camera size={14} /> Use camera
-              </button>
-            )}
-            {ask.onSkip && (
-              <button type="button" className="btn-secondary h-9" onClick={ask.onSkip}>
-                <SkipForward size={14} /> Skip bundle
-              </button>
-            )}
-          </div>
+        {/* Adding it without a scan, and the window's one row of actions: Skip, the camera, or the reason's Back and Add. */}
+        {ask?.manual ? (
+          <ManualAddPanel key={code} code={code} manual={ask.manual} onSkip={ask.onSkip} onCamera={ask.onCamera} />
+        ) : (
+          // Skip and the camera stay, even when this sticker cannot be shown: the bundle's own sticker still scans.
+          ask &&
+          (ask.onSkip || ask.onCamera) && (
+            <div className="border-border mt-4 flex flex-wrap items-center justify-end gap-2 border-t pt-3">
+              {ask.onSkip && (
+                <button type="button" className="btn-secondary h-9" onClick={ask.onSkip}>
+                  <SkipForward size={14} /> Skip bundle
+                </button>
+              )}
+              {ask.onCamera && (
+                <button type="button" className={SOLID} onClick={ask.onCamera}>
+                  <Camera size={14} /> Use camera
+                </button>
+              )}
+            </div>
+          )
         )}
       </div>
     </div>
@@ -155,7 +160,17 @@ export interface ManualAdd {
   verb?: 'Add' | 'Confirm'
 }
 
-function ManualAddPanel({ code, manual }: { code: string; manual: ManualAdd }) {
+/**
+ * The window's main button, solid in the theme's teal (26 Dec 2026, the owner: the glowing button "looking blurred
+ * like inactive"): no glow, the darker teal that reads on white, a plain focus ring.
+ */
+const SOLID =
+  'inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2'
+/** A plain choice: a card-edged button. */
+const PLAIN =
+  'inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-border bg-card px-3 text-sm font-medium text-foreground transition-colors hover:border-primary/60 hover:bg-primary/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40'
+
+function ManualAddPanel({ code, manual, onSkip, onCamera }: { code: string; manual: ManualAdd; onSkip?: () => void; onCamera?: () => void }) {
   const verb = manual.verb ?? 'Add'
   const [asking, setAsking] = useState<'one' | 'all' | null>(null)
   const known = manual.lastWhy && (NO_SCAN_REASONS as readonly string[]).includes(manual.lastWhy)
@@ -163,7 +178,7 @@ function ManualAddPanel({ code, manual }: { code: string; manual: ManualAdd }) {
   const [other, setOther] = useState(manual.lastWhy && !known ? manual.lastWhy : '')
   const [tried, setTried] = useState(false)
   const reason = why === OTHER ? other.trim() : why
-  const problem = !why ? 'Pick why.' : why === OTHER && other.trim().length < 3 ? 'Say why, in a few words.' : null
+  const problem = !why ? 'Pick a reason.' : why === OTHER && other.trim().length < 3 ? 'Say why, in a few words.' : null
   const many = manual.remaining.length > 1
   const go = () => {
     if (problem) return setTried(true)
@@ -173,60 +188,94 @@ function ManualAddPanel({ code, manual }: { code: string; manual: ManualAdd }) {
 
   if (!asking) {
     return (
-      <div className="border-border mt-3 space-y-2 border-t pt-3" data-manual-add>
-        <p className="text-foreground text-sm font-medium">Check the bundle number and count the pieces.</p>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className="btn-secondary h-9" onClick={() => setAsking('one')}>
-            <Hand size={14} /> {verb} without scanning
-          </button>
-          {many && (
-            <button type="button" className="btn-secondary h-9" onClick={() => setAsking('all')}>
-              {verb} all remaining without scanning ({manual.remaining.length})
+      <>
+        <section className="border-border bg-secondary/40 mt-4 rounded-lg border p-3" data-manual-add>
+          <div className="flex items-start gap-2.5">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-amber-500/10 text-amber-600" aria-hidden>
+              <Hand size={16} />
+            </span>
+            <div className="min-w-0">
+              <p className="text-foreground text-sm font-semibold">No scanner? {verb} it without scanning</p>
+              <p className="text-muted-foreground text-xs">Check the bundle number and count the pieces.</p>
+            </div>
+          </div>
+          <div className="mt-3 grid gap-2">
+            <button type="button" className={PLAIN} onClick={() => setAsking('one')}>
+              {verb} without scanning
             </button>
-          )}
-        </div>
-      </div>
+            {many && (
+              <button type="button" className={PLAIN} onClick={() => setAsking('all')}>
+                {verb} all remaining without scanning ({manual.remaining.length})
+              </button>
+            )}
+          </div>
+        </section>
+        {(onSkip || onCamera) && (
+          <div className="border-border mt-4 flex flex-wrap items-center justify-end gap-2 border-t pt-3">
+            {onSkip && (
+              <button type="button" className="btn-secondary h-9" onClick={onSkip}>
+                <SkipForward size={14} /> Skip bundle
+              </button>
+            )}
+            {onCamera && (
+              <button type="button" className={SOLID} onClick={onCamera}>
+                <Camera size={14} /> Use camera
+              </button>
+            )}
+          </div>
+        )}
+      </>
     )
   }
   return (
-    <div className="border-border mt-3 space-y-3 border-t pt-3" data-manual-add>
-      <p className="text-foreground text-sm font-medium">
-        {asking === 'all' ? `${verb} ${manual.remaining.length} bundles without scanning` : `${verb} ${shortBundleNo(code)} without scanning`}
-      </p>
-      {asking === 'all' && (
-        <p className="text-muted-foreground text-xs" data-manual-list>
-          {manual.remaining.map(bundleTail).join(', ')}
+    <>
+      <section className="border-border mt-4 rounded-lg border p-3" data-manual-add>
+        <p className="text-foreground text-sm font-semibold">
+          {asking === 'all' ? `${verb} ${manual.remaining.length} bundles without scanning` : `${verb} ${shortBundleNo(code)} without scanning`}
         </p>
-      )}
-      <fieldset>
-        <legend className="form-label">Why without scanning?</legend>
-        <div className="mt-1 flex flex-wrap gap-1.5" role="radiogroup" aria-label="Why without scanning">
-          {[...NO_SCAN_REASONS, OTHER].map((w) => (
-            <button
-              key={w}
-              type="button"
-              role="radio"
-              aria-checked={why === w}
-              onClick={() => setWhy(w)}
-              className={`h-8 rounded-md border px-2.5 text-xs font-medium ${why === w ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card hover:border-primary/60'}`}
-            >
-              {w}
-            </button>
-          ))}
+        {asking === 'all' && (
+          <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed" data-manual-list>
+            {manual.remaining.map(bundleTail).join(', ')}
+          </p>
+        )}
+        <p className="text-muted-foreground mt-3 text-xs font-medium" id="no-scan-reason">
+          Reason
+        </p>
+        <div className="mt-1.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2" role="radiogroup" aria-labelledby="no-scan-reason" aria-label="Why without scanning">
+          {[...NO_SCAN_REASONS, OTHER].map((w) => {
+            const on = why === w
+            return (
+              <button
+                key={w}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                onClick={() => setWhy(w)}
+                className={`flex min-h-10 items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-sm leading-snug transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                  on ? 'border-primary bg-primary/5 text-foreground font-medium' : 'border-border bg-card text-foreground hover:border-primary/50'
+                }`}
+              >
+                <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 ${on ? 'border-primary' : 'border-muted-foreground/40'}`} aria-hidden>
+                  {on && <span className="bg-primary h-2 w-2 rounded-full" />}
+                </span>
+                {w}
+              </button>
+            )
+          })}
         </div>
         {why === OTHER && (
           <input className={`form-input mt-2 ${tried && problem ? 'border-destructive' : ''}`} value={other} maxLength={200} placeholder="Say why" onChange={(e) => setOther(e.target.value)} aria-label="Why, in words" autoFocus />
         )}
-        {tried && problem && <span className="text-destructive mt-1 block text-[11px] font-medium">{problem}</span>}
-      </fieldset>
-      <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn-primary h-9" onClick={go}>
-          {asking === 'all' ? `${verb} ${manual.remaining.length} bundles` : `${verb} ${bundleTail(code)}`}
-        </button>
+        {tried && problem && <p className="text-destructive mt-1.5 text-xs font-medium">{problem}</p>}
+      </section>
+      <div className="border-border mt-4 flex flex-wrap items-center justify-end gap-2 border-t pt-3">
         <button type="button" className="btn-secondary h-9" onClick={() => setAsking(null)}>
           Back
         </button>
+        <button type="button" className={SOLID} onClick={go}>
+          <Hand size={14} /> {asking === 'all' ? `${verb} ${manual.remaining.length} bundles` : `${verb} ${bundleTail(code)}`}
+        </button>
       </div>
-    </div>
+    </>
   )
 }
