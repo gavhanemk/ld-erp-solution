@@ -155,6 +155,109 @@ async function readyChecks(tx: Tx, moId: string, bomId: string) {
   })
 }
 
+/** Recording work (Task 4) at MO0001's Stitching, and an outside unit's return. */
+async function workChecks(tx: Tx, moId: string) {
+  const floor = await import('../apps/api/src/services/floor.service')
+  const mat = (await import('../apps/api/src/services/materialReady.service')) as Record<string, unknown>
+  const openPending = mat.openPending as (db: unknown, moId: string) => Promise<Array<{ itemName: string }>>
+  const sync = mat.syncMaterialPending as ((tx: unknown, moId: string) => Promise<number>) | undefined
+  const user = await tx.user.findFirstOrThrow({ where: { email: 'test.admin@ldcm.test' }, select: { id: true } })
+  const mo = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: moId }, include: { steps: true } })
+  const stitching = mo.steps.find((s) => s.name === 'Stitching')!
+  const fusing = mo.steps.find((s) => s.name === 'Fusing')!
+  const card = await tx.processTransfer.findFirstOrThrow({ where: { transferNumber: 'FUS/2627-MO0001/01' }, include: { lines: true } })
+  const mr3 = await tx.materialRequisition.findFirstOrThrow({ where: { mrNumber: 'MR-2627-0003' }, include: { lines: { include: { item: true } } } })
+  const issue = async (qty: (code: string, asked: number) => number) => {
+    for (const l of mr3.lines) await tx.materialRequisitionLine.update({ where: { id: l.id }, data: { issuedQty: qty(l.item.code, Number(l.requestedQty)) } })
+  }
+  const b001 = card.lines[0]
+  const receiveB001 = () => floor.receive(tx, card.id, floor.receiveSchema.parse({ lines: [{ lineId: b001.id, qty: b001.dispatchedQty }] }), user.id, { mayApprove: true })
+  const work = (lines: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}, mayApprove = false) =>
+    (floor.recordWork as (...a: unknown[]) => Promise<{ event?: { id: string } }>)(tx, moId, stitching.id, floor.workSchema.parse({ lines, ...extra }), user.id, { mayApprove })
+  const tried = async (run: () => Promise<unknown>) => {
+    await tx.$executeRawUnsafe('SAVEPOINT sp_try')
+    try {
+      await run()
+      await tx.$executeRawUnsafe('RELEASE SAVEPOINT sp_try')
+      return { code: 'SAVED', message: '', data: null as unknown }
+    } catch (e) {
+      await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT sp_try')
+      return { code: (e as { code?: string }).code ?? 'ERR', message: (e as Error).message, data: (e as { data?: unknown }).data ?? null }
+    }
+  }
+  const stockRows = () => tx.stockLedger.count()
+
+  await scenario(tx, 'refused', async () => {
+    await receiveB001()
+    const before = await stockRows()
+    const r = await tried(() => work([{ bundleId: b001.bundleId, done: 15 }]))
+    check('nothing issued: 15 stitched is refused MATERIAL_SHORT', r.code === 'MATERIAL_SHORT', r)
+    check('… naming all four items "issued for 0 pcs only" and MR-2627-0003', (r.message.match(/issued for 0 pcs only/g) ?? []).length === 4 && /MR-2627-0003/.test(r.message) && /a production manager can allow it/.test(r.message), r.message)
+    check('… and telling the screen this person may not allow it', (r.data as { mayAllow?: boolean } | null)?.mayAllow === false, r.data)
+    const noRight = await tried(() => work([{ bundleId: b001.bundleId, done: 15 }], { materialReason: 'Trims taken from the counter' }))
+    check('a reason from someone without production approval: refused NEEDS_APPROVAL', noRight.code === 'NEEDS_APPROVAL', noRight)
+    const allowed = await tried(() => work([{ bundleId: b001.bundleId, done: 15 }], { materialReason: 'Trims taken from the counter' }, true))
+    const open = allowed.code === 'SAVED' ? await openPending(tx, moId) : []
+    check('a production manager allows it with a reason: saved, 4 items Material pending', allowed.code === 'SAVED' && open.length === 4, { allowed, open: open.map((o) => o.itemName) })
+    check('… and recording work moved no stock', (await stockRows()) === before, { before, after: await stockRows() })
+    await issue((_c, asked) => asked)
+    const cleared = sync ? await sync(tx, moId) : -1
+    check('the store issues MR-2627-0003 in full: all 4 cleared by themselves', cleared === 4 && (await openPending(tx, moId)).length === 0, cleared)
+  })
+  await scenario(tx, 'issued', async () => {
+    await issue((_c, asked) => asked)
+    await receiveB001()
+    const r = await tried(() => work([{ bundleId: b001.bundleId, done: 15 }]))
+    check('material issued in full: 15 stitched saves, nothing pending', r.code === 'SAVED' && (await tx.materialPending.count({ where: { moId } })) === 0, r)
+  })
+  await scenario(tx, 'tenwash', async () => {
+    await issue((c, asked) => (c === 'RAW-001' ? 10 : asked))
+    await receiveB001()
+    const r = await tried(() => work([{ bundleId: b001.bundleId, done: 15 }]))
+    check('10 wash care issued: 15 stitched refused, "Wash care issued for 10 pcs only."', r.code === 'MATERIAL_SHORT' && /wash care issued for 10 pcs only\./i.test(r.message) && !/BUTTON issued/i.test(r.message), r.message)
+  })
+  await scenario(tx, 'twolines', async () => {
+    await issue((c, asked) => (c === 'RAW-001' ? 15 : asked))
+    await receiveB001()
+    const why = await tx.lossReason.findFirst({ where: { isActive: true, appliesTo: { not: 'FABRIC' } } as never, select: { id: true } })
+    const r = await tried(() => work([{ bundleId: b001.bundleId, done: 10 }, { bundleId: b001.bundleId, damaged: 5, damagedReasonId: why?.id ?? null }], { reason: 'Torn at the seam' }))
+    check('B001 on two lines (10 good, 5 damaged), 15 wash care issued: counted once, 15 pcs, saved', r.code === 'SAVED', r)
+  })
+  await scenario(tx, 'nomr', async () => {
+    await issue((_c, asked) => asked)
+    const wash = mr3.lines.find((l) => l.item.code === 'RAW-001')!
+    await tx.materialRequisitionLine.delete({ where: { id: wash.id } })
+    await receiveB001()
+    const r = await tried(() => work([{ bundleId: b001.bundleId, done: 15 }]))
+    check('wash care on no requisition at all: refused, saying it was never asked for', r.code === 'MATERIAL_SHORT' && /WASH CARE: not asked for on any requisition yet\./i.test(r.message), r.message)
+  })
+  await scenario(tx, 'unitreturn', async () => {
+    // The 120 pcs sent to an outside unit with 90 buttons (enough for 10 pcs); the unit returns B001's 15 done.
+    const lines = card.lines.map((l) => ({ bundleId: l.bundleId, qty: l.dispatchedQty }))
+    const moLineId = (await tx.productionBundle.findUniqueOrThrow({ where: { id: lines[0].bundleId } })).moLineId
+    const button = mr3.lines.find((l) => l.item.code === 'BUT-001/18L-WT')!
+    await issue((c, asked) => (c === 'BUT-001/18L-WT' ? 90 : asked))
+    await floor.cancelTransfer(tx, card.id, 'Going to an outside unit instead (check)', user.id)
+    const unit = await tx.supplier.findFirstOrThrow({ where: { isActive: true } as never, select: { id: true } })
+    await tx.supplier.update({ where: { id: unit.id }, data: { isJobWorker: true } })
+    await tx.mOStep.update({ where: { id: stitching.id }, data: { ratePerPiece: 12 } })
+    await tx.floorChallanValue.create({ data: { moLineId, fromStepId: fusing.id, valuePerPiece: 410, askedById: user.id, approvedById: user.id, approvedAt: new Date(), note: 'check' } as never })
+    const { transfer } = await floor.dispatch(tx, moId, floor.dispatchSchema.parse({ fromStepId: fusing.id, toStepId: stitching.id, vendorId: unit.id, lines, trims: [{ mrLineId: button.id, qty: 90, suggested: 1080 }] }), user.id)
+    const t = await tx.processTransfer.findUniqueOrThrow({ where: { id: transfer.id }, select: { jobWorkOrderId: true } })
+    const bells = await tx.notification.count({ where: { type: 'MATERIAL_PENDING' } })
+    const r = await tried(() => floor.vendorReturn(tx, t.jobWorkOrderId!, floor.vendorReturnSchema.parse({ lines: [{ bundleId: lines[0].bundleId, accepted: 15 }] }), user.id, { mayApprove: true }))
+    const rows = await tx.materialPending.findMany({ where: { moId }, select: { allowedById: true, vendorId: true, pieces: true, itemId: true } })
+    check('the unit returns 15 done with buttons for 10: the return is saved, never refused', r.code === 'SAVED', r)
+    // Only what the unit was given counts (the owner): its card carried buttons alone, so all four items are short for it.
+    check(
+      '… Material pending kept by itself for all four items (the unit was given only 90 buttons), against the unit, allowed by nobody',
+      rows.length === 4 && rows.some((x) => x.itemId === button.itemId) && rows.every((x) => x.allowedById === null && x.vendorId === unit.id && x.pieces === 15),
+      rows,
+    )
+    check('… and the production managers told', (await tx.notification.count({ where: { type: 'MATERIAL_PENDING' } })) > bells)
+  })
+}
+
 async function database() {
   const { prisma } = await import('../packages/database/src/index')
   const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`
@@ -185,6 +288,7 @@ async function database() {
         await tx.bOMLine.deleteMany({ where: { id: { in: [made.id, def.id] } } })
 
         await readyChecks(tx, mo.id, bomId)
+        await workChecks(tx, mo.id)
         throw ROLLBACK
       },
       { timeout: 300_000, maxWait: 30_000 },

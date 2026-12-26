@@ -882,7 +882,7 @@ router.patch('/transfers/:id/transport', requirePermission(MODULE, 'edit'), asyn
 
 router.post('/orders/:id/steps/:stepId/work', floorOrOwnStep(workStep), async (req: AuthRequest, res) => {
   const data = workSchema.parse(req.body)
-  const out = await prisma.$transaction((tx) => recordWork(tx, req.params.id, req.params.stepId, data, req.user!.id), T)
+  const out = await prisma.$transaction((tx) => recordWork(tx, req.params.id, req.params.stepId, data, req.user!.id, { mayApprove: mayApprove(req) }), T)
   if (out.duplicate) return res.json({ success: true, message: 'That was already saved.' })
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'WipEvent', entityId: out.event!.id, after: data })
   const t = (k: 'done' | 'damaged' | 'rejected' | 'rework' | 'bGrade' | 'short') => data.lines.reduce((s, l) => s + (l[k] ?? 0), 0)
@@ -894,7 +894,11 @@ router.post('/orders/:id/steps/:stepId/work', floorOrOwnStep(workStep), async (r
     t('bGrade') && `${pcs(t('bGrade'))} B-grade`,
     t('short') && `${pcs(t('short'))} short`,
   ].filter(Boolean)
-  res.status(201).json({ success: true, message: `Recorded: ${parts.join(', ')}.` })
+  const pending = 'materialPending' in out ? (out.materialPending ?? 0) : 0
+  res.status(201).json({
+    success: true,
+    message: `Recorded: ${parts.join(', ')}.${pending ? ` Material pending for ${pending} ${pending === 1 ? 'item' : 'items'} until the store issues it.` : ''}`,
+  })
 })
 
 router.post('/orders/:id/steps/:stepId/decide', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
