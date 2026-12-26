@@ -860,7 +860,7 @@ export function QuotationDialog({
     : filled.length === 0
       ? { text: 'Add at least one garment.' }
       : noItem
-        ? { text: `Choose the item ${noItem.l.styleCode || 'each line'} is billed as — it carries the HSN code and GST.`, lineKey: noItem.l.key }
+        ? { text: `${noItem.l.styleCode ? `${noItem.l.styleCode}: choose its invoice item` : 'Choose the invoice item of each line'} — it carries the HSN code and GST.`, lineKey: noItem.l.key }
         : noPrice
           ? { text: `${noPrice.l.styleCode} has no selling price on its BOM yet. Use "Set price on BOM" under its rate.`, lineKey: noPrice.l.key }
           : noSizes
@@ -1038,8 +1038,9 @@ export function QuotationDialog({
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
-      <div ref={dialogRef} className="glass-card po-form order-form flex h-full max-h-full w-full flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="qt-title">
-        <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
+      {/* The Purchase Order's look (26 Dec 2026, the owner: "make the quotation structured and professional"). */}
+      <div ref={dialogRef} className="glass-card po-form order-form purchase-sheet flex h-full max-h-full w-full flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="qt-title">
+        <div className="sheet-head border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
               <FileText size={19} className="text-primary" />
@@ -1074,7 +1075,7 @@ export function QuotationDialog({
             <div className="skeleton h-72 w-full rounded-xl" />
           ) : (
             <>
-              <Section icon={FileText} title="Basic Details">
+              <Section icon={FileText} title="Basic details">
                 {/*
                   The sales order's grid (2 Dec 2026): six across on a wide screen,
                   four on a laptop; the customer and the buyer's reference two wide,
@@ -1094,7 +1095,7 @@ export function QuotationDialog({
                     <input id="qt-date" type="date" className="form-input" value={quoteDate} onChange={(e) => setQuoteDate(e.target.value || today())} />
                   </Field>
                   <Field
-                    label="Customer Name"
+                    label="Customer"
                     icon={User}
                     htmlFor="qt-customer"
                     required
@@ -1244,21 +1245,24 @@ export function QuotationDialog({
                   )}
                 </p>
                 <div className="border-border overflow-x-auto rounded-lg border">
-                  <table className="w-full min-w-[1112px] table-fixed border-collapse text-sm">
+                  <table className="sheet-table w-full min-w-[1072px] table-fixed border-collapse text-sm">
+                    {/* The last column (copy, remove) is pinned to the right edge, so it is in view however wide the table. */}
                     <thead>
                       <tr className="bg-secondary">
                         {[
-                          ['', 'w-16'],
-                          ['Style', 'w-72'],
-                          ['Colour', 'w-32'],
-                          ['Item billed as', 'w-56'],
-                          ['Pieces', 'w-24 text-right'],
-                          [isJobWork ? 'Job charge ₹/pc' : 'Rate ₹/pc', 'w-40 text-right'],
-                          ['Disc %', 'w-20 text-right'],
-                          ['GST', 'w-14 text-right'],
-                          ['Amount', 'w-36 text-right'],
+                          ['#', 'w-10 text-center'],
+                          ['Style & description', 'w-56'],
+                          ['Colour', 'w-28'],
+                          // The finished-goods item the line is invoiced as: it carries the HSN code and GST (26 Dec 2026, was "Item billed as").
+                          ['Invoice item', 'w-48'],
+                          ['Pieces', 'w-20 text-right'],
+                          [isJobWork ? 'Job charge ₹/pc' : 'Rate ₹/pc', 'w-32 text-right'],
+                          ['Disc %', 'w-16 text-right'],
+                          ['GST %', 'w-14 text-right'],
+                          ['Amount ₹', 'w-28 text-right'],
+                          ['', 'w-16 sticky right-0 z-10 bg-secondary'],
                         ].map(([label, cls], i) => (
-                          <th key={i} className={`${cls} border-border text-muted-foreground border-b px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wider ${cls.includes('right') ? '' : 'text-left'}`}>
+                          <th key={i} className={`${cls} border-border text-muted-foreground border-b px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wider ${cls.includes('right') || cls.includes('center') ? '' : 'text-left'}`}>
                             {label}
                           </th>
                         ))}
@@ -1284,15 +1288,8 @@ export function QuotationDialog({
                           // Keyed by its row, so ticking a colour that comes first does not redraw the row (and close its colour list).
                           <Fragment key={p.l.group ?? p.l.key}>
                             <tr data-grid-row data-qt-line={p.l.group ?? p.l.key} className={`${zebra} [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top`}>
-                              <td>
-                                <div className="flex items-center">
-                                  <button type="button" className="btn-ghost text-muted-foreground hover:text-destructive p-1" onClick={() => removeRow(p.l.key)} aria-label={`Remove row ${i + 1}`} aria-keyshortcuts="Alt+Delete" data-grid-remove>
-                                    <Trash2 size={13} />
-                                  </button>
-                                  <button type="button" className="btn-ghost text-muted-foreground hover:text-primary p-1" onClick={() => copyLine(p.l.key)} aria-label={`Copy row ${i + 1}`} title="Copy this line (Alt+C)" aria-keyshortcuts="Alt+C" data-grid-copy>
-                                    <Copy size={13} />
-                                  </button>
-                                </div>
+                              <td className="text-muted-foreground text-center text-xs font-medium tabular-nums">
+                                <div className="flex h-8 items-center justify-center">{i + 1}</div>
                               </td>
                               <td>
                                 <SmartSelect
@@ -1341,13 +1338,13 @@ export function QuotationDialog({
                                   <div
                                     className={`${cell} text-muted-foreground flex items-center truncate`}
                                     title={row.map((x) => `${x.l.color}: ${x.item?.code ?? '—'}`).join(' · ')}
-                                    aria-label={`Row ${i + 1} item billed as, by colour`}
+                                    aria-label={`Row ${i + 1} invoice item, by colour`}
                                   >
                                     Each colour&apos;s own item
                                   </div>
                                 ) : (
-                                <SmartSelect className={cell} value={p.l.itemId} onChange={(e) => pickItem(p.l.key, e.target.value)} aria-label={`Row ${i + 1} item billed as`}>
-                                  <option value="">Choose the item</option>
+                                <SmartSelect className={cell} value={p.l.itemId} onChange={(e) => pickItem(p.l.key, e.target.value)} aria-label={`Row ${i + 1} invoice item`}>
+                                  <option value="">Choose the invoice item</option>
                                   {(() => {
                                     // The style's own garment type first: a trouser style lists the trousers on top.
                                     const garment = st?.category?.trim() ?? ''
@@ -1440,15 +1437,30 @@ export function QuotationDialog({
                               <td>
                                 <StepInput decimals max={100} className={`${cell} text-right tabular-nums`} value={p.l.discount} placeholder="0" onValueChange={(v) => setLine(p.l.key, { discount: v })} aria-label={`Row ${i + 1} discount`} />
                               </td>
-                              <td className="text-right text-xs tabular-nums">{p.gst != null ? `${p.gst}%` : p.l.itemId ? <span className="warn-text">none</span> : '—'}</td>
-                              <td className="text-foreground text-right text-xs font-semibold tabular-nums">{rowAmount ? inr(rowAmount) : '—'}</td>
+                              <td className="text-right text-xs tabular-nums">
+                                <div className="flex h-8 items-center justify-end">{p.gst != null ? `${p.gst}%` : p.l.itemId ? <span className="warn-text">none</span> : '—'}</div>
+                              </td>
+                              <td className="text-foreground text-right text-xs font-semibold tabular-nums">
+                                <div className="flex h-8 items-center justify-end">{rowAmount ? inr(rowAmount) : '—'}</div>
+                              </td>
+                              {/* Copy and remove at the row's end, as on the Purchase Order. */}
+                              <td className={`${zebra} sticky right-0 z-10`}>
+                                <div className="flex h-8 items-center justify-center gap-0.5">
+                                  <button type="button" className="btn-ghost text-muted-foreground hover:text-primary p-1" onClick={() => copyLine(p.l.key)} aria-label={`Copy row ${i + 1}`} title="Copy this line (Alt+C)" aria-keyshortcuts="Alt+C" data-grid-copy>
+                                    <Copy size={13} />
+                                  </button>
+                                  <button type="button" className="btn-ghost text-muted-foreground hover:text-destructive p-1" onClick={() => removeRow(p.l.key)} aria-label={`Remove row ${i + 1}`} title="Remove this line (Alt+Delete)" aria-keyshortcuts="Alt+Delete" data-grid-remove>
+                                    <Trash2 size={13} />
+                                  </button>
+                                </div>
+                              </td>
                             </tr>
                             {/* Under the line, its pieces size by size: the style's own
                               size run, or one picked here for a garment with none. */}
                             {picked && (
                               <tr data-grid-row="sizes" className={zebra}>
                                 <td />
-                                <td colSpan={8} className="px-2 pb-2.5 pt-0">
+                                <td colSpan={9} className="px-2 pb-2.5 pt-0">
                                   <div data-qt-sizes={p.l.group ?? p.l.key} className="border-border bg-secondary/40 flex flex-wrap items-end gap-x-4 gap-y-2 rounded-lg border px-3 py-2">
                                     <Mini label="Size Run">
                                       {p.fixed ? (
@@ -1662,7 +1674,7 @@ export function QuotationDialog({
             document.body
           )}
 
-        <div className="border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-3.5">
+        <div className="sheet-foot border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-3.5">
           {blocker && !loading && (
             <p className={`${tried ? 'text-destructive font-medium' : 'warn-text'} mr-auto flex max-w-xl basis-full items-start gap-1.5 text-xs sm:basis-auto`} role={tried ? 'alert' : undefined}>
               <AlertCircle size={13} className="mt-px shrink-0" />

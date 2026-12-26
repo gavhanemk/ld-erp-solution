@@ -14,7 +14,7 @@ const colour = d.locator('[aria-label="Row 1 colour"]')
 if ((await colour.getAttribute('role')) === 'combobox') await h.pick(colour, c.colour, c.colour)
 else await h.type(colour, c.colour)
 await h.sleep(500)
-const item = d.locator('[aria-label="Row 1 item billed as"]')
+const item = d.locator('[aria-label="Row 1 invoice item"]')
 if (!(await item.innerText()).includes(c.itemName.split(' — ')[0])) await h.pick(item, c.colour, c.itemName)
 // A garment made in sizes is quoted size by size (the pieces are what they add
 // up to); one with no size run takes the pieces in one box.
