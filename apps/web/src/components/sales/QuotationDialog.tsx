@@ -20,6 +20,7 @@ import { BomFormDialog, type Bom } from '@/components/masters/BomFormDialog'
 import { BRAND_LABEL, styleFormFields } from '@/components/masters/styleFormFields'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
+import { SuggestInput } from '@/components/ui/SuggestInput'
 import type { CustomerContext, CustomerOption } from './CustomerPanel'
 import { JOB_WORK_SAC, orderTotals } from './orderTotals'
 import { SaleCharges, chargeDraftsOf, chargesToPrice, chargesToSave, type SaleChargeDraft, type SaleChargeType } from './SaleCharges'
@@ -36,6 +37,10 @@ interface ItemOption {
   code: string
   name: string
   color: string | null
+  /** Where it is filed: the row's Category and Sub-category boxes narrow the items by it. */
+  categoryId: string | null
+  /** The garment this is one colour of (a variant); none for the garment itself or a plain item. */
+  parentItemId?: string | null
   /** The style the item is one colour of; its size run is the one the server holds the sizes to. */
   styleId: string | null
   style: { code: string } | null
@@ -76,6 +81,19 @@ interface StyleOption {
   boms: StyleBom[]
 }
 
+interface CategoryOption {
+  id: string
+  name: string
+  parentId: string | null
+}
+
+/** Where an item is filed: its category, or a sub-category and the parent above it. */
+function filingOf(item: Pick<ItemOption, 'categoryId'> | undefined, cats: CategoryOption[]) {
+  const cat = cats.find((c) => c.id === item?.categoryId)
+  if (!cat) return { categoryId: '', subcategoryId: '' }
+  return cat.parentId ? { categoryId: cat.parentId, subcategoryId: cat.id } : { categoryId: cat.id, subcategoryId: '' }
+}
+
 /** A size run from Masters → Size Runs, with its sizes. */
 interface SizeGroupOption {
   id: string
@@ -86,6 +104,18 @@ interface SizeGroupOption {
 
 interface LineDraft {
   key: string
+  /**
+   * The garment picked, when it comes in colours (26 Dec 2026, the owner: as
+   * on the order, the item is picked first and then its colours). Each colour
+   * picked is a line of its own with `itemId` that colour's item, saved as
+   * before; the lines sharing this show as one row. Before a colour is picked
+   * the row is one line with no `itemId`.
+   */
+  parentItemId?: string
+  /** What the row is narrowed by; filled from the item once one is picked. */
+  categoryId: string
+  subcategoryId: string
+  styleId: string
   itemId: string
   styleCode: string
   color: string
@@ -100,27 +130,22 @@ interface LineDraft {
   discount: string
   /** The rate is the BOM's price, so it follows the style and colour until typed over. */
   rateFromBom: boolean
-  /**
-   * The row this line is one colour of (9 Dec 2026, the owner: a style's
-   * colours picked on one row, entered as a colour × size grid). Lines sharing
-   * it show as one row; each is still its own quotation line, saved as before.
-   */
-  group?: string
 }
 
 /**
- * Saved lines: a style's coloured lines next to each other made one row again,
- * as they were entered (9 Dec 2026).
+ * Saved lines, each one colour's item: those of one garment marked with it
+ * and put together, where its first colour was, so they show as one row with
+ * its colours — as the order form does.
  */
-const groupColours = (lines: LineDraft[]): LineDraft[] => {
+const groupColours = (lines: LineDraft[], itemMap: Map<string, ItemOption>): LineDraft[] => {
+  const marked = lines.map((l) => {
+    const parent = itemMap.get(l.itemId)?.parentItemId
+    return parent ? { ...l, parentItemId: parent } : l
+  })
   const out: LineDraft[] = []
-  for (const l of lines) {
-    const prev = out[out.length - 1]
-    if (prev && l.color.trim() && prev.color.trim() && l.styleCode.trim() && same(prev.styleCode, l.styleCode) && !same(prev.color, l.color)) {
-      const group = prev.group ?? prev.key
-      out[out.length - 1] = { ...prev, group }
-      out.push({ ...l, group })
-    } else out.push(l)
+  for (const l of marked) {
+    if (l.parentItemId && out.some((o) => o.parentItemId === l.parentItemId)) continue
+    out.push(...(l.parentItemId ? marked.filter((m) => m.parentItemId === l.parentItemId) : [l]))
   }
   return out
 }
@@ -158,7 +183,7 @@ interface SavedQuote {
 }
 
 let lineKey = 0
-const blank = (): LineDraft => ({ key: `q${++lineKey}`, itemId: '', styleCode: '', color: '', description: '', qty: '', sizeGroupId: '', sizes: {}, unitPrice: '', discount: '', rateFromBom: true })
+const blank = (): LineDraft => ({ key: `q${++lineKey}`, categoryId: '', subcategoryId: '', styleId: '', itemId: '', styleCode: '', color: '', description: '', qty: '', sizeGroupId: '', sizes: {}, unitPrice: '', discount: '', rateFromBom: true })
 const today = () => new Date().toISOString().slice(0, 10)
 const inDays = (n: number) => {
   const d = new Date()
@@ -184,19 +209,6 @@ function pickBom(boms: StyleBom[], color: string, status: 'APPROVED' | 'DRAFT' =
   return bom && own ? { ...bom, cost: own.cost, price: own.price } : bom
 }
 const draftBom = (boms: StyleBom[], color: string) => pickBom(boms, color, 'DRAFT')
-
-/**
- * The colour a newly picked style starts in: its only colour; else, when its
- * BOMs are made per colour with none for all colours, the colour of the BOM
- * with a price (or the first BOM), so the rate can fill in straight away.
- */
-function startColour(st: StyleOption | null) {
-  if (!st) return ''
-  if (st.colors.length === 1) return st.colors[0]
-  if (st.boms.some((b) => !b.color?.trim())) return ''
-  const b = st.boms.find((x) => x.price != null && x.color) ?? st.boms.find((x) => x.color)
-  return b?.color ?? ''
-}
 
 /**
  * A line's own size run: the run of the style its item is one colour of (the
@@ -272,10 +284,12 @@ function Mini({ label, className = '', children }: { label: string; className?: 
  * A quotation: the price offered before the customer orders.
  *
  * Laid out like the order form, shorter: who it is for and how long it holds,
- * then the garments. Each line starts from the style, because that is where
- * the BOM is: picking the style and colour fills the rate with the selling
- * price set on the BOM's Pricing step, and the item to bill with the
- * finished-goods item linked to that style. Where the style has a BOM the
+ * then the garments. Each line is picked as on the order (26 Dec 2026, the
+ * owner): the item by its category, code or name, then its colours — a
+ * garment's colours are one row, never items of their own. The item's style
+ * is where the BOM is: its colour's selling price, set on the BOM's Pricing
+ * step, is the rate. A style with no finished item yet is picked in Style no.
+ * and quoted as another item. Where the style has a BOM the
  * rate is the BOM's and is changed only there: "Change price on BOM" opens the
  * BOM on its Pricing step over this form, and the saved price comes back into
  * every line that uses it. A buyer's own deal is the line's discount. Only a
@@ -303,6 +317,8 @@ export function QuotationDialog({
 
   const [customers, setCustomers] = useState<CustomerOption[]>([])
   const [items, setItems] = useState<ItemOption[]>([])
+  /** The item categories, for the row's Category and Sub-category boxes. */
+  const [categories, setCategories] = useState<CategoryOption[]>([])
   const [styles, setStyles] = useState<StyleOption[]>([])
   // The size runs, for a line's sizes: its style's own, or one picked on the line.
   const [sizeGroups, setSizeGroups] = useState<SizeGroupOption[]>([])
@@ -348,7 +364,7 @@ export function QuotationDialog({
   const [terms, setTerms] = useState('')
   const [notes, setNotes] = useState('')
   const [lines, setLines] = useState<LineDraft[]>([blank()])
-  /** Whether "Same rate for all colours" is off for a style's row, by the row. */
+  /** Whether "Same rate for all colours" is off for a garment's row, by the garment. */
   const [ownRates, setOwnRates] = useState<Record<string, boolean>>({})
   // Transport, freight, packing: the same charges box and pricing as the order.
   const [chargeTypes, setChargeTypes] = useState<SaleChargeType[]>([])
@@ -402,9 +418,11 @@ export function QuotationDialog({
     setLoading(true)
     void (async () => {
       try {
-        const [c, it, st, sg, q, ct, hsn, ownBrands, outside] = await Promise.all([
+        const [c, it, cat, st, sg, q, ct, hsn, ownBrands, outside] = await Promise.all([
           fetchEveryPage<CustomerOption>((p) => `/masters/customers?active=true&limit=200&page=${p}`),
           fetchEveryPage<ItemOption>((p) => `/masters/items?type=FINISHED_GOOD&active=true&limit=200&page=${p}&sort=name&order=asc`),
+          // A failure costs the Category boxes only: every item is still offered.
+          fetchEveryPage<CategoryOption>((p) => `/masters/item-categories?limit=200&page=${p}`).catch(() => ({ rows: [] as CategoryOption[] })),
           api.get<{ data: StyleOption[] }>('/sales/quotations/styles'),
           // As the order form reads them: a quotation's sizes are the order's.
           fetchEveryPage<SizeGroupOption>((p) => `/masters/size-groups?limit=200&page=${p}`),
@@ -422,6 +440,7 @@ export function QuotationDialog({
         setBrands(ownBrands)
         setOutsideBrands([...outside.rows].sort((a, b) => a.name.localeCompare(b.name)))
         setItems(it.rows)
+        setCategories([...cat.rows].sort((x, y) => x.name.localeCompare(y.name)))
         setStyles(st.data)
         setSizeGroups(sg.rows)
         setChargeTypes(ct.rows.filter((x) => x.isActive && x.applyOnSale).sort((x, y) => x.name.localeCompare(y.name)))
@@ -449,9 +468,12 @@ export function QuotationDialog({
           const loaded = groupColours(
             s.lines.map((l) => {
               const sizes = l.sizes ?? []
-              const hasRun = !!styleRunIn(st.data, itemMap.get(l.itemId), l.styleCode ?? '')
+              const item = itemMap.get(l.itemId)
+              const hasRun = !!styleRunIn(st.data, item, l.styleCode ?? '')
               return {
                 key: `q${++lineKey}`,
+                ...filingOf(item, cat.rows),
+                styleId: item?.styleId ?? '',
                 itemId: l.itemId,
                 styleCode: l.styleCode ?? '',
                 color: l.color ?? '',
@@ -465,12 +487,13 @@ export function QuotationDialog({
                 discount: Number(l.discount) > 0 ? String(Number(l.discount)) : '',
                 rateFromBom: false,
               }
-            })
+            }),
+            itemMap,
           )
           setLines(loaded)
           // A row whose colours were quoted at different rates keeps "Same rate for all colours" off.
           const own: Record<string, boolean> = {}
-          for (const l of loaded) if (l.group && loaded.some((m) => m.group === l.group && Number(m.unitPrice) !== Number(l.unitPrice))) own[l.group] = true
+          for (const l of loaded) if (l.parentItemId && loaded.some((m) => m.parentItemId === l.parentItemId && Number(m.unitPrice) !== Number(l.unitPrice))) own[l.parentItemId] = true
           setOwnRates(own)
         }
       } catch (err) {
@@ -555,56 +578,106 @@ export function QuotationDialog({
   const brand = brands.find((b) => b.id === brandId)
   const otherBrand = otherBrandLines(brand, lineBrandIds, brands)
   /** The style picker's groups: one per brand, by name, a style with none last. */
-  const styleGroups = useMemo(() => {
+  const styleGroupsOf = (list: StyleOption[]) => {
     const groups = new Map<string, { label: string; styles: StyleOption[] }>()
-    for (const x of styles) {
+    for (const x of list) {
       const key = x.brand?.id ?? ''
       const g = groups.get(key) ?? { label: x.brand?.name ?? BRAND_LABEL[x.brandType] ?? 'No brand', styles: [] }
       g.styles.push(x)
       groups.set(key, g)
     }
     return [...groups.entries()].sort(([a, x], [b, y]) => (a === '' ? 1 : b === '' ? -1 : x.label.localeCompare(y.label))).map(([key, g]) => ({ key, ...g }))
-  }, [styles])
+  }
+
+  /** A garment's colours: its variants, each its own item, by colour. */
+  const coloursOf = useMemo(() => {
+    const m = new Map<string, ItemOption[]>()
+    for (const it of items) if (it.parentItemId) m.set(it.parentItemId, [...(m.get(it.parentItemId) ?? []), it])
+    for (const list of m.values()) list.sort((a, b) => (a.color ?? a.code).localeCompare(b.color ?? b.code))
+    return m
+  }, [items])
+
+  /** The categories the quotation's items are filed under, with the groups above them. */
+  const filed = useMemo(() => {
+    const byId = new Map(categories.map((c) => [c.id, c]))
+    const ids = new Set<string>()
+    for (const it of items) {
+      for (let c = it.categoryId ? byId.get(it.categoryId) : undefined; c && !ids.has(c.id); c = c.parentId ? byId.get(c.parentId) : undefined) ids.add(c.id)
+    }
+    return ids
+  }, [categories, items])
+  const topCategories = useMemo(() => categories.filter((c) => !c.parentId && filed.has(c.id)), [categories, filed])
+  const subCategoriesOf = (categoryId: string) => (categoryId ? categories.filter((c) => c.parentId === categoryId && filed.has(c.id)) : [])
+
+  /** The items a row's category and sub-category allow: a garment, never one of its colours. */
+  const itemsInFiling = (line: Pick<LineDraft, 'categoryId' | 'subcategoryId'>) => {
+    const children = new Set(subCategoriesOf(line.categoryId).map((c) => c.id))
+    return items.filter((it) => {
+      // A garment's colours are picked in its Colour box, not as items of their own (26 Dec 2026, the owner).
+      if (it.parentItemId) return false
+      if (line.subcategoryId) return it.categoryId === line.subcategoryId
+      if (line.categoryId) return it.categoryId === line.categoryId || children.has(it.categoryId ?? '')
+      return true
+    })
+  }
 
   /**
-   * A change to a line. On a style's colours, what is the row's — its
+   * The items one row may choose from: its filing, then its style. A style
+   * with no finished item yet narrows nothing: it is quoted as another item.
+   */
+  const itemsFor = (line: LineDraft) => {
+    const inFiling = itemsInFiling(line)
+    if (!line.styleId) return inFiling
+    const ofStyle = inFiling.filter((it) => it.styleId === line.styleId)
+    return ofStyle.length || items.some((it) => it.styleId === line.styleId) ? ofStyle : inFiling
+  }
+
+  /**
+   * The styles a row's Style no. offers: those with an item its category and
+   * sub-category allow, and those with no finished item yet.
+   */
+  const styleChoices = (line: Pick<LineDraft, 'categoryId' | 'subcategoryId'>) => {
+    const have = new Set(itemsInFiling(line).map((it) => it.styleId))
+    const made = new Set(items.map((it) => it.styleId))
+    return styles.filter((st) => have.has(st.id) || !made.has(st.id))
+  }
+
+  /**
+   * A change to a line. On a garment's colours, what is the row's — its
    * description, size run and discount, and its rate while "Same rate for all
    * colours" is on — goes to them all; each colour keeps its own sizes,
    * pieces and item.
    */
   const setLine = (key: string, patch: Partial<LineDraft>) =>
     setLines((ls) => {
-      const group = ls.find((l) => l.key === key)?.group
-      if (!group) return ls.map((l) => (l.key === key ? { ...l, ...patch } : l))
-      const own = ownRates[group]
+      const parent = ls.find((l) => l.key === key)?.parentItemId
+      if (!parent) return ls.map((l) => (l.key === key ? { ...l, ...patch } : l))
+      const own = ownRates[parent]
       const shared = Object.fromEntries(
         Object.entries(patch).filter(([k]) => ['description', 'sizeGroupId', 'discount'].includes(k) || (!own && (k === 'unitPrice' || k === 'rateFromBom'))),
       ) as Partial<LineDraft>
-      return ls.map((l) => (l.key === key ? { ...l, ...patch } : l.group === group ? { ...l, ...shared } : l))
+      return ls.map((l) => (l.key === key ? { ...l, ...patch } : l.parentItemId === parent ? { ...l, ...shared } : l))
     })
 
-  /** Puts `next` where the lines of `keys` were (a style's colours are one row). */
+  /** Puts `next` where the lines of `keys` were (a garment's colours are one row). */
   const replaceLines = (ls: LineDraft[], keys: Set<string>, next: LineDraft[]) => {
     const at = ls.findIndex((l) => keys.has(l.key))
     const rest = ls.filter((l) => !keys.has(l.key))
     return [...rest.slice(0, at), ...next, ...rest.slice(at)]
   }
-  /** The lines a row is: a style's colours, or the one line. */
-  const rowIn = (ls: LineDraft[], line: LineDraft) => (line.group ? ls.filter((l) => l.group === line.group) : [line])
+  /** The lines a row is: a garment's colours, or the one line. */
+  const rowIn = (ls: LineDraft[], line: LineDraft) => (line.parentItemId ? ls.filter((l) => l.parentItemId === line.parentItemId) : [line])
+  const rowOf = (line: LineDraft) => rowIn(lines, line)
 
-  /** A copy of a row, put just under it — every colour, its sizes too. */
+  /** A copy of a line, put just under it, its sizes too. A garment is quoted once: its colours are added in its row. */
   const copyLine = (key: string) =>
     setLines((ls) => {
-      const line = ls.find((l) => l.key === key)
-      if (!line) return ls
-      const row = rowIn(ls, line)
-      const group = row.length > 1 ? blank().key : undefined
-      const copies = row.map((l) => ({ ...l, key: blank().key, group, sizes: { ...l.sizes } }))
-      const at = ls.indexOf(row[row.length - 1])
-      return [...ls.slice(0, at + 1), ...copies, ...ls.slice(at + 1)]
+      const at = ls.findIndex((l) => l.key === key)
+      if (at < 0 || ls[at].parentItemId) return ls
+      return [...ls.slice(0, at + 1), { ...ls[at], key: blank().key, sizes: { ...ls[at].sizes } }, ...ls.slice(at + 1)]
     })
 
-  /** A row taken off: a style's row goes with all its colours. */
+  /** A row taken off: a garment's row goes with all its colours. */
   const removeRow = (key: string) =>
     setLines((ls) => {
       const line = ls.find((l) => l.key === key)
@@ -614,13 +687,13 @@ export function QuotationDialog({
       return left.length ? left : [blank()]
     })
 
-  /** "Same rate for all colours" for a row; switched back on, every colour takes the row's first rate. */
-  const setSameRate = (group: string, same: boolean) => {
-    setOwnRates((o) => ({ ...o, [group]: !same }))
+  /** "Same rate for all colours" for a garment's row; switched back on, every colour takes the row's first rate. */
+  const setSameRate = (parent: string, same: boolean) => {
+    setOwnRates((o) => ({ ...o, [parent]: !same }))
     if (!same) return
     setLines((ls) => {
-      const first = ls.find((l) => l.group === group)
-      return first ? ls.map((l) => (l.group === group ? { ...l, unitPrice: first.unitPrice, rateFromBom: first.rateFromBom } : l)) : ls
+      const first = ls.find((l) => l.parentItemId === parent)
+      return first ? ls.map((l) => (l.parentItemId === parent ? { ...l, unitPrice: first.unitPrice, rateFromBom: first.rateFromBom } : l)) : ls
     })
   }
 
@@ -634,28 +707,144 @@ export function QuotationDialog({
   /**
    * A line's size run: its style's own when it has one (`fixed`), else the
    * run picked on the line, else none — and then the pieces are one figure.
+   * A garment's row before its colours are picked reads the garment's.
    */
   const runOf = (line: LineDraft) => {
-    const styleRun = styleRunIn(styles, itemById.get(line.itemId), line.styleCode)
+    const styleRun = styleRunIn(styles, itemById.get(line.itemId || line.parentItemId || ''), line.styleCode)
     const groupId = styleRun || line.sizeGroupId || null
     const run = groupId ? sizesOfGroup.get(groupId) : null
     return { run: run && run.length ? (run as SizeOption[]) : null, fixed: !!styleRun, groupId }
   }
 
   /**
-   * The item billed as, changed by hand — on a style's row, for every colour of
-   * it: a garment of another size run starts its sizes afresh.
+   * A line's rate once its item, style or colour changed: the selling price
+   * on its style's BOM for that colour, whatever was there. A rate typed for
+   * a style with no BOM stays; one left from a BOM goes when there is none.
+   * Job work bills a typed job charge: the BOM's price is the garment's,
+   * fabric and all.
    */
-  const pickItem = (key: string, itemId: string) =>
+  const withBomRate = (before: LineDraft, next: LineDraft): LineDraft => {
+    const st = next.styleCode.trim() ? styleByCode.get(next.styleCode.trim().toLowerCase()) : undefined
+    const bom = st && !isJobWork ? pickBom(st.boms, next.color) : null
+    const moved = !same(before.styleCode, next.styleCode) || !same(before.color, next.color)
+    if (bom) {
+      if (moved || before.rateFromBom || !before.unitPrice.trim()) return { ...next, unitPrice: bom.price != null ? String(bom.price) : '', rateFromBom: true }
+      return next
+    }
+    return before.rateFromBom ? { ...next, unitPrice: '', rateFromBom: false } : next
+  }
+
+  /** Whether an item (or a garment, or one of its colours) is on a row other than `rowKeys`. */
+  const onOtherRow = (itemId: string, rowKeys: Set<string>) => {
+    const colours = new Set((coloursOf.get(itemId) ?? []).map((v) => v.id))
+    return lines.some((l) => !rowKeys.has(l.key) && (l.itemId === itemId || l.parentItemId === itemId || colours.has(l.itemId)))
+  }
+
+  /**
+   * The item picked by its code or its name (26 Dec 2026, the owner: as on
+   * the order): the row takes its filing and its style, and its rate from the
+   * style's BOM. A garment that comes in colours waits for its colours,
+   * picked in the row's Colour box; anything else is the row's one item.
+   */
+  const pickItem = (key: string, itemId: string) => {
+    setError(null)
+    const line = lines.find((l) => l.key === key)
+    if (!line) return
+    const rowKeys = new Set(rowOf(line).map((l) => l.key))
+    const single = (next: LineDraft) => setLines((ls) => replaceLines(ls, rowKeys, [next]))
+    if (!itemId) {
+      single({ ...line, parentItemId: undefined, itemId: '', sizes: {}, qty: '', sizeGroupId: '' })
+      return
+    }
+    if ((line.parentItemId || line.itemId) === itemId) return
+    // The same garment on two rows is nearly always a slip, as on the order.
+    if (onOtherRow(itemId, rowKeys)) {
+      setError(`${itemById.get(itemId)?.code ?? 'That item'} is already on another row. Change the pieces there instead.`)
+      return
+    }
+    const item = itemById.get(itemId)
+    const before = itemById.get(line.parentItemId || line.itemId)
+    // Another colour of the same style keeps the size run, so its sizes stay.
+    const sameRun = !!before?.styleId && before.styleId === item?.styleId
+    const inColours = coloursOf.has(itemId)
+    const next: LineDraft = {
+      ...line,
+      ...filingOf(item, categories),
+      // A garment in colours: no colour picked yet, so no item and no pieces on the row.
+      parentItemId: inColours ? itemId : undefined,
+      itemId: inColours ? '' : itemId,
+      styleId: item?.styleId ?? '',
+      // The item's own style when it has one; a style picked for an item with none stays.
+      styleCode: item?.style?.code ?? line.styleCode,
+      color: inColours ? '' : item?.color || (before?.color ? '' : line.color),
+      ...(!sameRun || inColours ? { sizes: {}, qty: '', sizeGroupId: sameRun ? line.sizeGroupId : '' } : {}),
+    }
+    single(withBomRate(line, next))
+  }
+
+  /** A colour typed for an item that is not one colour of a garment: the rate follows its BOM for that colour. */
+  const setColour = (key: string, color: string) => setLines((ls) => ls.map((l) => (l.key === key ? withBomRate(l, { ...l, color }) : l)))
+
+  /**
+   * The colours picked for a garment's row (9 Dec 2026): each a line of its
+   * own, that colour's item, in the garment's colour order, priced from its
+   * style's BOM for that colour. One kept keeps its sizes and pieces. None
+   * picked leaves the row with the garment and no colour yet.
+   */
+  const pickColours = (parentId: string, ids: string[]) => {
+    setError(null)
     setLines((ls) => {
-      const line = ls.find((l) => l.key === key)
-      const keys = new Set(line ? rowIn(ls, line).map((l) => l.key) : [key])
-      return ls.map((l) => {
-        if (!keys.has(l.key)) return l
-        const next = { ...l, itemId }
-        return styleRunIn(styles, itemById.get(l.itemId), l.styleCode) === styleRunIn(styles, itemById.get(itemId), l.styleCode) ? next : { ...next, sizes: {}, sizeGroupId: '' }
-      })
+      const mine = ls.filter((l) => l.parentItemId === parentId)
+      if (!mine.length) return ls
+      const base = mine[0]
+      const want = (coloursOf.get(parentId) ?? []).filter((v) => ids.includes(v.id))
+      const fresh = (key: string): LineDraft => ({ ...base, key, itemId: '', color: '', sizes: {}, qty: '' })
+      const next = want.length
+        ? want.map((v, n) => {
+            const kept = mine.find((l) => l.itemId === v.id)
+            if (kept) return kept
+            // The row's first line, while it has no colour yet, becomes the first colour.
+            const line = fresh(n === 0 && !mine.some((l) => l.itemId) ? base.key : blank().key)
+            return withBomRate(line, { ...line, itemId: v.id, color: v.color ?? '' })
+          })
+        : [fresh(base.key)]
+      return replaceLines(ls, new Set(mine.map((l) => l.key)), next)
     })
+  }
+
+  /** A narrower Category, Sub-category or Style no.: the item stays only if it still fits. */
+  const narrow = (key: string, patch: Partial<LineDraft>) => {
+    const line = lines.find((l) => l.key === key)
+    if (!line) return
+    const next = { ...line, ...patch }
+    const current = line.parentItemId || line.itemId
+    const rowKeys = new Set(rowOf(line).map((l) => l.key))
+    if (current && itemsFor(next).some((it) => it.id === current)) {
+      // The item stays: every colour of the row takes the change, priced from the style's BOM again.
+      setLines((ls) => ls.map((l) => (rowKeys.has(l.key) ? withBomRate(l, { ...l, ...patch }) : l)))
+      return
+    }
+    // The item (a garment with its colours) no longer fits: the row is one line with no item again.
+    setLines((ls) => replaceLines(ls, rowKeys, [withBomRate(line, { ...next, parentItemId: undefined, itemId: '', color: '', sizes: {}, qty: '', sizeGroupId: '' })]))
+  }
+
+  /**
+   * The style number picked. A style with one finished item picks it (a
+   * garment in colours then waits for them); one with several narrows the
+   * items to them; one with none yet is quoted as the item on the row.
+   */
+  const typeStyle = (key: string, styleCode: string, list = styles) => {
+    const line = lines.find((l) => l.key === key)
+    if (!line) return
+    const st = styleCode.trim() ? list.find((x) => same(x.code, styleCode)) : undefined
+    const styleId = st?.id ?? ''
+    const own = styleId ? itemsFor({ ...line, styleId }).filter((it) => it.styleId === styleId) : []
+    if (own.length === 1 && !onOtherRow(own[0].id, new Set(rowOf(line).map((l) => l.key)))) {
+      if ((line.parentItemId || line.itemId) !== own[0].id) pickItem(key, own[0].id)
+      return
+    }
+    narrow(key, { styleCode, styleId })
+  }
 
   /** A size run picked on a line whose style has none: for every colour of its row, their sizes afresh. */
   const pickRun = (key: string, sizeGroupId: string) =>
@@ -664,51 +853,6 @@ export function QuotationDialog({
       const keys = new Set(line ? rowIn(ls, line).map((l) => l.key) : [key])
       return ls.map((l) => (keys.has(l.key) ? { ...l, sizeGroupId, sizes: {} } : l))
     })
-
-  /**
-   * A style or colour picked: the item to bill is the one linked to that
-   * style (in that colour, else any colour), else the item another line of
-   * the same style already bills as, else whatever the line had. The rate
-   * becomes the BOM's selling price unless it has been typed over.
-   */
-  const withStyle = (l: LineDraft, styleCode: string, color: string, ls: LineDraft[], list = styles): LineDraft => {
-        const key = l.key
-        const st = list.find((x) => x.code === styleCode) ?? null
-        const colour = color
-        const linked = st ? (st.items.find((i) => same(i.color, colour)) ?? st.items.find((i) => !i.color) ?? (st.items.length === 1 ? st.items[0] : undefined)) : undefined
-        const sibling = ls.find((o) => o.key !== key && o.itemId && same(o.styleCode, styleCode))
-        // Job work bills a job charge, typed: the BOM's price is the garment's, fabric and all.
-        const bom = st && !isJobWork ? pickBom(st.boms, colour) : null
-        // Without a linked item, the item whose name carries the style's
-        // garment type ("Trouser" → Men's Cotton Trouser) when only one does.
-        // The item already on the line stays only while it is that garment,
-        // so a trouser style is never left billed as a shirt.
-        const garment = st?.category?.trim().toLowerCase() ?? ''
-        const fits = (id: string) => !garment || (itemById.get(id)?.name.toLowerCase().includes(garment) ?? false)
-        const byType = garment ? items.filter((i) => i.name.toLowerCase().includes(garment)) : []
-        const kept = l.itemId && (same(l.styleCode, styleCode) || fits(l.itemId)) ? l.itemId : ''
-        const itemId = linked?.id ?? sibling?.itemId ?? (kept || (byType.length === 1 ? byType[0].id : ''))
-        const next: LineDraft = { ...l, styleCode, color: colour, itemId }
-        // Another colour of the same style keeps its sizes; a style made in
-        // another size run starts them afresh.
-        if (styleRunIn(list, itemById.get(l.itemId), l.styleCode) !== styleRunIn(list, itemById.get(itemId), styleCode)) {
-          next.sizes = {}
-          next.sizeGroupId = ''
-        }
-        // A style with a BOM takes the BOM's price, whatever was there; one
-        // without keeps a typed rate, but not a price left from another BOM.
-        const moved = !same(l.styleCode, styleCode) || !same(l.color, colour)
-        if (bom) {
-          if (moved || l.rateFromBom || !l.unitPrice.trim()) {
-            next.unitPrice = bom.price != null ? String(bom.price) : ''
-            next.rateFromBom = true
-          }
-        } else if (l.rateFromBom) {
-          next.unitPrice = ''
-          next.rateFromBom = false
-        }
-        return next
-  }
 
   /**
    * Own order or job work. A job-work quotation bills a job charge on the
@@ -734,44 +878,6 @@ export function QuotationDialog({
     const c = list.find((x) => x.id === id)
     if (c && !typeTouched && (c.type === 'JOB_WORK') !== isJobWork) changeType(c.type === 'JOB_WORK')
   }
-
-  /** A style picked (or its one colour, on a style without the colour list): the row is one line again. */
-  const pickStyle = (key: string, styleCode: string, color: string, list = styles) =>
-    setLines((ls) => {
-      const line = ls.find((l) => l.key === key)
-      if (!line) return ls
-      const row = rowIn(ls, line)
-      return replaceLines(ls, new Set(row.map((l) => l.key)), [withStyle({ ...line, group: undefined }, styleCode, color, ls, list)])
-    })
-
-  /**
-   * The colours ticked on a style's row (9 Dec 2026): each a line of its own,
-   * in the style's colour order, with its own item and BOM price as picking
-   * that colour gives. One kept keeps its sizes; none ticked leaves the row
-   * one line of no colour, as "Any colour" was.
-   */
-  const pickColours = (key: string, colours: string[]) =>
-    setLines((ls) => {
-      const line = ls.find((l) => l.key === key)
-      const st = line ? styles.find((x) => same(x.code, line.styleCode)) : undefined
-      if (!line || !st) return ls
-      const row = rowIn(ls, line)
-      const group = line.group ?? line.key
-      const base = row[0]
-      const want = st.colors.filter((c) => colours.some((x) => same(x, c)))
-      const next = want.length
-        ? want.map((c, n) => {
-            const kept = row.find((l) => l.color.trim() && same(l.color, c))
-            if (kept) return { ...kept, group }
-            // The row's line while it has no colour becomes the first colour, its sizes with it.
-            const reuse = n === 0 && !row.some((l) => l.color.trim())
-            const fresh: LineDraft = reuse ? { ...base } : { ...base, key: blank().key, sizes: {}, qty: '' }
-            return { ...withStyle(fresh, st.code, c, ls), group }
-          })
-        : // No colour: one line again, under the row's own key so the row stays the same on screen.
-          [withStyle({ ...base, key: group, group: undefined }, st.code, '', ls)]
-      return replaceLines(ls, new Set(row.map((l) => l.key)), next)
-    })
 
   /** Opens the BOM over the form, on its Pricing step. */
   const openBom = async (bomId: string) => {
@@ -848,7 +954,8 @@ export function QuotationDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lines, itemById, billDiscount, styleByCode, styles, sizesOfGroup, isJobWork, hsnIndex, charges, chargeTypeById, context])
 
-  const filled = totals.lines.filter((p) => p.l.itemId || p.l.styleCode.trim())
+  const filled = totals.lines.filter((p) => p.l.itemId || p.l.parentItemId || p.l.styleCode.trim())
+  const noColours = filled.find((p) => p.l.parentItemId && !p.l.itemId)
   const noItem = filled.find((p) => !p.l.itemId)
   const noPrice = filled.find((p) => p.bom && !p.l.unitPrice.trim())
   const noSizes = filled.find((p) => p.run && p.qty <= 0)
@@ -859,8 +966,10 @@ export function QuotationDialog({
     ? { text: 'Choose the customer.' }
     : filled.length === 0
       ? { text: 'Add at least one garment.' }
-      : noItem
-        ? { text: `${noItem.l.styleCode ? `${noItem.l.styleCode}: choose its invoice item` : 'Choose the invoice item of each line'} — it carries the HSN code and GST.`, lineKey: noItem.l.key }
+      : noColours
+        ? { text: `Pick the colours of ${itemById.get(noColours.l.parentItemId ?? '')?.code ?? 'the garment'} in its Colour box, or Select all.`, lineKey: noColours.l.key }
+        : noItem
+        ? { text: `${noItem.l.styleCode ? `${noItem.l.styleCode}: choose its item` : 'Choose the item of each line'} — it carries the HSN code and GST.`, lineKey: noItem.l.key }
         : noPrice
           ? { text: `${noPrice.l.styleCode} has no selling price on its BOM yet. Use "Set price on BOM" under its rate.`, lineKey: noPrice.l.key }
           : noSizes
@@ -879,8 +988,9 @@ export function QuotationDialog({
     if (problem) {
       setTried(true)
       if (problem.lineKey) {
-        // A colour of a style's row is found by its row.
-        const at = lines.find((l) => l.key === problem.lineKey)?.group ?? problem.lineKey
+        // A colour of a garment's row is found by its row.
+        const parent = lines.find((l) => l.key === problem.lineKey)?.parentItemId
+        const at = parent ? `g-${parent}` : problem.lineKey
         const row = dialogRef.current?.querySelector<HTMLElement>(`[data-qt-line="${at}"]`)
         row?.scrollIntoView({ block: 'center', behavior: 'smooth' })
         // Straight into the first size box when it is the sizes that are missing.
@@ -1032,8 +1142,8 @@ export function QuotationDialog({
 
   if (!open || !mounted) return null
   const cell = 'form-input h-8 px-2 text-xs'
-  /** The rows on screen: each line, and a style's colours as one row (its first line). */
-  const tableRows = totals.lines.filter((p, n) => !p.l.group || totals.lines.findIndex((x) => x.l.group === p.l.group) === n)
+  /** The rows on screen: each line, and a garment's colours as one row (its first line). */
+  const tableRows = totals.lines.filter((p, n) => !p.l.parentItemId || totals.lines.findIndex((x) => x.l.parentItemId === p.l.parentItemId) === n)
   const busy = saving !== null || loading
 
   return createPortal(
@@ -1239,24 +1349,24 @@ export function QuotationDialog({
                     <>Job work: the customer sends the fabric, so type the job charge per piece. The BOM&apos;s selling price is for our own garments and is not used here.</>
                   ) : (
                     <>
-                      Pick the style and colour, and the rate comes from the selling price on its BOM. To change that price, use <b className="text-foreground font-medium">Change price on BOM</b> under the rate. For one buyer&apos;s
+                      Pick the item, then its colours, and the rate comes from the selling price on its BOM. To change that price, use <b className="text-foreground font-medium">Change price on BOM</b> under the rate. For one buyer&apos;s
                       special deal, give a discount in Disc %.
                     </>
                   )}
                 </p>
                 <div className="border-border overflow-x-auto rounded-lg border">
-                  <table className="sheet-table w-full min-w-[1072px] table-fixed border-collapse text-sm">
+                  <table className="sheet-table w-full min-w-[1060px] table-fixed border-collapse text-sm">
                     {/* The last column (copy, remove) is pinned to the right edge, so it is in view however wide the table. */}
                     <thead>
                       <tr className="bg-secondary">
                         {[
+                          // As on the order (26 Dec 2026, the owner): the item first, then its style and colours.
                           ['#', 'w-10 text-center'],
-                          ['Style & description', 'w-56'],
+                          ['Item & description', ''],
+                          ['Style no.', 'w-28'],
                           ['Colour', 'w-28'],
-                          // The finished-goods item the line is invoiced as: it carries the HSN code and GST (26 Dec 2026, was "Item billed as").
-                          ['Invoice item', 'w-48'],
                           ['Pieces', 'w-20 text-right'],
-                          [isJobWork ? 'Job charge ₹/pc' : 'Rate ₹/pc', 'w-32 text-right'],
+                          [isJobWork ? 'Job charge ₹/pc' : 'Rate ₹/pc', 'w-28 text-right'],
                           ['Disc %', 'w-16 text-right'],
                           ['GST %', 'w-14 text-right'],
                           ['Amount ₹', 'w-28 text-right'],
@@ -1274,102 +1384,148 @@ export function QuotationDialog({
                         const bomPrice = p.bom?.price ?? null
                         const offBom = bomPrice != null && Math.abs(p.rate - bomPrice) >= 0.005
                         const zebra = i % 2 ? 'zebra-row' : 'bg-card'
-                        const picked = !!(p.l.itemId || p.l.styleCode.trim())
-                        // A style's colours, as one row (9 Dec 2026): its lines, and what the row shows for them.
-                        const row = p.l.group ? totals.lines.filter((x) => x.l.group === p.l.group) : [p]
-                        const coloured = !!st && st.colors.length > 0 && row.some((x) => x.l.color.trim())
-                        const own = !!p.l.group && !!ownRates[p.l.group]
-                        const ratesDiffer = row.some((x) => Math.abs(x.rate - p.rate) >= 0.005)
-                        const byColourRate = row.length > 1 && (own || ratesDiffer)
-                        const rowItems = [...new Set(row.map((x) => x.l.itemId).filter(Boolean))]
+                        const picked = !!(p.l.itemId || p.l.parentItemId || p.l.styleCode.trim())
+                        // A garment's colours, as one row (9 Dec 2026): its lines, and what the row shows for them.
+                        const parent = p.l.parentItemId
+                        const rowKey = parent ? `g-${parent}` : p.l.key
+                        const row = parent ? totals.lines.filter((x) => x.l.parentItemId === parent) : [p]
+                        const colours = row.filter((x) => x.l.itemId)
+                        const own = !!parent && !!ownRates[parent]
+                        const ratesDiffer = colours.some((x) => Math.abs(x.rate - p.rate) >= 0.005)
+                        const byColourRate = colours.length > 1 && (own || ratesDiffer)
                         const rowQty = row.reduce((s, x) => s + x.qty, 0)
                         const rowAmount = row.reduce((s, x) => s + x.amount, 0)
+                        const subs = subCategoriesOf(p.l.categoryId)
+                        const choices = itemsFor(p.l)
+                        const offered = styleChoices(p.l)
+                        const garment = itemById.get(parent || p.l.itemId)
+                        // The other colours of this style, each its own item (made before a garment's colours were its variants).
+                        const siblings = p.item?.color && p.item.styleId ? items.filter((it) => it.styleId === p.item!.styleId && it.color && !it.parentItemId) : []
                         return (
                           // Keyed by its row, so ticking a colour that comes first does not redraw the row (and close its colour list).
-                          <Fragment key={p.l.group ?? p.l.key}>
-                            <tr data-grid-row data-qt-line={p.l.group ?? p.l.key} className={`${zebra} [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top`}>
+                          <Fragment key={rowKey}>
+                            <tr data-grid-row data-qt-line={rowKey} className={`${zebra} [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top`}>
                               <td className="text-muted-foreground text-center text-xs font-medium tabular-nums">
                                 <div className="flex h-8 items-center justify-center">{i + 1}</div>
                               </td>
                               <td>
+                                {/* The item as on the order: where it is filed, then its code and its name —
+                                  on two lines, so the row fits a laptop's screen. */}
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  <SmartSelect className={cell} value={p.l.categoryId} onChange={(e) => narrow(p.l.key, { categoryId: e.target.value, subcategoryId: '' })} aria-label={`Row ${i + 1} category`}>
+                                    <option value="">All categories</option>
+                                    {topCategories.map((cat) => (
+                                      <option key={cat.id} value={cat.id}>
+                                        {cat.name}
+                                      </option>
+                                    ))}
+                                  </SmartSelect>
+                                  <SmartSelect className={cell} value={p.l.subcategoryId} disabled={subs.length === 0} onChange={(e) => narrow(p.l.key, { subcategoryId: e.target.value })} aria-label={`Row ${i + 1} sub-category`}>
+                                    <option value="">{subs.length === 0 ? 'No sub-category' : 'All sub-categories'}</option>
+                                    {subs.map((cat) => (
+                                      <option key={cat.id} value={cat.id}>
+                                        {cat.name}
+                                      </option>
+                                    ))}
+                                  </SmartSelect>
+                                </div>
+                                <div className="mt-1.5 grid grid-cols-[minmax(0,0.8fr)_minmax(0,1.7fr)] gap-1.5">
+                                  <SmartSelect className={`${cell} font-mono`} value={parent || p.l.itemId} onChange={(e) => pickItem(p.l.key, e.target.value)} aria-label={`Row ${i + 1} item code`}>
+                                    <option value="">Item code</option>
+                                    {choices.map((it) => (
+                                      <option key={it.id} value={it.id} data-sub={it.name}>
+                                        {it.code}
+                                      </option>
+                                    ))}
+                                  </SmartSelect>
+                                  <SmartSelect className={cell} value={parent || p.l.itemId} onChange={(e) => pickItem(p.l.key, e.target.value)} aria-label={`Row ${i + 1} item name`}>
+                                    <option value="">{choices.length === 0 ? 'Nothing matches' : 'Item name'}</option>
+                                    {choices.map((it) => (
+                                      <option key={it.id} value={it.id} data-sub={it.code}>
+                                        {it.name}
+                                        {it.color ? ` (${it.color})` : ''}
+                                      </option>
+                                    ))}
+                                  </SmartSelect>
+                                </div>
+                                <input className={`${cell} mt-1.5`} maxLength={500} value={p.l.description} placeholder="Description (optional)" onChange={(e) => setLine(p.l.key, { description: e.target.value })} aria-label={`Row ${i + 1} description`} />
+                                {garment?.hsnCode && <p className="text-muted-foreground mt-1 font-mono text-[10px] leading-tight">HSN {garment.hsnCode}</p>}
+                              </td>
+                              <td>
+                                {/* The item's own style, filled in; a style with no finished item yet is picked here. */}
                                 <SmartSelect
-                                  className={cell}
+                                  className={`${cell} font-mono`}
                                   value={p.l.styleCode}
-                                  onChange={(e) => pickStyle(p.l.key, e.target.value, startColour(styles.find((x) => x.code === e.target.value) ?? null))}
+                                  title={st?.name}
+                                  onChange={(e) => typeStyle(p.l.key, e.target.value)}
                                   onCreate={can('masters', 'create') ? (typed) => setNewStyle({ key: p.l.key, typed }) : undefined}
                                   createNoun="style"
-                                  aria-label={`Row ${i + 1} style`}
+                                  aria-label={`Row ${i + 1} style number`}
                                 >
-                                  <option value="">Choose a style</option>
-                                  {p.l.styleCode && !st && <option value={p.l.styleCode}>{p.l.styleCode} (not in the style master)</option>}
+                                  <option value="">Style no.</option>
+                                  {p.l.styleCode && !offered.some((x) => same(x.code, p.l.styleCode)) && (
+                                    <option value={p.l.styleCode}>
+                                      {p.l.styleCode}
+                                      {st ? '' : ' (not in the style master)'}
+                                    </option>
+                                  )}
                                   {/* One group per brand, by the brand itself; a style with none last. */}
-                                  {styleGroups.map((g) => (
+                                  {styleGroupsOf(offered).map((g) => (
                                     <optgroup key={g.key || 'none'} label={g.label}>
                                       {g.styles.map((x) => (
-                                        <option key={x.id} value={x.code} data-sub={bomNote(x)}>
-                                          {x.code} — {x.name}
+                                        <option key={x.id} value={x.code} data-sub={`${x.name} · ${bomNote(x)}`}>
+                                          {x.code}
                                         </option>
                                       ))}
                                     </optgroup>
                                   ))}
                                 </SmartSelect>
-                                <input className={`${cell} mt-1`} maxLength={500} value={p.l.description} placeholder="Description (optional)" onChange={(e) => setLine(p.l.key, { description: e.target.value })} />
                               </td>
                               <td>
-                                {st && st.colors.length > 0 ? (
-                                  // The style's colours: one, several or all; none is "any colour", as before.
+                                {parent ? (
+                                  // The garment's colours: one, several or all, each with its BOM price.
                                   <ColourPicker
                                     className={cell}
                                     label={`Row ${i + 1} colours`}
-                                    choices={st.colors.map((c) => {
-                                      const b = pickBom(st.boms, c)
-                                      return { id: c, colour: c, code: b?.price != null ? `₹${inr(b.price)}` : '' }
+                                    choices={(coloursOf.get(parent) ?? []).map((v) => {
+                                      const b = st && !isJobWork ? pickBom(st.boms, v.color ?? '') : null
+                                      return { id: v.id, colour: v.color || v.code, code: b?.price != null ? `${v.code} · ₹${inr(b.price)}` : v.code }
                                     })}
-                                    picked={st.colors.filter((c) => row.some((x) => same(x.l.color, c)))}
-                                    onChange={(ids) => pickColours(p.l.key, ids)}
+                                    picked={colours.map((x) => x.l.itemId)}
+                                    onChange={(ids) => pickColours(parent, ids)}
                                   />
+                                ) : !p.l.itemId ? (
+                                  <input className={cell} disabled placeholder="Colour" aria-label={`Row ${i + 1} colour`} />
+                                ) : p.item?.color ? (
+                                  siblings.length > 1 ? (
+                                    <SmartSelect className={cell} value={p.l.itemId} onChange={(e) => pickItem(p.l.key, e.target.value)} aria-label={`Row ${i + 1} colour`}>
+                                      {siblings.map((it) => (
+                                        <option key={it.id} value={it.id} data-sub={it.code}>
+                                          {it.color}
+                                        </option>
+                                      ))}
+                                    </SmartSelect>
+                                  ) : (
+                                    <div className={`${cell} flex items-center truncate`} title={p.item.color}>
+                                      {p.item.color}
+                                    </div>
+                                  )
                                 ) : (
-                                  <input className={cell} maxLength={50} value={p.l.color} placeholder="Colour" onChange={(e) => setLine(p.l.key, { color: e.target.value })} />
+                                  <SuggestInput
+                                    className={cell}
+                                    value={p.l.color}
+                                    maxLength={50}
+                                    placeholder="Colour"
+                                    suggestions={(st?.colors ?? []).map((v) => ({ value: v }))}
+                                    onValueChange={(v) => setColour(p.l.key, v)}
+                                    aria-label={`Row ${i + 1} colour`}
+                                  />
                                 )}
                               </td>
                               <td>
-                                {rowItems.length > 1 ? (
-                                  // Each colour billed as its own item (the style's item in that colour).
-                                  <div
-                                    className={`${cell} text-muted-foreground flex items-center truncate`}
-                                    title={row.map((x) => `${x.l.color}: ${x.item?.code ?? '—'}`).join(' · ')}
-                                    aria-label={`Row ${i + 1} invoice item, by colour`}
-                                  >
-                                    Each colour&apos;s own item
-                                  </div>
-                                ) : (
-                                <SmartSelect className={cell} value={p.l.itemId} onChange={(e) => pickItem(p.l.key, e.target.value)} aria-label={`Row ${i + 1} invoice item`}>
-                                  <option value="">Choose the invoice item</option>
-                                  {(() => {
-                                    // The style's own garment type first: a trouser style lists the trousers on top.
-                                    const garment = st?.category?.trim() ?? ''
-                                    const opt = (it: ItemOption) => (
-                                      <option key={it.id} value={it.id} data-sub={it.code}>
-                                        {it.name}
-                                        {it.color ? ` (${it.color})` : ''}
-                                      </option>
-                                    )
-                                    const match = garment ? items.filter((it) => it.name.toLowerCase().includes(garment.toLowerCase())) : []
-                                    if (!match.length) return items.map(opt)
-                                    return (
-                                      <>
-                                        <optgroup label={garment}>{match.map(opt)}</optgroup>
-                                        <optgroup label="Other items">{items.filter((it) => !match.includes(it)).map(opt)}</optgroup>
-                                      </>
-                                    )
-                                  })()}
-                                </SmartSelect>
-                                )}
-                              </td>
-                              <td>
-                                {coloured ? (
-                                  // A style's colours: what they add up to, typed in the grid under the row.
-                                  <div className={`flex h-8 items-center justify-end text-xs font-semibold tabular-nums ${rowQty <= 0 ? 'warn-text' : 'text-foreground'}`} title="Its colours add up to this" aria-label={`Row ${i + 1} pieces, the colours added up`}>
+                                {parent ? (
+                                  // A garment's colours: what they add up to, typed in the grid under the row.
+                                  <div className={`flex h-8 items-center justify-end text-xs font-semibold tabular-nums ${colours.length && rowQty <= 0 ? 'warn-text' : 'text-foreground'}`} title="Its colours add up to this" aria-label={`Row ${i + 1} pieces, the colours added up`}>
                                     {rowQty.toLocaleString('en-IN')}
                                   </div>
                                 ) : p.run ? (
@@ -1446,9 +1602,12 @@ export function QuotationDialog({
                               {/* Copy and remove at the row's end, as on the Purchase Order. */}
                               <td className={`${zebra} sticky right-0 z-10`}>
                                 <div className="flex h-8 items-center justify-center gap-0.5">
-                                  <button type="button" className="btn-ghost text-muted-foreground hover:text-primary p-1" onClick={() => copyLine(p.l.key)} aria-label={`Copy row ${i + 1}`} title="Copy this line (Alt+C)" aria-keyshortcuts="Alt+C" data-grid-copy>
-                                    <Copy size={13} />
-                                  </button>
+                                  {/* A garment is quoted once; its colours are added in its row. */}
+                                  {!parent && (
+                                    <button type="button" className="btn-ghost text-muted-foreground hover:text-primary p-1" onClick={() => copyLine(p.l.key)} aria-label={`Copy row ${i + 1}`} title="Copy this line (Alt+C)" aria-keyshortcuts="Alt+C" data-grid-copy>
+                                      <Copy size={13} />
+                                    </button>
+                                  )}
                                   <button type="button" className="btn-ghost text-muted-foreground hover:text-destructive p-1" onClick={() => removeRow(p.l.key)} aria-label={`Remove row ${i + 1}`} title="Remove this line (Alt+Delete)" aria-keyshortcuts="Alt+Delete" data-grid-remove>
                                     <Trash2 size={13} />
                                   </button>
@@ -1461,7 +1620,7 @@ export function QuotationDialog({
                               <tr data-grid-row="sizes" className={zebra}>
                                 <td />
                                 <td colSpan={9} className="px-2 pb-2.5 pt-0">
-                                  <div data-qt-sizes={p.l.group ?? p.l.key} className="border-border bg-secondary/40 flex flex-wrap items-end gap-x-4 gap-y-2 rounded-lg border px-3 py-2">
+                                  <div data-qt-sizes={rowKey} className="border-border bg-secondary/40 flex flex-wrap items-end gap-x-4 gap-y-2 rounded-lg border px-3 py-2">
                                     <Mini label="Size Run">
                                       {p.fixed ? (
                                         <span className="text-muted-foreground flex h-8 items-center text-[11px]">{groupById.get(p.groupId ?? '')?.name ?? 'The style’s own'}</span>
@@ -1482,27 +1641,25 @@ export function QuotationDialog({
                                         </SmartSelect>
                                       )}
                                     </Mini>
-                                    {coloured ? (
-                                      // The style's colours by size (9 Dec 2026): Enter goes down a size's column.
+                                    {parent ? (
+                                      // The garment's colours by size (9 Dec 2026): Enter goes down a size's column.
                                       <div className="min-w-0 basis-full">
                                         <ColourSizeGrid
                                           name={`Row ${i + 1}`}
-                                          rateLabel="Rate"
+                                          rateLabel={isJobWork ? 'Job charge' : 'Rate'}
                                           run={p.run}
                                           sameRate={!own}
                                           showRates={byColourRate}
-                                          canSameRate={row.some((x) => !x.bom)}
-                                          onSameRate={(same) => p.l.group && setSameRate(p.l.group, same)}
+                                          canSameRate={colours.some((x) => !x.bom)}
+                                          onSameRate={(same) => setSameRate(parent, same)}
                                           onRemove={(key) => {
-                                            const gone = row.find((x) => x.l.key === key)?.l.color ?? ''
-                                            pickColours(
-                                              p.l.key,
-                                              st!.colors.filter((c) => row.some((x) => same(x.l.color, c)) && !same(c, gone)),
-                                            )
+                                            const gone = colours.find((x) => x.l.key === key)?.l.itemId
+                                            pickColours(parent, colours.map((x) => x.l.itemId).filter((id) => id && id !== gone))
                                           }}
-                                          rows={row.map((x) => ({
+                                          empty="Pick the colours this quotation is for in the Colour box above: one or several, or Select all."
+                                          rows={colours.map((x) => ({
                                             key: x.l.key,
-                                            colour: x.l.color,
+                                            colour: x.item?.color || x.l.color || x.item?.code || '',
                                             code: x.item?.code ?? '',
                                             sizes: x.l.sizes,
                                             qty: x.l.qty,
@@ -1570,7 +1727,7 @@ export function QuotationDialog({
                       .get<{ data: StyleOption[] }>('/sales/quotations/styles')
                       .then((res) => {
                         setStyles(res.data)
-                        if (key) pickStyle(key, row.code, startColour(res.data.find((x) => x.code === row.code) ?? null), res.data)
+                        if (key) typeStyle(key, row.code, res.data)
                       })
                       .catch(() => {})
                   }}
