@@ -626,7 +626,10 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       bomDepartment: r.department,
       processId: choice?.id ?? null,
       /** The requisitions it was asked on, to open from the screen. */
-      mrs: [...new Map(mine.map((a) => [a.mr.id, { id: a.mr.id, mrNumber: a.mr.mrNumber }])).values()],
+      mrs: [...new Set(mine.map((a) => a.mr.id))].map((id) => {
+        const ls = mine.filter((a) => a.mr.id === id)
+        return { id, mrNumber: ls[0].mr.mrNumber, open: !ls[0].mr.closedAt && ls.some((a) => Number(a.requestedQty) > Number(a.issuedQty) + 1e-9) }
+      }),
       styleId: r.styleId,
       styleCode: r.styleCode,
       styleName: r.styleName,

@@ -103,6 +103,8 @@ export function SendMaterialWarning({ st, already, sending }: { st: StageMateria
 }
 
 function ItemTable({ items, outside }: { items: MaterialItem[]; outside: boolean }) {
+  // Shown only when something was handed over between departments (an item's process changed on the order).
+  const handed = items.some((i) => Math.abs(i.handedOver ?? 0) > 1e-9)
   return (
     <div className="border-border overflow-x-auto rounded-lg border">
       <table className="w-full text-sm">
@@ -114,6 +116,7 @@ function ItemTable({ items, outside }: { items: MaterialItem[]; outside: boolean
             <th className="px-3 py-2 text-right font-semibold">{outside ? 'Given' : 'Issued'}</th>
             {!outside && <th className="px-3 py-2 text-right font-semibold">Returned</th>}
             {!outside && <th className="px-3 py-2 text-right font-semibold">Given out</th>}
+            {!outside && handed && <th className="px-3 py-2 text-right font-semibold">Handed over</th>}
             <th className="px-3 py-2 text-right font-semibold">Ready</th>
             <th className="px-3 py-2 text-right font-semibold">Covers</th>
           </tr>
@@ -139,6 +142,7 @@ function ItemTable({ items, outside }: { items: MaterialItem[]; outside: boolean
                 <td className="px-3 py-2 text-right tabular-nums">{outside ? n(i.ready) : n(i.issued)}</td>
                 {!outside && <td className="px-3 py-2 text-right tabular-nums">{n(i.returned)}</td>}
                 {!outside && <td className="px-3 py-2 text-right tabular-nums">{n(i.givenOut)}</td>}
+                {!outside && handed && <td className="px-3 py-2 text-right tabular-nums">{i.handedOver > 0 ? `+${n(i.handedOver)}` : n(i.handedOver)}</td>}
                 <td className="px-3 py-2 text-right tabular-nums">{n(i.ready)}</td>
                 <td className={cn('px-3 py-2 text-right font-medium tabular-nums', short ? 'warn-text' : 'text-foreground')}>{i.mustIssue ? pcs(i.covers) : '—'}</td>
               </tr>

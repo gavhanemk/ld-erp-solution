@@ -590,6 +590,8 @@ export interface MaterialItem {
   issued: number
   returned: number
   givenOut: number
+  /** Handed over from or to another department when its process changed (+ in, − out). */
+  handedOver: number
   ready: number
   used: number
   covers: number
