@@ -17,6 +17,8 @@ import { bomColourless, bomColoursOf, bomCovers, bomFiguresFor, COLOUR_FIGURES }
 import { createSalesOrderSchema, prepareOrder } from './sales.routes'
 import { findBom, findDraftBom } from '../services/manufacturing.service'
 import { saleChargeSchema } from '../services/salesCharges'
+import { fabricItemWhere } from '../services/routing.service'
+import { ITEM_SHADE } from '../lib/fabric'
 
 /**
  * Quotations: a price offered before the customer orders.
@@ -286,7 +288,41 @@ async function bomLinks(db: typeof prisma, itemId: string, styleCode?: string | 
   return { styleId: style.id, colour, approved, draft }
 }
 
-/** GET /api/sales/quotations/bom-price?itemId=&styleCode=&color= — the guide shown beside the rate, and the line's BOMs to open. */
+/**
+ * The fabric a garment is made of in one colour, as its BOM has it (26 Dec
+ * 2026, the owner: the order's fabric is the one the BOM has for that
+ * colour). A BOM line for particular colours is only theirs, a common one
+ * every colour's; the main fabric before a contrast one. Named with its
+ * colour first, then its design and anything else that tells same-name
+ * fabrics apart — "DREAM COTTON (WHITE, Design C-2557)" — so the colour still
+ * shows in a narrow box. Null when the BOM has no fabric for the colour.
+ */
+async function bomFabric(db: typeof prisma, bomId: string, colour: string | null) {
+  const lines = await db.bOMLine.findMany({
+    where: { bomId, componentItem: fabricItemWhere },
+    select: { colors: true, contrast: true, componentItem: { select: { name: true, color: true, designNo: true, parameterValues: ITEM_SHADE.parameterValues } } },
+    orderBy: { sortOrder: 'asc' },
+  })
+  const want = colour?.trim().toLowerCase() ?? ''
+  const mine = lines.filter((l) => !l.colors.length || (want && l.colors.some((c) => c.trim().toLowerCase() === want)))
+  const main = mine.filter((l) => !l.contrast)
+  const names = [
+    ...new Set(
+      (main.length ? main : mine).map(({ componentItem: it }) => {
+        const shade = [it.color, it.designNo ? `Design ${it.designNo}` : null, ...it.parameterValues.map((p) => `${p.parameter.name} ${p.value.name}`)].filter(Boolean)
+        return shade.length ? `${it.name.trim()} (${shade.join(', ')})` : it.name.trim()
+      }),
+    ),
+  ]
+  // The order line's fabric box holds 80 characters.
+  return names.length ? names.join(' + ').slice(0, 80) : null
+}
+
+/**
+ * GET /api/sales/quotations/bom-price?itemId=&styleCode=&color= — the guide
+ * shown beside the rate, the line's BOMs to open, and the fabric its BOM has
+ * for the colour (the approved BOM's, else the one waiting for approval).
+ */
 router.get('/bom-price', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const itemId = text(req.query.itemId)
   if (!itemId) throw new AppError('Say which item', 400, 'NO_ITEM')
@@ -294,8 +330,10 @@ router.get('/bom-price', requirePermission(MODULE, 'view'), async (req: AuthRequ
     bomPrice(prisma, itemId, text(req.query.styleCode), text(req.query.color)),
     bomLinks(prisma, itemId, text(req.query.styleCode), text(req.query.color)),
   ])
+  const bom = links?.approved ?? links?.draft ?? null
+  const fabric = bom ? await bomFabric(prisma, bom.id, links?.colour ?? null) : null
   // The price is the rate; what it is made of is for those who may see costs.
-  res.json({ success: true, data: found && !maySeeCosts(req.user) ? { ...found, cost: null, marginPercent: null } : found, links })
+  res.json({ success: true, data: found && !maySeeCosts(req.user) ? { ...found, cost: null, marginPercent: null } : found, links, fabric })
 })
 
 /**

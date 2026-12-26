@@ -8,14 +8,9 @@ const d = h.dlg()
 await h.pick(d.locator('#qt-customer'), c.customerSearch, c.customer)
 await h.type(d.locator('#qt-ref'), c.buyerRef)
 await h.type(d.locator('#qt-sp'), 'Rohit')
-await h.pick(d.locator('[aria-label="Row 1 style"]'), c.styleCode, c.styleCode)
-await h.sleep(500)
-const colour = d.locator('[aria-label="Row 1 colour"]')
-if ((await colour.getAttribute('role')) === 'combobox') await h.pick(colour, c.colour, c.colour)
-else await h.type(colour, c.colour)
-await h.sleep(500)
-const item = d.locator('[aria-label="Row 1 item billed as"]')
-if (!(await item.innerText()).includes(c.itemName.split(' — ')[0])) await h.pick(item, c.colour, c.itemName)
+// The item first, as on the order: its style (and the BOM's rate) follow from it.
+await h.pick(d.locator('[aria-label="Row 1 item name"]'), c.itemName.split(' — ')[0], c.itemName)
+await h.sleep(800)
 // A garment made in sizes is quoted size by size (the pieces are what they add
 // up to); one with no size run takes the pieces in one box.
 if (await d.locator(`[aria-label="Row 1, size ${c.sizes[0][0]}"]`).count()) {

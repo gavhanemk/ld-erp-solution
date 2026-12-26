@@ -205,6 +205,12 @@ interface LineDraft {
   color: string
   gender: string
   fabric: string
+  /**
+   * The fabric was filled in, not typed (26 Dec 2026, the owner): the one the
+   * BOM has for this colour, else the style's. It follows the line's colour
+   * until someone picks or types another.
+   */
+  fabricAuto?: boolean
   printName: string
   description: string
   taxExempt: boolean
@@ -543,6 +549,8 @@ export function SalesOrderDialog({
   const bomAsked = useRef(new Set<string>())
   /** Each line's BOMs to open, by the same key. */
   const [bomLinkMap, setBomLinkMap] = useState<Record<string, BomLinkInfo | null>>({})
+  /** The fabric each line's BOM has for its colour, by the same key (null: none). */
+  const [bomFabricMap, setBomFabricMap] = useState<Record<string, string | null>>({})
   /** A line's BOM opened over the order (16 Dec 2026): made, changed or approved here; then the line reads its BOM again. */
   const [bomAsk, setBomAsk] = useState<{ ask: OrderBomAsk; line: LineDraft } | null>(null)
   /** The order type the last time it was looked at, so a change to job work can be seen. */
@@ -679,6 +687,7 @@ export function SalesOrderDialog({
     setLastRates({})
     setBomPrices({})
     setBomLinkMap({})
+    setBomFabricMap({})
     bomAsked.current.clear()
     setAmendReason('')
     setFromQuote(null)
@@ -903,6 +912,8 @@ export function SalesOrderDialog({
                 discount: Number(l.discount) > 0 ? String(Number(l.discount)) : '',
                 color: item?.color ? '' : (l.color ?? ''),
                 description: l.description ?? '',
+                // The fabric its BOM has for the colour, once read.
+                fabricAuto: true,
               }
             }), itemMap))
           )
@@ -947,6 +958,7 @@ export function SalesOrderDialog({
                 sizes: Object.fromEntries(l.sizes.map((s) => [s.sizeId, String(s.qty)])),
                 qty: styleRun || l.sizes.length ? '' : String(l.totalQty),
                 color: item?.color ? '' : (l.color ?? ''),
+                fabricAuto: true,
               }
             }), itemMap))
           )
@@ -1119,7 +1131,7 @@ export function SalesOrderDialog({
       if (!parent) return ls.map((l) => (l.key === key ? { ...l, ...patch } : l))
       const own = ownRates[parent]
       const shared = Object.fromEntries(
-        Object.entries(patch).filter(([k]) => !['key', 'id', 'itemId', 'sizes', 'qty'].includes(k) && !(own && (k === 'unitPrice' || k === 'bomRate'))),
+        Object.entries(patch).filter(([k]) => !['key', 'id', 'itemId', 'sizes', 'qty', 'fabric', 'fabricAuto'].includes(k) && !(own && (k === 'unitPrice' || k === 'bomRate'))),
       ) as Partial<LineDraft>
       return ls.map((l) => (l.key === key ? { ...l, ...patch } : l.parentItemId === parent ? { ...l, ...shared } : l))
     })
@@ -1154,20 +1166,33 @@ export function SalesOrderDialog({
             if (kept) return kept
             // The row's first line, while it has no colour yet, becomes the first colour.
             const key = n === 0 && !mine.some((l) => l.itemId) ? base.key : blankLine().key
-            return { ...fresh(key), itemId: v.id }
+            // Its fabric is that colour's, from the BOM once read: never another colour's.
+            return { ...fresh(key), itemId: v.id, fabric: styleFabricOf(v.id), fabricAuto: true }
           })
         : [fresh(base.key)]
       return replaceLines(ls, new Set(mine.map((l) => l.key)), next)
     })
   }
 
-  /** What a newly picked item brings to its line: gender from its size run, fabric from its style. */
+  /** The fabric an item's style is made of, as the style master has it. */
+  const styleFabricOf = (itemId: string) => {
+    const style = styleById.get(itemById.get(itemId)?.styleId ?? '')
+    return style?.fabricItem?.name || style?.fabricType || ''
+  }
+
+  /**
+   * What a newly picked item brings to its line: gender from its size run,
+   * fabric from its style — then the one its BOM has for the colour, once
+   * read. A fabric typed or picked on the line stays.
+   */
   const defaultsFrom = (item: ItemOption | undefined, line: LineDraft): Partial<LineDraft> => {
     const style = item?.styleId ? styleById.get(item.styleId) : undefined
     const run = style?.sizeGroupId ? groupById.get(style.sizeGroupId) : undefined
+    const auto = !line.fabric.trim() || !!line.fabricAuto
     return {
       gender: line.gender || run?.gender || '',
-      fabric: line.fabric || style?.fabricItem?.name || style?.fabricType || '',
+      fabric: auto ? (item ? styleFabricOf(item.id) : '') : line.fabric,
+      fabricAuto: auto,
     }
   }
 
@@ -1630,12 +1655,16 @@ export function SalesOrderDialog({
     if (l.styleCode.trim()) q.set('styleCode', l.styleCode.trim())
     if (l.color.trim()) q.set('color', l.color.trim())
     api
-      .get<{ data: BomPrice | null; links?: BomLinkInfo | null }>(`/sales/quotations/bom-price?${q.toString()}`)
+      .get<{ data: BomPrice | null; links?: BomLinkInfo | null; fabric?: string | null }>(`/sales/quotations/bom-price?${q.toString()}`)
       .then((r) => {
         setBomPrices((m) => ({ ...m, [k]: r.data }))
         setBomLinkMap((m) => ({ ...m, [k]: r.links ?? null }))
+        setBomFabricMap((m) => ({ ...m, [k]: r.fabric ?? null }))
       })
-      .catch(() => setBomPrices((m) => ({ ...m, [k]: null })))
+      .catch(() => {
+        setBomPrices((m) => ({ ...m, [k]: null }))
+        setBomFabricMap((m) => ({ ...m, [k]: null }))
+      })
   }
 
   // Each line's BOM price, read once per item, style and colour.
@@ -1674,6 +1703,26 @@ export function SalesOrderDialog({
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bomPrices, lines, isJobWork])
+
+  // A filled-in fabric follows the line's colour (26 Dec 2026, the owner): the
+  // fabric its BOM has for that colour once read, else the style's. One picked
+  // or typed on the line is never replaced.
+  useEffect(() => {
+    setLines((ls) => {
+      let changed = false
+      const next = ls.map((l) => {
+        if (!l.fabricAuto || !l.itemId) return l
+        const k = bomKey(l)
+        if (!(k in bomFabricMap)) return l
+        const want = bomFabricMap[k] || styleFabricOf(l.itemId)
+        if (want === l.fabric) return l
+        changed = true
+        return { ...l, fabric: want }
+      })
+      return changed ? next : ls
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bomFabricMap, lines])
 
   // Made a job-work order: a rate that came from a BOM is the garment's price,
   // not a job charge, so it is taken out (still offered beside the box).
@@ -1792,6 +1841,34 @@ export function SalesOrderDialog({
   const fabricChoices = [...new Set(styles.map((s) => s.fabricItem?.name ?? s.fabricType).filter((f): f is string => !!f?.trim()))].sort((a, b) =>
     a.localeCompare(b),
   )
+
+  /**
+   * A line's fabric: the ERP's searchable dropdown (owner, 16 Dec 2026), the
+   * styles' fabrics and the one its BOM has for its colour to pick from, and
+   * one not in the list typed in the search and used as it is. Filled in
+   * from the BOM until picked or typed (26 Dec 2026).
+   */
+  const fabricBox = (line: LineDraft, label: string) => {
+    const fromBom = line.itemId ? bomFabricMap[bomKey(line)] : null
+    return (
+      <SmartSelect
+        className={cell}
+        value={line.fabric}
+        title={line.fabricAuto && fromBom && line.fabric === fromBom ? "The fabric this colour's BOM has. Change it if this order is made in another." : undefined}
+        onChange={(e) => setLine(line.key, { fabric: e.target.value, fabricAuto: false })}
+        onCreate={(typed) => typed && setLine(line.key, { fabric: typed.slice(0, 80), fabricAuto: false })}
+        createText={(typed) => (typed ? `Use “${typed}”` : 'Type a fabric that is not in the list')}
+        aria-label={label}
+      >
+        <option value="">Select fabric</option>
+        {[...new Set([...(fromBom ? [fromBom] : []), ...fabricChoices, ...(line.fabric ? [line.fabric] : [])])].map((v) => (
+          <option key={v} value={v} data-sub={v === fromBom ? 'From the BOM' : undefined}>
+            {v}
+          </option>
+        ))}
+      </SmartSelect>
+    )
+  }
 
   /** The boxes of one row, shared by the table and the phone cards. */
   const boxes = (p: (typeof totals.lines)[number], i: number, compact: boolean) => {
@@ -2030,6 +2107,14 @@ export function SalesOrderDialog({
           onSize={(key, sizeId, v) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, sizes: { ...l.sizes, [sizeId]: v } } : l)))}
           onQty={(key, v) => setLine(key, { qty: v })}
           onRate={(key, v) => setLine(key, { unitPrice: v, bomRate: undefined })}
+          // Each colour's own fabric (26 Dec 2026, the owner): the one its BOM has for it, changed here.
+          extra={{
+            head: 'Fabric',
+            cell: (key) => {
+              const x = picked.find((y) => y.line.key === key)
+              return x ? fabricBox(x.line, `Row ${i + 1}, ${x.item?.color || x.item?.code || ''} fabric`) : null
+            },
+          }}
         />
       ) : null,
       /** The row's amount: a garment's colours together. */
@@ -2062,25 +2147,7 @@ export function SalesOrderDialog({
           ))}
         </SmartSelect>
       ),
-      fabric: (
-        // The ERP's searchable dropdown (owner, 16 Dec 2026): the styles' fabrics to pick from, and
-        // one not in the list typed in the search and used as it is.
-        <SmartSelect
-          className={cell}
-          value={line.fabric}
-          onChange={(e) => setLine(line.key, { fabric: e.target.value })}
-          onCreate={(typed) => typed && setLine(line.key, { fabric: typed.slice(0, 80) })}
-          createText={(typed) => (typed ? `Use “${typed}”` : 'Type a fabric that is not in the list')}
-          aria-label={`Row ${i + 1} fabric`}
-        >
-          <option value="">Select fabric</option>
-          {[...new Set([...fabricChoices, ...(line.fabric ? [line.fabric] : [])])].map((v) => (
-            <option key={v} value={v}>
-              {v}
-            </option>
-          ))}
-        </SmartSelect>
-      ),
+      fabric: fabricBox(line, `Row ${i + 1} fabric`),
       printName: (
         <input
           className={cell}
@@ -2717,12 +2784,11 @@ export function SalesOrderDialog({
                                     <div
                                       className="border-border grid items-end gap-3 border-t px-3 py-2.5"
                                       style={{
-                                        gridTemplateColumns: isJobWork
-                                          ? '11rem 11rem 7rem minmax(0, 1fr) 6rem 5rem 7rem auto'
-                                          : '11rem 11rem 7rem minmax(0, 1fr) 7rem auto',
+                                        gridTemplateColumns: `${p.line.parentItemId ? '' : '11rem '}${isJobWork ? '11rem 7rem minmax(0, 1fr) 6rem 5rem 7rem auto' : '11rem 7rem minmax(0, 1fr) 7rem auto'}`,
                                       }}
                                     >
-                                      <Mini label="Fabric">{f.fabric}</Mini>
+                                      {/* A garment's colours each have their fabric in the grid above. */}
+                                      {!p.line.parentItemId && <Mini label="Fabric">{f.fabric}</Mini>}
                                       <Mini label="Print / Design Name">{f.printName}</Mini>
                                       <Mini label="Gender">{f.gender}</Mini>
                                       <Mini label="Description">{f.description}</Mini>
@@ -2821,7 +2887,7 @@ export function SalesOrderDialog({
                         {p.line.itemId && (
                           <>
                             <div className="grid grid-cols-2 gap-2">
-                              <Mini label="Fabric">{f.fabric}</Mini>
+                              {!p.line.parentItemId && <Mini label="Fabric">{f.fabric}</Mini>}
                               <Mini label="Print / Design Name">{f.printName}</Mini>
                             </div>
                             <Mini label="Description">{f.description}</Mini>
