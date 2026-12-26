@@ -95,15 +95,10 @@ export function StickerFace({ b, data, layout }: { b: StickerPayload['bundles'][
       </div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '2mm', marginTop: '.6mm' }}>
         <span style={{ fontSize: big ? '16pt' : '12pt', fontWeight: 800, whiteSpace: 'nowrap' }}>{b.size ? `Size ${b.size.code}` : 'No size'}</span>
-        {/* What it holds now; beside it what was cut (or moved into it), when that is different. */}
-        <span style={{ whiteSpace: 'nowrap' }}>
-          <span style={{ fontSize: big ? '14pt' : '11pt', fontWeight: 800 }}>{b.now} pcs</span>
-          {b.now !== b.qty && (
-            <span style={{ fontSize: big ? '8pt' : '6.5pt', fontWeight: 600 }}>
-              {' '}
-              now · {b.qty} {b.parent ? 'made' : 'cut'}
-            </span>
-          )}
+        {/* What it was cut with (26 Dec 2026, the owner): "Cut: 15 pcs", which never changes, so a sticker never needs
+            printing again; what it holds now is read by scanning it. A bundle made for pieces of another size: "Made". */}
+        <span style={{ whiteSpace: 'nowrap', fontSize: big ? '14pt' : '11pt', fontWeight: 800 }}>
+          {b.parent ? 'Made' : 'Cut'}: {b.qty} pcs
         </span>
       </div>
       {b.parent && (

@@ -3,6 +3,7 @@
 import { StepInput } from '@/components/ui/StepInput'
 import { BundleScanBox, type ScannedBundle } from './BundleScanBox'
 import { BundlePicker, type AddedHow, type UnavailableBundle } from './BundlePicker'
+import type { ComponentProps } from 'react'
 import { pcs } from './types'
 
 /**
@@ -90,6 +91,8 @@ export interface RowScan {
   besideScan?: React.ReactNode
   /** What a bundle scanned again says, when not "Already added." (Pack cartons: "Already in this carton."). */
   repeat?: string
+  /** The picker's lines under rows, row buttons, size words and buttons, and the bundles kept on (size changes). */
+  extras?: Pick<ComponentProps<typeof BundlePicker>, 'rowBelow' | 'rowAction' | 'groupWords' | 'groupAction' | 'groupBelow' | 'canRemove'>
 }
 
 /** Whether every bundle saved was scanned: the save's `scanned` (R23). */
@@ -179,6 +182,7 @@ export function BundleQtyTable({
           scan.onAdded?.(rowId, how)
         }}
         onRemoved={(rowId) => scan.onRemoved?.(rowId)}
+        {...scan.extras}
       />
     )
   }

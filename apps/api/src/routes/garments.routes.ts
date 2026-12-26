@@ -14,6 +14,7 @@ import { buyerLabelsOf, saveBuyerLabels, saveSchema } from '../services/buyerLab
 import { linkBuyerBarcodes, removeBuyerBarcode } from '../services/buyerBarcodes.service'
 import { CONTRACTOR_SELECT, contractorLabel } from '../services/sticker/floorCapture'
 import { stickerAddress } from '../services/sticker/site'
+import { intoBundlesOf } from '../services/sizeChanges.service'
 
 /*
  * Garment tags: one QR label per finished piece.
@@ -1079,7 +1080,8 @@ export async function garmentDetail(id: string) {
        * A size change: the pieces this piece's bundle was made from (`made`),
        * or pieces of its bundle made as another size and moved out of it.
        */
-      sizeChange: { made: boolean; qty: number; reason: string; moves: Array<{ from: string; fromSize: string; to: string; toSize: string; qty: number }> } | null
+      /** joined: the pieces moved into another bundle of their new size (since 26 Dec 2026); words: the line to show. */
+      sizeChange: { made: boolean; joined?: boolean; words?: string; qty: number; reason: string; moves: Array<{ from: string; fromSize: string; to: string; toSize: string; qty: number }> } | null
     }
   >()
   for (const e of entries) {
@@ -1120,9 +1122,28 @@ export async function garmentDetail(id: string) {
   // A size change in words: "Made as L instead of M" when it made this
   // piece's bundle (or one it came from); "20 pcs made as L" when it took
   // pieces out of this piece's bundle into another.
+  const joinedInto = await intoBundlesOf(prisma, sizeEvents)
   for (const [eventId, ev] of byEvent) {
     if (ev.kind !== 'SIZE_CHANGE') continue
     const rows = sizeRows.filter((r) => r.eventId === eventId)
+    // Since 26 Dec 2026 the pieces moved into another bundle of their new size: this piece's bundle took them in, or
+    // gave them. Which of a bundle's pieces they were is not recorded, so it is said of the bundle, not of this piece.
+    const into = joinedInto.get(eventId)
+    if (into && rows[0]) {
+      const r = rows[0]
+      const tookIn = codeOf.has(into.id)
+      if (!tookIn && !codeOf.has(r.fromBundleId)) continue
+      const m = { from: r.fromBundle.code, fromSize: r.fromSize.code, to: into.code, toSize: r.toSize.code, qty: r.qty }
+      const words = tookIn
+        ? `${r.qty} ${r.qty === 1 ? 'pc' : 'pcs'} of size ${m.fromSize} from ${shortBundle(m.from)} joined this bundle as size ${m.toSize}`
+        : `${r.qty} ${r.qty === 1 ? 'pc' : 'pcs'} of this bundle moved to ${shortBundle(m.to)} as size ${m.toSize}`
+      ev.sizeChange = { made: false, joined: true, words, qty: r.qty, reason: r.reason, moves: [m] }
+      ev.qty = r.qty
+      ev.type = words
+      ev.changes = [`${r.qty} ${m.fromSize} → ${m.toSize} (${shortBundle(m.from)} → ${shortBundle(m.to)})`]
+      ev.bundle = tookIn ? into.code : m.from
+      continue
+    }
     // This piece was made by it: a new bundle it is in (before 12 Nov 2026), or pieces of its own
     // bundle made, in it, as the size this piece is.
     const made = rows.find((r) => (r.toBundleId ? codeOf.has(r.toBundleId) : codeOf.has(r.fromBundleId) && r.toSizeId === g.sizeId))

@@ -980,13 +980,14 @@ async function main() {
         const [lZA, lZB] = [zLines.get(rowZA.key)!, zLines.get(rowZB.key)!]
         const moZ = await moOf(lZA.moId)
         const askZEarly = await ask(entryZ.id, 'REVERSAL', [{ lineId: lZA.id }])
-        await changeSizes(tx, moZ.id, sizeChangeSchema.parse({ stepId: stepNamed(moZ, stitch.name).id, lines: [{ bundleId: lZA.bundleId, toSizeId: S2.id, qty: 4 }], reason: 'ZZ made as the next size' }), user.id)
-        const sizeWords = `Row ${rowZA.rowNo}'s bundle ${lZA.code} had its size changed after it was entered (as 4 in size ${S.code}): it holds 4 in size ${S2.code} now. `
+        // Since 26 Dec 2026 the pieces move into a bundle of the new size there: the row's other bundle, size 2.
+        await changeSizes(tx, moZ.id, sizeChangeSchema.parse({ stepId: stepNamed(moZ, stitch.name).id, lines: [{ bundleId: lZA.bundleId, toSizeId: S2.id, qty: 4, intoBundleId: lZB.bundleId }], reason: 'ZZ made as the next size' }), user.id)
+        const sizeWords = `Row ${rowZA.rowNo}'s bundle ${lZA.code} had its size changed after it was entered (as 4 in size ${S.code}): 4 of its pieces moved to ${lZB.code.split('-').pop()} as size ${S2.code}. `
         const zAtApproval = await refused(() => approve(askZEarly.id))
         check(
-          'a size-changed opening bundle: the approval refuses it, saying its size was changed and its sizes now',
+          'a size-changed opening bundle: the approval refuses it, saying its size was changed and where its pieces went',
           zAtApproval.code === 'SIZE_CHANGED' && zAtApproval.message === `${sizeWords}Undo the size change on the Production Floor first, then take the row back; or leave the row as it is and put it right another way.` &&
-            (await piecesOf(lZA.bundleId)) === 4,
+            (await piecesOf(lZA.bundleId)) === 0 && (await piecesOf(lZB.bundleId)) === 6,
           zAtApproval,
         )
         await withdrawn(askZEarly.id)
@@ -1000,7 +1001,8 @@ async function main() {
           { zAsked, zWhole },
         )
         const zB = await refused(async () => approve((await ask(entryZ.id, 'REVERSAL', [{ lineId: lZB.id }])).id))
-        check("… while the entry's other row is still taken back on its own", zB.code === null && (await piecesOf(lZB.bundleId)) === 0 && (await piecesOf(lZA.bundleId)) === 4, zB)
+        // Taken back, the other row's own 2 go; the 4 that joined it stay with it.
+        check("… while the entry's other row is still taken back on its own", zB.code === null && (await piecesOf(lZB.bundleId)) === 4 && (await piecesOf(lZA.bundleId)) === 0, zB)
 
         // Removal widened (coordinator, 15 Dec 2026): an MO made by an opening entry is removed when its last opening
         // pieces are taken back, whichever entry made it. Entry A makes an opening MO and B grows it; A is taken back

@@ -31,6 +31,85 @@ export async function netSizeChanges(db: Db, where: Prisma.SizeChangeWhereInput)
   return (moLineId: string, sizeId: string) => net.get(moLineId)?.get(sizeId) ?? 0
 }
 
+export interface IntoBundle {
+  id: string
+  code: string
+  bundleNo: number
+}
+
+/**
+ * The bundle each size change's pieces joined (26 Dec 2026, the owner: "no new bundles"): since then the pieces
+ * move into another bundle of the new size that is already there, one change a ledger entry, and that bundle is
+ * the one the entry put pieces into that is not the one they left — read off the entry itself, so nothing new is
+ * stored. Changes made before have none: they made a bundle (toBundle, before 12 Nov 2026) or kept the pieces in
+ * their own (12 Nov – 26 Dec 2026). By the change's event id.
+ */
+export async function intoBundlesOf(db: Db, eventIds: string[]): Promise<Map<string, IntoBundle>> {
+  const ids = [...new Set(eventIds)]
+  if (!ids.length) return new Map()
+  const [rows, ins] = await Promise.all([
+    db.sizeChange.findMany({ where: { eventId: { in: ids } }, select: { eventId: true, fromBundleId: true, toBundleId: true } }),
+    db.wipEntry.findMany({
+      where: { eventId: { in: ids }, qty: { gt: 0 } },
+      select: { eventId: true, bundleId: true, bundle: { select: { id: true, code: true, bundleNo: true } } },
+    }),
+  ])
+  const left = new Map<string, Set<string>>()
+  for (const r of rows) {
+    const s = left.get(r.eventId) ?? new Set<string>()
+    s.add(r.fromBundleId)
+    if (r.toBundleId) s.add(r.toBundleId)
+    left.set(r.eventId, s)
+  }
+  const out = new Map<string, IntoBundle>()
+  for (const e of ins) {
+    const own = left.get(e.eventId)
+    if (!own || own.has(e.bundleId)) continue
+    out.set(e.eventId, e.bundle)
+  }
+  return out
+}
+
+/**
+ * Pieces each bundle took in from other bundles by size changes not undone (since 26 Dec 2026), at each step: by
+ * `${bundleId}|${stepId}`. They changed size once already, so they do not change again.
+ */
+export async function movedInOf(db: Db, moId: string) {
+  const out = new Map<string, number>()
+  for (const c of await bundleMovesOf(db, { moId })) {
+    const k = `${c.into.id}|${c.stepId}`
+    out.set(k, (out.get(k) ?? 0) + c.qty)
+  }
+  return out
+}
+
+/**
+ * Size changes that moved pieces from one bundle into another (since 26 Dec 2026), not undone: for the route's
+ * piece counts (a bundle carries on with the pieces it now holds) and the bundle page.
+ */
+export async function bundleMovesOf(db: Db, where: Prisma.SizeChangeWhereInput) {
+  const changes = await db.sizeChange.findMany({
+    where: { ...where, undoneAt: null, toBundleId: null },
+    orderBy: { createdAt: 'asc' },
+    select: {
+      eventId: true,
+      stepId: true,
+      qty: true,
+      reason: true,
+      createdAt: true,
+      fromBundle: { select: { id: true, code: true, bundleNo: true } },
+      fromSize: { select: { code: true } },
+      toSize: { select: { code: true } },
+      step: { select: { name: true, sequence: true } },
+    },
+  })
+  const into = await intoBundlesOf(db, changes.map((c) => c.eventId))
+  return changes.flatMap((c) => {
+    const to = into.get(c.eventId)
+    return to ? [{ ...c, into: to }] : []
+  })
+}
+
 /**
  * Every size change on an order (or one line of it), newest first, as one
  * entry per save: where, who, when, why, and each bundle's pieces from one
@@ -69,9 +148,13 @@ export async function sizeChangeHistory(db: Db, where: { moId: string } | { moLi
     step: { id: string; name: string }
     reason: string
     undone: { at: Date; by: string | null; reason: string | null } | null
-    /** inBundle: the pieces changed size in their own bundle (since 12 Nov 2026), so from and to are one bundle. */
-    moves: Array<{ from: { bundleId: string; code: string; bundleNo: number; size: string; sizeId: string }; to: { bundleId: string; code: string; bundleNo: number; size: string; sizeId: string }; qty: number; inBundle: boolean }>
+    /**
+     * inBundle: the pieces changed size in their own bundle (12 Nov – 26 Dec 2026), so from and to are one bundle.
+     * joined: they moved into another bundle of the new size that was already there (since 26 Dec 2026).
+     */
+    moves: Array<{ from: { bundleId: string; code: string; bundleNo: number; size: string; sizeId: string }; to: { bundleId: string; code: string; bundleNo: number; size: string; sizeId: string }; qty: number; inBundle: boolean; joined: boolean }>
   }>()
+  const into = await intoBundlesOf(db, rows.map((r) => r.eventId))
   for (const r of rows) {
     const e =
       byEvent.get(r.eventId) ??
@@ -89,11 +172,13 @@ export async function sizeChangeHistory(db: Db, where: { moId: string } | { moLi
           moves: [],
         })
         .get(r.eventId)!
+    // Since 26 Dec 2026 into the bundle they joined; 12 Nov – 26 Dec in their own bundle, "to" is that same bundle.
+    const to = into.get(r.eventId) ?? r.toBundle ?? r.fromBundle
     e.moves.push({
       from: { bundleId: r.fromBundle.id, code: r.fromBundle.code, bundleNo: r.fromBundle.bundleNo, size: r.fromSize.code, sizeId: r.fromSize.id },
-      // Since 12 Nov 2026 the pieces stay in their own bundle: "to" is that same bundle, in its new size.
-      to: { bundleId: (r.toBundle ?? r.fromBundle).id, code: (r.toBundle ?? r.fromBundle).code, bundleNo: (r.toBundle ?? r.fromBundle).bundleNo, size: r.toSize.code, sizeId: r.toSize.id },
-      inBundle: !r.toBundle,
+      to: { bundleId: to.id, code: to.code, bundleNo: to.bundleNo, size: r.toSize.code, sizeId: r.toSize.id },
+      inBundle: !r.toBundle && !into.has(r.eventId),
+      joined: into.has(r.eventId),
       qty: r.qty,
     })
   }

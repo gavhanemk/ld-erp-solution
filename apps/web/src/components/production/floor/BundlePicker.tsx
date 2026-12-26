@@ -28,7 +28,10 @@ import { pcs } from './types'
  * the scan box says only the last thing done, or what is wrong. How each bundle came is kept for its history.
  *
  * For a window that needs it: whole bundles only (`allowPart`), one grade's pieces (`grade`), its own refusals
- * (`check`, `onUnknown`, `unavailable`), and a control of its own beside the scan box (`besideScan`).
+ * (`check`, `onUnknown`, `unavailable`), and a control of its own beside the scan box (`besideScan`). A window that
+ * changes sizes (Receive and Send at stitching, 26 Dec 2026) adds lines under a bundle (`rowBelow`), a button at its
+ * end (`rowAction`), a size's pieces and button (`groupWords`, `groupAction`, `groupBelow`), and keeps a bundle on
+ * that others depend on (`canRemove`).
  */
 
 export type AddedHow = 'SCANNED' | 'PICKED' | 'TYPED'
@@ -105,6 +108,12 @@ export function BundlePicker({
   onAdded,
   onRemoved,
   onUnknown,
+  rowBelow,
+  rowAction,
+  groupWords,
+  groupAction,
+  groupBelow,
+  canRemove,
 }: {
   rows: BundleRow[]
   columns: QtyColumn[]
@@ -140,6 +149,18 @@ export function BundlePicker({
   onRemoved: (rowId: string) => void
   /** A bundle that is not one of the rows: the window may take it itself. Return words to show, or null to refuse it. */
   onUnknown?: (b: ScannedBundle) => Note | null | Promise<Note | null>
+  /** Under a bundle's row, across the table: what happened to it here (a size change), or a panel opened there. */
+  rowBelow?: (row: BundleRow) => ReactNode
+  /** At the end of a bundle's row: a button of the window's own ("Change size"). */
+  rowAction?: (row: BundleRow) => ReactNode
+  /** Under a size: its pieces as the window counts them ("10 pcs"). */
+  groupWords?: (size: string, rows: BundleRow[]) => ReactNode
+  /** Under a size: a button for the whole size ("Change size"). */
+  groupAction?: (size: string, rows: BundleRow[]) => ReactNode
+  /** After a size's bundles, across the table: a panel opened for the whole size. */
+  groupBelow?: (size: string, rows: BundleRow[]) => ReactNode
+  /** The window's refusal to take a bundle off ("B002 has 5 pcs from B001: undo that first"); null lets it go. */
+  canRemove?: (row: BundleRow) => string | null
 }) {
   const heldOf = (rowId: string) => held?.(rowId) ?? 0
   const total = (rowId: string) => columns.reduce((s, c) => s + n(values[rowId]?.[c.key]), 0)
@@ -271,6 +292,8 @@ export function BundlePicker({
     beep(true)
   }
   const remove = (row: BundleRow) => {
+    const keep = canRemove?.(row)
+    if (keep) return refuse(keep)
     drop(row)
     setNote({ tone: 'info', text: `${bundleTail(row.code)} taken off.` })
   }
@@ -289,11 +312,17 @@ export function BundlePicker({
     const rest = columns.reduce((s, c) => s + (c.key === key ? Number(v) || 0 : n(values[row.id]?.[c.key])), 0)
     setHolding((x) => (rest === 0 ? row.id : x === row.id ? null : x))
   }
-  /** Left empty or at 0: taken off. */
+  /** Left empty or at 0: taken off — unless the window keeps it on, when its pieces come back. */
   const leave = (row: BundleRow) => {
     if (holding !== row.id) return
     setHolding(null)
-    if (total(row.id) === 0) remove(row)
+    if (total(row.id) !== 0) return
+    const keep = canRemove?.(row)
+    if (keep) {
+      onChange(row.id, fillColumn, String(fullOf(row)))
+      return refuse(keep)
+    }
+    remove(row)
   }
 
   /** Where a scanned bundle is, as the reason it cannot be added here. */
@@ -400,8 +429,9 @@ export function BundlePicker({
 
   const sizeTap = (list: BundleRow[], size: string) => {
     if (list.every((r) => picked(r.id))) {
-      list.forEach(drop)
-      return setNote({ tone: 'info', text: `Size ${size} taken off.` })
+      const kept = list.map((r) => canRemove?.(r)).find(Boolean)
+      list.filter((r) => !canRemove?.(r)).forEach(drop)
+      return kept ? refuse(kept) : setNote({ tone: 'info', text: `Size ${size} taken off.` })
     }
     askScan(list)
   }
@@ -419,7 +449,9 @@ export function BundlePicker({
     setNote({ tone: 'info', text: 'Nothing more added.' })
   }
   const clearAll = () => {
-    pickedRows.forEach(drop)
+    const kept = pickedRows.map((r) => canRemove?.(r)).find(Boolean)
+    pickedRows.filter((r) => !canRemove?.(r)).forEach(drop)
+    if (kept) return refuse(kept)
     setNote({ tone: 'info', text: 'All taken off.' })
   }
 
@@ -446,7 +478,7 @@ export function BundlePicker({
   })
 
   const lead = showColour ? 3 : 2
-  const cols = lead + 1 + columns.length + extraColumns.length + 1
+  const cols = lead + 1 + columns.length + extraColumns.length + (rowAction ? 1 : 0) + 1
   const availHead = grade ? `${availableLabel} · ${grade}` : availableLabel
   // Tighter on a phone, so Size, Bundle, Available, Send pcs and the QR fit its width.
   const cell = 'px-1.5 py-1 sm:px-2'
@@ -535,7 +567,7 @@ export function BundlePicker({
           <thead>
             <tr className="text-muted-foreground border-border border-b text-left text-xs">
               {showColour && <th className={`${cell} font-medium`}>Colour</th>}
-              <th className={`${cell} w-10 font-medium sm:w-14`}>Size</th>
+              <th className={`${cell} font-medium ${groupWords || groupAction ? 'w-16 sm:w-20' : 'w-10 sm:w-14'}`}>Size</th>
               <th className={`${cell} font-medium`}>Bundle</th>
               <th className={`${cell} text-right font-medium`}>{availHead}</th>
               {columns.map((c) => (
@@ -548,6 +580,11 @@ export function BundlePicker({
                   {c.label}
                 </th>
               ))}
+              {rowAction && (
+                <th className={cell}>
+                  <span className="sr-only">Actions</span>
+                </th>
+              )}
               <th className={`${cell} w-8 sm:w-10`}>
                 <span className="sr-only">Sticker</span>
               </th>
@@ -586,6 +623,14 @@ export function BundlePicker({
                   {g.size}
                 </button>
               )
+              const sizeCell = (
+                <div className="flex flex-col items-start gap-0.5">
+                  {sizeButton}
+                  {groupWords && <span className="text-muted-foreground whitespace-nowrap text-xs tabular-nums" data-size-pcs={g.size}>{groupWords(g.size, g.rows)}</span>}
+                  {groupAction?.(g.size, g.rows)}
+                </div>
+              )
+              const below = groupBelow?.(g.size, g.rows)
               return (
                 <Fragment key={g.key}>
                   {moHead && (
@@ -598,7 +643,7 @@ export function BundlePicker({
                   {many && (
                     <tr className="bg-secondary/50 border-border border-b">
                       {showColour && <td className={`${cell} text-xs`}>{colourHead ? g.colour : ''}</td>}
-                      <td className={cell}>{sizeButton}</td>
+                      <td className={cell}>{sizeCell}</td>
                       <td className={cell}>
                         <button
                           type="button"
@@ -624,6 +669,7 @@ export function BundlePicker({
                       {extraColumns.map((c) => (
                         <td key={c.key} />
                       ))}
+                      {rowAction && <td />}
                       <td />
                     </tr>
                   )}
@@ -632,10 +678,12 @@ export function BundlePicker({
                       const on = picked(r.id)
                       const bad = (!allowOver && isOver(r)) || isPart(r)
                       const warn = allowOver && isOver(r)
+                      const under = rowBelow?.(r)
                       return (
-                        <tr key={r.id} data-grid-row data-pick={r.id} className={`border-border border-b transition-colors ${flash === r.id ? 'bg-primary/10' : ''}`}>
+                        <Fragment key={r.id}>
+                        <tr data-grid-row data-pick={r.id} className={`${under ? '' : 'border-border border-b'} transition-colors ${flash === r.id ? 'bg-primary/10' : ''}`}>
                           {showColour && <td className={`${cell} text-xs`}>{!many && ri === 0 && colourHead ? r.colour : ''}</td>}
-                          <td className={cell}>{!many && ri === 0 ? sizeButton : null}</td>
+                          <td className={`${cell} align-top`}>{!many && ri === 0 ? sizeCell : null}</td>
                           <td className={cell}>
                             <div className="flex items-center gap-2 whitespace-nowrap">
                               <button
@@ -678,6 +726,7 @@ export function BundlePicker({
                               {c.cell(r)}
                             </td>
                           ))}
+                          {rowAction && <td className={`${cell} text-right`}>{rowAction(r)}</td>}
                           <td className={`${cell} text-center`}>
                             <button
                               type="button"
@@ -692,8 +741,25 @@ export function BundlePicker({
                             </button>
                           </td>
                         </tr>
+                        {under && (
+                          <tr className="border-border border-b" data-pick-below={r.id}>
+                            {/* Under the bundle, from its own column on, so the size column stays clear. On a phone,
+                                where the table scrolls sideways, held to the width in view. */}
+                            <td colSpan={cols} className="px-1.5 pb-1.5 sm:px-2">
+                              <div className={`sticky left-0 max-w-[calc(100vw-3.5rem)] sm:static sm:max-w-none ${showColour ? 'sm:pl-28' : 'sm:pl-14'}`}>{under}</div>
+                            </td>
+                          </tr>
+                        )}
+                        </Fragment>
                       )
                     })}
+                  {open && below && (
+                    <tr className="border-border border-b" data-group-below={g.size}>
+                      <td colSpan={cols} className="px-1.5 py-1.5 sm:px-2">
+                        <div className="sticky left-0 max-w-[calc(100vw-3.5rem)] sm:static sm:max-w-none">{below}</div>
+                      </td>
+                    </tr>
+                  )}
                 </Fragment>
               )
             })}
@@ -726,6 +792,7 @@ export function BundlePicker({
                     {c.total ?? null}
                   </td>
                 ))}
+                {rowAction && <td className={foot} />}
                 <td className={`${foot} rounded-br-lg`} />
               </tr>
             </tfoot>

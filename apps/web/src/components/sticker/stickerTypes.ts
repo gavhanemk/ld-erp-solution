@@ -73,6 +73,8 @@ export interface BundlePage {
   rebundledInto: Array<{ code: string; lot: string }>
   /** Packed (Step 7): the carton each part went into, or the receipt when it went into stock without one. */
   packed?: Array<{ qty: number; grade: 'A' | 'B'; carton: string | null; receipt: string; on: string }>
+  /** Cut against now (26 Dec 2026): what it was cut with, what it holds now, and pieces moved out or in by size changes. */
+  pieces?: { cut: number; now: number; out: Array<{ code: string; size: string; qty: number; step: string }>; in: Array<{ code: string; size: string; qty: number; step: string }> }
 }
 
 /** How each kind is named on screen. */

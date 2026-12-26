@@ -412,8 +412,10 @@ export interface SizeChangeEntry {
     from: { bundleId: string; code: string; bundleNo: number; size: string; sizeId: string }
     to: { bundleId: string; code: string; bundleNo: number; size: string; sizeId: string }
     qty: number
-    /** The pieces changed size inside their own bundle (since 12 Nov 2026): from and to are one bundle. */
+    /** The pieces changed size inside their own bundle (12 Nov – 26 Dec 2026): from and to are one bundle. */
     inBundle?: boolean
+    /** They moved into another bundle of the new size already there (since 26 Dec 2026): no sticker to print. */
+    joined?: boolean
   }>
 }
 

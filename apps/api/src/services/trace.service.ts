@@ -681,7 +681,12 @@ function assemble(
           steps.push({ ...base, by: e.person, phase: 'production', title: `Size changed at ${e.step}`, detail: e.changes.join(', '), minor: true })
           break
         }
-        // Inside its own bundle since 12 Nov 2026 ("in B006"); into a new bundle before ("B006 → B042").
+        // Into another bundle of the new size since 26 Dec 2026: said of the bundle, which took them in or gave them.
+        if (sc.joined && sc.words) {
+          steps.push({ ...base, by: e.person, phase: 'production', title: `${sc.words} at ${e.step}`, detail: sc.reason || null, ref: null, minor: e.reversed })
+          break
+        }
+        // Inside its own bundle 12 Nov – 26 Dec 2026 ("in B006"); into a new bundle before ("B006 → B042").
         const bundles = sc.moves.map((m) => (m.from === m.to ? `in ${shortBundle(m.from)}` : `${shortBundle(m.from)} → ${shortBundle(m.to)}`)).join(', ')
         const m = sc.moves[0]
         steps.push({
@@ -1233,11 +1238,15 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
       const line = manyLines ? m.lines.find((l) => l.id === h.moLineId) : null
       const where = [mos.length > 1 ? m.moNumber : null, line ? `${line.style.code} ${line.color}` : null]
       const bundles = h.moves.map((x) => (x.from.code === x.to.code ? `in ${shortBundle(x.from.code)}` : `${shortBundle(x.from.code)} → ${shortBundle(x.to.code)}`)).join(', ')
+      // Since 26 Dec 2026 the pieces move into a bundle of their new size: "5 pcs moved from size 38 to size 40".
+      const joined = h.moves.every((x) => x.joined)
       steps.push({
         at: h.date,
         phase: 'production',
         title: one
-          ? `${pcsOf(one.qty)} made as ${one.to} instead of ${one.from} at ${h.step.name}`
+          ? joined
+            ? `${pcsOf(one.qty)} moved from size ${one.from} to size ${one.to} at ${h.step.name}`
+            : `${pcsOf(one.qty)} made as ${one.to} instead of ${one.from} at ${h.step.name}`
           : `${pcsOf(total)} made as other sizes at ${h.step.name}: ${list.map((x) => `${x.qty} ${x.from} → ${x.to}`).join(', ')}`,
         detail: [...where, h.reason].filter(Boolean).join(' · '),
         ref: bundles,

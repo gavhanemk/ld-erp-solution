@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
-  ArrowLeftRight,
   Ban,
   ClipboardCheck,
   ClipboardList,
@@ -35,7 +34,6 @@ import { ReworkDoneDialog } from './ReworkDoneDialog'
 import { VendorReturnDialog } from './VendorReturnDialog'
 import { SendBackDialog } from './SendBackDialog'
 import { ReturnBillDialog } from './ReturnBillDialog'
-import { SizeChangeDialog } from './SizeChangeDialog'
 import { WashLotsPanel } from './WashLotsPanel'
 import { SplitBundleDialog } from './SplitBundleDialog'
 import { WorkCardButton } from './WorkCardButton'
@@ -67,7 +65,6 @@ type Open =
   | { kind: 'bill'; vendor: string; ret: JobWorkReturn }
   | { kind: 'undo'; eventId: string; label: string }
   | { kind: 'cancelTransfer'; transfer: FlowTransfer }
-  | { kind: 'sizes' }
   | { kind: 'undoSize'; eventId: string; label: string }
   | { kind: 'split' }
 
@@ -195,8 +192,6 @@ export function StageSheet({ d, step, onChanged, intent }: { d: JobCardDetail; s
   const [sizeId, setSizeId] = useState<string>('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  /** Change sizes pressed when it cannot be used yet: what to do first. */
-  const [sizeNote, setSizeNote] = useState<string | null>(null)
   const live = !['DRAFT', 'CLOSED'].includes(d.mo.status)
   const workable = live && !d.mo.held
   const mayCreate = can('production', 'create') && workable
@@ -259,17 +254,9 @@ export function StageSheet({ d, step, onChanged, intent }: { d: JobCardDetail; s
   // Short when counted here at Record work (docs/16 §4.3): a transfer's short is settled on the transfer.
   const houseShort = Math.max(0, (f?.short ?? 0) - short.flatMap((t) => t.lines).reduce((s, l) => s + Math.max(0, l.shortQty - l.settledQty), 0))
   const canSend = (f?.waiting ?? 0) + (fromHand ? f?.inHand ?? 0 : 0) > 0
-  // Size jumps: only at stitching on our own floor, on pieces in hand or done here.
+  // Size jumps: only at stitching on our own floor. Since 26 Dec 2026 they are made in the Receive window and in the
+  // Send window from here (the owner: "the same panel in both Stitching windows"); the sheet shows them and undoes them.
   const sizeStep = step.kind === 'STITCHING' && !outside
-  const mayChangeSizes = mayCreate && sizeStep && sizes.length > 1 && !cameWrong.length && (f?.inHand ?? 0) + (f?.waiting ?? 0) > 0
-  // The button shows on every stitching sheet with more than one size, so it can be found; when it
-  // cannot be used yet it says why instead of being missing.
-  const showSizeButton = mayCreate && sizeStep && sizes.length > 1
-  const sizeBlock = cameWrong.length
-    ? 'Pieces came here past a stage. Take that card back first, then change sizes.'
-    : (f?.inTransit ?? 0) > 0 && (f?.inHand ?? 0) + (f?.waiting ?? 0) === 0
-      ? `Count the pieces in first (${pcs(f!.inTransit)} pcs are on their way here): sizes change only on pieces in hand at ${step.name}.`
-      : `No pieces in hand at ${step.name}. Count pieces in first: sizes change only on pieces in hand here, before they are sent on.`
   const sizesChanged = sizes.some((z) => (z.changed ?? 0) !== 0)
   const changedHere = sizes.some((z) => (fig(z.id)?.sizeIn ?? 0) + (fig(z.id)?.sizeOut ?? 0) > 0)
   const changesHere = (d.sizeChanges ?? []).filter((c) => c.step.id === step.id)
@@ -280,6 +267,8 @@ export function StageSheet({ d, step, onChanged, intent }: { d: JobCardDetail; s
   const stickersOf = (c: (typeof changesHere)[number]) => [
     ...new Set(
       c.moves
+        // Pieces that joined a bundle already there (since 26 Dec 2026) need no sticker.
+        .filter((m) => !m.joined)
         .filter((m) => (m.inBundle ? (changedIn.get(m.from.bundleId) ?? 0) >= (d.bundles.find((b) => b.id === m.from.bundleId)?.qty ?? Infinity) : true))
         .map((m) => (m.inBundle ? m.from.bundleId : m.to.bundleId)),
     ),
@@ -439,20 +428,7 @@ export function StageSheet({ d, step, onChanged, intent }: { d: JobCardDetail; s
       <Section
         icon={ClipboardCheck}
         title="Size details"
-        actions={
-          showSizeButton ? (
-            <button
-              type="button"
-              className="btn-secondary h-7 px-2.5 text-xs"
-              onClick={() => (mayChangeSizes ? (setSizeNote(null), setOpen({ kind: 'sizes' })) : setSizeNote(sizeBlock))}
-              title="Pieces cut as one size made as another size of the order"
-            >
-              <ArrowLeftRight size={13} /> Change sizes
-            </button>
-          ) : undefined
-        }
       >
-        {sizeNote && !mayChangeSizes && <p className="warn-text mb-2 text-xs">{sizeNote}</p>}
         <SizeTable
           d={d}
           rows={[
@@ -821,17 +797,6 @@ export function StageSheet({ d, step, onChanged, intent }: { d: JobCardDetail; s
           onConfirm={(reason) => void post(`/production/events/${open.eventId}/undo`, { reason }, 'Undone.')}
         />
       )}
-      {open?.kind === 'sizes' && (
-        <SizeChangeDialog
-          d={d}
-          step={step}
-          onClose={() => setOpen(null)}
-          onSaved={(m, bundleIds) => {
-            done(m)
-            if (bundleIds.length) openWindow(`/print/bundles?mo=${d.mo.id}&ids=${bundleIds.join(',')}`)
-          }}
-        />
-      )}
       {open?.kind === 'split' && (
         <SplitBundleDialog
           flow={d}
@@ -846,7 +811,7 @@ export function StageSheet({ d, step, onChanged, intent }: { d: JobCardDetail; s
       {open?.kind === 'undoSize' && (
         <ReasonDialog
           title={`Undo the size change (${open.label})?`}
-          description="The pieces go back to the size they were cut in. A bundle that had become wholly the new size is its cut size again: print its sticker again. Refused once any of those pieces has moved on."
+          description="The pieces go back to the bundle they came from, in the size they were cut in. Refused once either bundle has been sent on from here, or the bundle they joined no longer has them."
           confirmLabel="Undo it"
           danger
           busy={busy}

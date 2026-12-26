@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Boxes, Factory, Loader2, MapPin, Printer, Send, Truck } from 'lucide-react'
+import { ArrowLeftRight, Boxes, Factory, Loader2, MapPin, Printer, Send, Truck } from 'lucide-react'
 import { bundleTail } from '@ld-erp/shared'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { fetchEveryPage } from '@/lib/export'
@@ -10,7 +10,8 @@ import { ProblemNote, useSaveAttempt } from './saveAttempt'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
-import { allScanned, BundleQtyTable, capturedNow, overRows, type QtyValues } from './BundleQtyTable'
+import { allScanned, BundleQtyTable, capturedNow, overRows, type BundleRow, type QtyValues } from './BundleQtyTable'
+import { joinFor, moveFigures, SizeChangePanel, SizeMoveLines, SizeTable, useSizeMoves, type JoinOpt, type MoveFrom, type SizeMove } from './SizeMoves'
 import { ContractorField } from './FloorPicks'
 import { addedHowFor, useAddedHow, type UnavailableBundle } from './BundlePicker'
 import { EmployeeField } from './EmployeeField'
@@ -176,7 +177,119 @@ export function SendOnDialog({
   )
   const columns = [{ key: 'qty', label: 'Send pcs' }]
   // No more of a bundle than the next step still takes.
-  const rows = useMemo(() => (dest ? ready.map((r) => ({ ...r, available: Math.min(r.available, dest.caps[r.id] ?? 0) })).filter((r) => r.available > 0) : []), [ready, dest])
+  const capRows = useMemo(() => (dest ? ready.map((r) => ({ ...r, available: Math.min(r.available, dest.caps[r.id] ?? 0) })).filter((r) => r.available > 0) : []), [ready, dest])
+
+  // ─── Size changes, sending on from stitching (26 Dec 2026, the owner: "often the change is known only after the
+  // pieces are stitched"): the same panel as the Receive window; saved with the send, in the same go. ───
+  const bundleOf = useMemo(() => new Map(flow.bundles.map((b) => [b.id, b])), [flow])
+  const offerSizes = from.kind === 'STITCHING' && from.execution === 'IN_HOUSE' && can('production', 'create')
+  const manager = can('production', 'approve')
+  const sz = useSizeMoves()
+  const [seeSizes, setSeeSizes] = useState(false)
+  const capOf = useMemo(() => new Map(capRows.map((r) => [r.id, r.available])), [capRows])
+  const baseOf = (rowId: string) => capOf.get(rowId) ?? 0
+  const sizesOf = (bundleId: string) => {
+    const lineId = bundleOf.get(bundleId)?.line?.id
+    return (flow.lines.find((l) => l.id === lineId)?.sizes ?? []).map((z) => ({ id: z.id, code: z.code, qty: z.qty }))
+  }
+  const rowsOfSize = (size: string) => capRows.filter((r) => r.size === size).map((r) => r.id)
+  const editing = sz.open?.editing ?? null
+  const fig = moveFigures(sz.moves, baseOf, rowsOfSize)
+  const others = editing ? sz.moves.filter((m) => m.key !== editing.key) : sz.moves
+  const figOthers = moveFigures(others, baseOf, rowsOfSize)
+  // The bundles here with the changes so far: pieces moved out of one are sent with the one they joined.
+  const rows = useMemo(
+    () => capRows.map((r) => ({ ...r, available: fig.now(r.id) })).filter((r) => r.available > 0 || sz.moves.some((m) => m.fromRowId === r.id)),
+    // fig follows the changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [capRows, sz.moves],
+  )
+  // A bundle being sent whole goes on being sent whole as changes move pieces in or out of it.
+  const lastAvail = useRef<Map<string, number>>(new Map())
+  useEffect(() => {
+    const before = lastAvail.current
+    const now = new Map(rows.map((r) => [r.id, r.available]))
+    setValues((x) => {
+      let next: QtyValues | null = null
+      for (const [id, was] of before) {
+        const is = now.get(id) ?? 0
+        if (is !== was && Number(x[id]?.qty) === was) (next ??= { ...x })[id] = { ...x[id], qty: is ? String(is) : '' }
+      }
+      return next ?? x
+    })
+    lastAvail.current = now
+  }, [rows])
+  const mayChange = (r: BundleRow) => offerSizes && !!r.size && !bundleOf.get(r.id)?.parent && sizesOf(r.id).length > 1
+  const moveFrom = (r: BundleRow): MoveFrom => ({
+    rowId: r.id,
+    bundleId: r.id,
+    code: r.code,
+    size: r.size ?? '',
+    sizeId: bundleOf.get(r.id)?.size?.id ?? null,
+    lot: bundleOf.get(r.id)?.lotNo ?? null,
+    holderId: null,
+    max: Math.max(0, baseOf(r.id) - figOthers.out(r.id)),
+    pieces: figOthers.now(r.id),
+  })
+  const joinOptions = (toSizeId: string, from: MoveFrom[]): JoinOpt[] => {
+    const lineId = bundleOf.get(from[0]?.bundleId ?? '')?.line?.id
+    const list: JoinOpt[] = capRows
+      .filter((r) => bundleOf.get(r.id)?.line?.id === lineId && bundleOf.get(r.id)?.size?.id === toSizeId)
+      .map((r) => ({ bundleId: r.id, code: r.code, sizeId: toSizeId, lot: bundleOf.get(r.id)?.lotNo ?? null, holderId: null, holder: null, rowId: r.id, pieces: figOthers.now(r.id) }))
+    return joinFor(from, toSizeId, list)
+  }
+  const panelFor = (from: MoveFrom[]) => (
+    <SizeChangePanel
+      from={from}
+      sizes={sizesOf(from[0]?.bundleId ?? '')}
+      join={(toSizeId) => joinOptions(toSizeId, from)}
+      editing={editing}
+      mayMake={manager}
+      onSave={sz.save}
+      onCancel={() => sz.setOpen(null)}
+    />
+  )
+  const rowBelow = (r: BundleRow) => {
+    const openHere = sz.open && (sz.open.rowId === r.id || sz.open.editing?.fromRowId === r.id)
+    const lines = (
+      <SizeMoveLines
+        rowId={r.id}
+        size={r.size}
+        moves={sz.moves}
+        now={fig.now(r.id)}
+        onEdit={(m: SizeMove) => sz.setOpen({ editing: m })}
+        onUndo={sz.undo}
+        onAnother={sz.open ? undefined : () => sz.setOpen({ rowId: r.id })}
+      />
+    )
+    if (!openHere) return lines
+    return (
+      <>
+        {lines}
+        {panelFor([moveFrom(r)])}
+      </>
+    )
+  }
+  const rowAction = (r: BundleRow) =>
+    mayChange(r) && baseOf(r.id) > 0 && !sz.moves.some((m) => m.fromRowId === r.id) && !sz.open ? (
+      <button type="button" className="btn-secondary h-8 px-2.5 text-xs whitespace-nowrap" onClick={() => sz.setOpen({ rowId: r.id })}>
+        <ArrowLeftRight size={12} /> Change size
+      </button>
+    ) : null
+  const groupAction = (size: string, list: BundleRow[]) =>
+    list.filter(mayChange).length > 1 && !sz.open ? (
+      <button type="button" className="text-primary whitespace-nowrap text-[11px] font-medium hover:underline" onClick={() => sz.setOpen({ size })} aria-label={`Change size of size ${size} bundles`}>
+        Change size
+      </button>
+    ) : null
+  const groupBelow = (size: string, list: BundleRow[]) => (sz.open?.size === size ? panelFor(list.filter(mayChange).map(moveFrom).filter((x) => x.max > 0)) : null)
+  const sizeTableRows = (() => {
+    const first = capRows[0]
+    if (!first) return []
+    return sizesOf(first.id)
+      .map((z) => ({ code: z.code, cut: capRows.filter((r) => r.size === z.code).reduce((s, r) => s + baseOf(r.id), 0), now: fig.sizeNow(z.code), order: z.qty ?? null }))
+      .filter((z) => z.cut || z.now || z.order)
+  })()
   // The order's bundles that cannot go from here, and why (24 Dec 2026): under the sizes, closed.
   const unavailable = useMemo<UnavailableBundle[]>(() => {
     const here = new Set(rows.map((r) => r.id))
@@ -403,6 +516,8 @@ export function SendOnDialog({
     ? `${from.name} is the last step: its pieces go to Finished Goods In.`
     : !dests
       ? 'Working out where they go next…'
+      : sz.open
+        ? 'Save or cancel the size change first.'
       : !to
         ? 'There is no stage after this one on the route.'
         : !chosen.length
@@ -439,6 +554,13 @@ export function SendOnDialog({
     partsSent: partsSent.trim() || null,
     trims: trimsGoing,
     lines: chosen,
+    ...(sz.moves.length
+      ? {
+          sizeChanges: {
+            lines: sz.moves.map((m) => ({ bundleId: m.fromBundleId, toSizeId: m.toSizeId, qty: m.qty, intoBundleId: m.intoBundleId, newBundle: m.newBundle || undefined, reason: m.reason })),
+          },
+        }
+      : {}),
     issuedById: issuedById || null,
     vehicleNo: outside ? vehicleNo.trim() || null : null,
     transporter: outside ? transporter.trim() || null : null,
@@ -499,7 +621,7 @@ export function SendOnDialog({
       const res = await api.post<{ message?: string; data: { id: string } }>(`/production/orders/${flow.mo.id}/transfers`, sent)
       const done = () => onSaved(res.message ?? 'Sent.', sameDept ? '' : res.data.id)
       // Part of a bundle sent: the rest stays here under the same number (24 Dec 2026, the owner) — a copy of its sticker for it.
-      const partly = sent.lines.filter((l) => l.qty < (ready.find((r) => r.id === l.bundleId)?.available ?? 0)).map((l) => l.bundleId)
+      const partly = sent.lines.filter((l) => l.qty < (rows.find((r) => r.id === l.bundleId)?.available ?? 0)).map((l) => l.bundleId)
       if (partly.length) setLeftHere({ ids: partly, done })
       else done()
     } catch (err) {
@@ -776,9 +898,39 @@ export function SendOnDialog({
           onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
           availableLabel="Available pcs"
           fill={{ label: 'Send all', column: 'qty' }}
-          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card', unavailable, onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: from.name, check: (row, how) => (how !== 'SCANNED' && unconfirmed.has(row.id) ? `Scan ${bundleTail(row.code)}'s sticker: it has not been confirmed yet, and a scan confirms it.` : null) }}
+          scan={{
+            moId: flow.mo.id,
+            scanned,
+            onScanned: (id) => setScanned((s) => new Set(s).add(id)),
+            what: 'this card',
+            unavailable,
+            onAdded: added.onAdded,
+            onRemoved: (id) => {
+              added.onRemoved(id)
+              setScanned((s) => {
+                const next = new Set(s)
+                next.delete(id)
+                return next
+              })
+            },
+            stepName: from.name,
+            check: (row, how) => (how !== 'SCANNED' && unconfirmed.has(row.id) ? `Scan ${bundleTail(row.code)}'s sticker: it has not been confirmed yet, and a scan confirms it.` : null),
+            extras: offerSizes ? { rowBelow, rowAction, groupWords: (size: string) => `${pcs(fig.sizeNow(size))} pcs`, groupAction, groupBelow } : undefined,
+          }}
           empty={fromHand ? `Nothing is at ${from.name} to send. Receive what was sent here first.` : from.kind === 'CUTTING' ? `Nothing is cut at ${from.name} yet.` : `Nothing at ${from.name} is ready to send yet.`}
         />
+        {/* One line for the size changes, the size table behind it, closed until asked for. */}
+        {sz.moves.length > 0 && (
+          <div className="mt-2 space-y-2" data-size-summary>
+            <p className="text-foreground text-sm">
+              {sz.moves.length} {sz.moves.length === 1 ? 'size change' : 'size changes'} · {pcs(fig.moved)} pcs ·{' '}
+              <button type="button" className="text-primary font-medium hover:underline" onClick={() => setSeeSizes((v) => !v)} aria-expanded={seeSizes}>
+                {seeSizes ? 'Hide sizes' : 'See sizes'}
+              </button>
+            </p>
+            {seeSizes && <SizeTable rows={sizeTableRows} />}
+          </div>
+        )}
       </Section>
       {to && trims.length > 0 && (
         <Section icon={Boxes} title="Trims going with it">

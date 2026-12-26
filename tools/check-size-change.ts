@@ -1,19 +1,21 @@
 // Size jumps at stitching, end to end, inside one transaction that always
-// throws (nothing is kept): pieces of a bundle cut as one size made as another
-// size of the order line at stitching on our own floor. Since 12 Nov 2026 the
-// pieces change size inside their own bundle — no bundle is made, so the
-// bundle count and the cutting stickers stay as cut — and a bundle can hold two
-// sizes from then on; the order's planned sizes and the sales order are never
-// edited; finished goods are taken by the size the pieces are now; a change
-// can be undone while its pieces have not moved on.
+// throws (nothing is kept). Since 26 Dec 2026 (the owner: "no new bundles")
+// pieces of a bundle that are another size of the order line move into a
+// bundle of that size already at stitching — the one the user picks — so no
+// bundle holds two sizes and no bundle or sticker is made; the cutting record
+// and every sticker's cut quantity stay as cut, and the next stages, packing
+// and finished goods take the pieces as the bundle they joined. The order's
+// planned sizes and the sales order are never edited; a change is undone while
+// both bundles are still at the stage.
 //
-// Covers: no change; a change undone; two sizes swapped both ways in one save;
-// one size to another inside the bundle (ledger, rows, revised sizes,
-// duplicates); pieces changing size only once and every refusal; a whole
-// bundle becoming the new size (its sticker printed again); a count-in with a
-// size change; a bundle holding two sizes sent on whole and in part; undo
-// refused and done; finished goods by the size the pieces are now, refused,
-// and a receipt cancelled; and the ledger adding up for every bundle and size.
+// Covers: no change; a move into a bundle of the new size (ledger, one size a
+// bundle, rows, revised sizes, the reminder); the bundle page and scan, cut
+// against now; every refusal; undo; several bundles in one save; the route's
+// counts after a move (sent on, into packing) and undo refused once sent on;
+// a send from stitching with a change; a receive with a change into a bundle
+// on the same card; the production manager's rare new bundle; a change saved
+// the old way (inside its own bundle) still read and undone; packing by the
+// bundle's size; and the ledger adding up for every bundle and size.
 //
 // Rolled back: everything happens inside one transaction that always throws,
 // so nothing is kept and no number series moves. It needs the demo masters
@@ -33,31 +35,24 @@ import { createFgReceipt, createSchema as fgSchema } from '../apps/api/src/route
 import { createCutting, cuttingSchema, cutterIssueSchema, issueToCutter } from '../apps/api/src/services/cutting.service'
 import {
   changeSizes,
-  decide,
-  decideSchema,
   destinationsOf,
   dispatchSchema,
-  holdMo,
+  dispatchWithSizes,
   receive,
   receiveSchema,
   receiveWithSizes,
-  recordWork,
   sizeChangeSchema,
-  undoEvent,
   undoSizeChange,
-  unpackForReceipt,
-  workSchema,
 } from '../apps/api/src/services/floor.service'
 // Stickers scanned before each send, as on the floor (Step 1): this check is not about stickers.
-import { dispatchScanned as dispatch } from './testStickers'
+import { dispatchScanned as dispatch, stickersScanned } from './testStickers'
 import { applyRouting } from '../apps/api/src/services/route.service'
 import { jobCardDetail } from '../apps/api/src/services/jobCard.service'
-import { netSizeChanges, orderSizes, sizeChangeHistory } from '../apps/api/src/services/sizeChanges.service'
-import { balancesOf } from '../apps/api/src/services/wip.service'
-import { assertStockUnused, balanceOf, recordMovement } from '../apps/api/src/services/stock.service'
-import { syncMoPacked } from '../apps/api/src/services/manufacturing.service'
-import { voidForCancelledReceipt } from '../apps/api/src/services/garment.service'
-import { lockRow } from '../apps/api/src/lib/lockRow'
+import { intoBundlesOf, netSizeChanges, orderSizes, sizeChangeHistory } from '../apps/api/src/services/sizeChanges.service'
+import { balancesOf, postEvent } from '../apps/api/src/services/wip.service'
+import { balanceOf } from '../apps/api/src/services/stock.service'
+import { bundlePage } from '../apps/api/src/services/sticker/bundlePage.service'
+import { findSticker } from '../apps/api/src/services/sticker/lookup'
 
 let pass = 0
 let fail = 0
@@ -86,8 +81,6 @@ function refuseUnlessLocal() {
     }
   }
 }
-
-type SizeFig = { stepId: string; state: string; received: number; inHand: number; waiting: number; completed: number; sentOn: number; yetToCome: number; sizeIn: number; sizeOut: number }
 
 async function main() {
   refuseUnlessLocal()
@@ -219,7 +212,6 @@ async function main() {
           `${cutBundles.length} bundles`,
         )
         const sizeOfBundle = new Map(cutBundles.map((b) => [b.id, b.sizeId!]))
-        const codeOf = new Map(cutBundles.map((b) => [b.id, b.code]))
 
         // ── Helpers ──
         const held = async (stepId: string, bundleId: string, bucket?: 'WIP' | 'DONE' | 'PACKED') =>
@@ -241,36 +233,37 @@ async function main() {
           return out.transfer
         }
         const card = () => jobCardDetail(tx, cardA.id)
-        type Card = Awaited<ReturnType<typeof card>>
-        const stepFig = (d: Card, stepId: string) => d.steps.find((s) => s.id === stepId)!.figures!
-        const sizeFig = (d: Card, sizeId: string, stepId: string) => (d.sizeFigures[sizeId] as unknown as SizeFig[]).find((f) => f.stepId === stepId)!
-        const totalsOf = (d: Card) => JSON.stringify(d.steps.map((s) => s.figures))
-        const lastNo = async () => (await tx.productionBundle.aggregate({ where: { moId: mo.id }, _max: { bundleNo: true } }))._max.bundleNo ?? 0
-        const codeFor = (no: number) => `${mo.moNumber}-B${String(no).padStart(3, '0')}`
+        const totalsOf = (d: Awaited<ReturnType<typeof card>>) => JSON.stringify(d.steps.map((s) => s.figures))
 
-        // What the sizes should be: planned, plus every change not undone.
-        type Line = [{ id: string }, { id: string }, number]
+        // What the sizes should be: planned, plus every change not undone. A line: the bundle, the new size, how many,
+        // the bundle joined (null: none named), and whether a production manager makes a new one.
+        type Line = [{ id: string }, { id: string }, number, { id: string } | null, boolean?]
         const plannedA = new Map(sizesA.map((z) => [z.sizeId, z.qty]))
         const net = new Map(SIZES.map((z) => [z.id, 0]))
-        const inAt = new Map(SIZES.map((z) => [z.id, 0]))
-        const outAt = new Map(SIZES.map((z) => [z.id, 0]))
         const expect = (ls: Line[], sign = 1) => {
           for (const [b, z, qty] of ls) {
-            const from = sizeOfBundle.get(b.id)!
+            const from = sizeOfBundle.get(b.id)
+            if (!from || !net.has(from)) continue
             net.set(from, net.get(from)! - sign * qty)
             net.set(z.id, net.get(z.id)! + sign * qty)
-            outAt.set(from, outAt.get(from)! + sign * qty)
-            inAt.set(z.id, inAt.get(z.id)! + sign * qty)
           }
         }
         const revisedOf = (sizeId: string) => plannedA.get(sizeId)! + net.get(sizeId)!
         const input = (ls: Line[], reason: string, extra: { clientKey?: string; personName?: string; stepId?: string } = {}) =>
-          sizeChangeSchema.parse({ stepId: extra.stepId ?? STI, lines: ls.map(([b, z, qty]) => ({ bundleId: b.id, toSizeId: z.id, qty })), reason, personName: extra.personName, clientKey: extra.clientKey })
+          sizeChangeSchema.parse({
+            stepId: extra.stepId ?? STI,
+            lines: ls.map(([b, z, qty, into, made]) => ({ bundleId: b.id, toSizeId: z.id, qty, intoBundleId: into?.id ?? null, newBundle: made || undefined })),
+            reason,
+            personName: extra.personName,
+            clientKey: extra.clientKey,
+          })
         const save = async (ls: Line[], reason: string, extra: { clientKey?: string; personName?: string } = {}) => {
           const out = await changeSizes(tx, mo.id, input(ls, reason, extra), user.id)
           if (!out.duplicate) expect(ls)
           return out
         }
+        const bundleCount = () => tx.productionBundle.count({ where: { moId: mo.id } })
+        const lookupSticker = (db: typeof tx, code: string) => findSticker(db, code)
         const checkRevised = async (label: string) => {
           const os = (await orderSizes(tx, mo.id)).find((l) => l.moLineId === lineA.id)!
           const [byMo, byLine] = await Promise.all([netSizeChanges(tx, { moId: mo.id }), netSizeChanges(tx, { moLineId: lineA.id })])
@@ -284,254 +277,161 @@ async function main() {
         // ── Cutting → stitching: grey counted in; blue left on its card ──
         await sendOn(CUT, grey.map((b) => ({ bundleId: b.id, qty: b.qty })))
         const { transfer: toStiBlue } = await dispatch(tx, mo.id, dispatchSchema.parse({ fromStepId: CUT, lines: [B1, B2].map((b) => ({ bundleId: b.id, qty: b.qty })) }), user.id)
-
-        // ── 6 (before): one bundle of size 2 goes all the way and is packed ──
-        await sendOn(STI, [{ bundleId: A8.id, qty: 25 }])
-        await sendOn(FIN, [{ bundleId: A8.id, qty: 25 }])
-        const r1 = await createFgReceipt(tx, fgSchema.parse({ warehouseId: store.id, moId: mo.id, lines: [{ itemId: fgA.id, sizeId: S2.id, qty: 25 }] }), user.id)
-        const r1Lines0 = JSON.stringify(r1.lines.map((l) => ({ itemId: l.itemId, sizeId: l.sizeId, qty: Number(l.qty) })))
-        check('6. before any size change: 25 of size 2 packed into finished goods', (await balanceOf(tx, { itemId: fgA.id, warehouseId: store.id, sizeId: S2.id })).qty === 25 && (await held(PKG, A8.id, 'PACKED')) === 25)
+        const bundles0 = await bundleCount()
 
         // ═══ 1. No size change ═══
-        let jc = await card()
-        const totals0 = totalsOf(jc)
         const os0 = (await orderSizes(tx, mo.id)).find((l) => l.moLineId === lineA.id)!
-        check(
-          '1. no size change: every size revised = planned, nothing moved, no history',
-          os0.sizes.every((s) => s.changed === 0 && s.revised === s.planned) &&
-            os0.sizes.find((s) => s.sizeId === S2.id)!.packed === 25 &&
-            os0.sizes.find((s) => s.sizeId === S2.id)!.toPack === 75 &&
-            (await sizeChangeHistory(tx, { moId: mo.id })).length === 0 &&
-            jc.sizeChanges.length === 0 &&
-            jc.lines[0].sizes.every((s) => s.changed === 0),
-          os0.sizes.map((s) => `${s.code} ${s.planned}/${s.revised}/${s.packed}`).join('; '),
-        )
-        check(
-          '1. stitching: each size received as cut, nothing moved in or out',
-          SIZES.every((z) => sizeFig(jc, z.id, STI).received === 100 && sizeFig(jc, z.id, STI).sizeIn === 0 && sizeFig(jc, z.id, STI).sizeOut === 0),
-        )
-        check(
-          '1. finishing waits for each size as planned (size 2 less the 25 gone through)',
-          sizeFig(jc, S1.id, FIN).yetToCome === 100 && sizeFig(jc, S2.id, FIN).yetToCome === 75 && sizeFig(jc, S3.id, FIN).yetToCome === 100,
-          SIZES.map((z) => sizeFig(jc, z.id, FIN).yetToCome).join('/'),
-        )
-        check('1. the job card totals: 300 cut, 275 in hand at stitching', stepFig(jc, CUT).completed === 300 && stepFig(jc, STI).inHand === 275 && jc.lines[0].totalQty === 300)
+        check('1. no size change: every size revised = planned, no history', os0.sizes.every((s) => s.changed === 0 && s.revised === s.planned) && (await sizeChangeHistory(tx, { moId: mo.id })).length === 0)
+        const totals0 = totalsOf(await card())
 
-        // ═══ 12 (first part). A change, undone: revised back to planned ═══
-        const L0: Line[] = [[A5, S3, 5]]
-        const s0 = await save(L0, 'Measured big at the line')
-        await checkRevised('12. a change moves the revised sizes (size 2 −5, size 3 +5)')
-        check('12. the job card totals do not move with a size change', totalsOf(await card()) === totals0)
-        await undoSizeChange(tx, s0.eventId, 'Measured again: they were right', user.id)
-        expect(L0, -1)
-        const sc0 = await tx.sizeChange.findFirstOrThrow({ where: { eventId: s0.eventId } })
-        const a5 = await tx.wipEntry.groupBy({ by: ['sizeId'], where: { bundleId: A5.id, stepId: STI, bucket: 'WIP' }, _sum: { qty: true } })
-        check(
-          '12. undone: A5 holds its 25, all of size 2 again',
-          (await held(STI, A5.id, 'WIP')) === 25 && (a5.find((r) => r.sizeId === S2.id)?._sum.qty ?? 0) === 25 && (a5.find((r) => r.sizeId === S3.id)?._sum.qty ?? 0) === 0,
-        )
-        check(
-          '12. the change stays on record as undone, with who and why',
-          !!sc0.undoneAt && sc0.undoneById === user.id && sc0.undoReason === 'Measured again: they were right' && !!(await tx.wipEvent.findUniqueOrThrow({ where: { id: s0.eventId } })).reversedAt,
-        )
-        await checkRevised('12. undone: every size is back to its planned count')
-        jc = await card()
-        check('12. no bundle was made: the job card lists its 12 bundles as cut; totals as before', jc.bundles.length === 12 && totalsOf(jc) === totals0, `${jc.bundles.length} bundles`)
-        await refuses('12. a size change is undone only once', () => undoSizeChange(tx, s0.eventId, 'twice over', user.id), 'ALREADY_UNDONE')
+        // ═══ 2. 5 pcs of A5 (size 2) move into A9 (size 3, same lot) ═══
+        const s1 = await save([[A5, S3, 5, A9]], 'Cut in wrong size')
+        const [a5, a9] = [await held(STI, A5.id), await held(STI, A9.id)]
+        const bySizeA9 = await tx.wipEntry.groupBy({ by: ['sizeId'], where: { bundleId: A9.id, stepId: STI }, _sum: { qty: true } })
+        const row1 = await tx.sizeChange.findFirstOrThrow({ where: { eventId: s1.eventIds[0] } })
+        check('2. moved: A5 holds 20, A9 holds 30 at stitching', a5 === 20 && a9 === 30, `A5 ${a5}, A9 ${a9}`)
+        check('2. A9 holds one size only, its own', bySizeA9.filter((r) => (r._sum.qty ?? 0) !== 0).length === 1 && bySizeA9.find((r) => (r._sum.qty ?? 0) !== 0)?.sizeId === S3.id)
+        check('2. no bundle made, no sticker offered', (await bundleCount()) === bundles0 && s1.bundleIds.length === 0)
+        check('2. the change row names A5 → size 3, made no bundle, and the ledger says A9 joined', row1.fromBundleId === A5.id && row1.toSizeId === S3.id && row1.toBundleId === null && (await intoBundlesOf(tx, s1.eventIds)).get(s1.eventIds[0])?.id === A9.id)
+        check('2. the reminder names the bundle joined', s1.moves.length === 1 && s1.moves[0].into === A9.code && s1.moves[0].qty === 5)
+        await checkRevised('2. revised sizes: size 2 −5, size 3 +5')
+        check('2. the job card totals do not move with a size change', totalsOf(await card()) === totals0)
+        check('2. the cutting record is never changed: A5 and A9 still say 25 cut', (await tx.productionBundle.findUniqueOrThrow({ where: { id: A5.id } })).qty === 25 && (await tx.productionBundle.findUniqueOrThrow({ where: { id: A9.id } })).qty === 25)
+        const hist = await sizeChangeHistory(tx, { moId: mo.id })
+        check('2. history: one change, A5 → A9, joined', hist.length === 1 && hist[0].moves[0].to.code === A9.code && hist[0].moves[0].joined && !hist[0].moves[0].inBundle)
 
-        // Since 12 Nov 2026 a size change makes no bundle: the pieces change size inside their own
-        // bundle, on the ledger, where they lie. These read a bundle's pieces size by size.
-        const bundleCount = () => tx.productionBundle.count({ where: { moId: mo.id } })
-        const sizesAt = async (stepId: string, bundleId: string) => {
-          const rows = await tx.wipEntry.groupBy({ by: ['sizeId'], where: { bundleId, stepId, vendorId: null, bucket: { in: ['WIP', 'DONE'] } }, _sum: { qty: true } })
-          const m = new Map(rows.map((r) => [r.sizeId, r._sum.qty ?? 0]))
-          return (z: { id: string }) => m.get(z.id) ?? 0
-        }
+        // ═══ 3. The bundle page and the scan explain cut against now ═══
+        const p5 = await bundlePage(tx, A5.id)
+        const p9 = await bundlePage(tx, A9.id)
+        check('3. A5 page: cut 25 = 20 now + 5 moved to A9', p5.pieces.cut === 25 && p5.pieces.now === 20 && p5.pieces.out.length === 1 && p5.pieces.out[0].code === A9.code && p5.pieces.out[0].qty === 5)
+        check('3. A9 page: 30 now = cut 25 + 5 from A5', p9.pieces.cut === 25 && p9.pieces.now === 30 && p9.pieces.in.length === 1 && p9.pieces.in[0].code === A5.code)
+        const scan9 = await lookupSticker(tx, A9.code)
+        check('3. scanning A9 shows live pieces first: "30 pcs now · cut 25"', scan9?.details[0] === '30 pcs now · cut 25', scan9?.details[0])
 
-        // ═══ The floor's swap, in one save: 20 of size 1 made as size 2 and 25 of size 2 made as
-        // size 1, from five bundles — inside those five bundles. Tried, then rolled back. ═══
-        await tx.$executeRawUnsafe('SAVEPOINT swap')
-        {
-          const count0 = await bundleCount()
-          const sw = await changeSizes(
-            tx,
-            mo.id,
-            input([[A1, S2, 10], [A2, S2, 10], [A5, S1, 10], [A6, S1, 10], [A7, S1, 5]], 'Size 1 measured as size 2, and size 2 as size 1'),
-            user.id,
-          )
-          const rows = await tx.sizeChange.findMany({ where: { eventId: sw.eventId } })
-          check(
-            'swap: one save, five size-change rows, all inside their own bundles; no bundle made; none wholly changed',
-            rows.length === 5 && rows.every((r) => r.toBundleId === null) && (await bundleCount()) === count0 && sw.bundleIds.length === 0,
-            `${await bundleCount()} bundles`,
-          )
-          const [a1, a7] = await Promise.all([sizesAt(STI, A1.id), sizesAt(STI, A7.id)])
-          const kept = await Promise.all([A1, A2, A5, A6, A7].map((b) => held(STI, b.id, 'WIP')))
-          check(
-            'swap: every bundle still holds its 25; A1 is 15 of size 1 and 10 of size 2, A7 20 of size 2 and 5 of size 1',
-            kept.every((q) => q === 25) && a1(S1) === 15 && a1(S2) === 10 && a7(S2) === 20 && a7(S1) === 5,
-            `held ${kept.join('/')}; A1 ${a1(S1)}+${a1(S2)}; A7 ${a7(S2)}+${a7(S1)}`,
-          )
-          const os = (await orderSizes(tx, mo.id)).find((l) => l.moLineId === lineA.id)!
-          const rev = (z: { id: string }) => os.sizes.find((s) => s.sizeId === z.id)!.revised
-          const swapCard = await card()
-          check('swap: size 1 = 105, size 2 = 95, size 3 untouched', rev(S1) === 105 && rev(S2) === 95 && rev(S3) === 100, `${rev(S1)}/${rev(S2)}/${rev(S3)}`)
-          check(
-            'swap: stitching shows both ways (size 1 in 25, out 20; size 2 in 20, out 25); the job card totals do not move',
-            sizeFig(swapCard, S1.id, STI).sizeIn === 25 &&
-              sizeFig(swapCard, S1.id, STI).sizeOut === 20 &&
-              sizeFig(swapCard, S2.id, STI).sizeIn === 20 &&
-              sizeFig(swapCard, S2.id, STI).sizeOut === 25 &&
-              totalsOf(swapCard) === totals0,
-          )
-        }
-        await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT swap')
-        await checkRevised('swap rolled back: every size is back to its planned count')
+        // ═══ 4. Refused, each with its reason ═══
+        await refuses('4. no bundle to join', () => changeSizes(tx, mo.id, input([[A1, S2, 2, null]], 'Cut in wrong size'), user.id), 'NO_BUNDLE')
+        await refuses('4. joining itself', () => changeSizes(tx, mo.id, input([[A1, S2, 2, A1]], 'Cut in wrong size'), user.id), 'SAME_BUNDLE')
+        await refuses('4. joining a bundle of another size', () => changeSizes(tx, mo.id, input([[A1, S3, 2, A6]], 'Cut in wrong size'), user.id), 'WRONG_SIZE')
+        await refuses('4. joining a bundle of another fabric lot', () => changeSizes(tx, mo.id, input([[A1, S3, 2, A11]], 'Cut in wrong size'), user.id), 'OTHER_LOT')
+        await refuses('4. joining a bundle of another work card', () => changeSizes(tx, mo.id, input([[A1, S2, 2, B2]], 'Cut in wrong size'), user.id), 'NOT_SAME_CARD')
+        await refuses('4. joining a bundle already sent on', async () => {
+          await sendOn(STI, [{ bundleId: A8.id, qty: 25 }])
+          return changeSizes(tx, mo.id, input([[A1, S2, 2, A8]], 'Cut in wrong size'), user.id)
+        }, 'NOT_HERE')
+        await refuses('4. 26 of a 25-piece bundle', () => changeSizes(tx, mo.id, input([[A1, S2, 26, A6]], 'Cut in wrong size'), user.id), 'NOT_ENOUGH_PIECES')
+        await refuses('4. pieces change size once: A9 has 30, but only its own 25 may move', () => changeSizes(tx, mo.id, input([[A9, S2, 26, A6]], 'Cut in wrong size'), user.id), 'NOT_ENOUGH_PIECES')
+        await refuses('4. no reason', () => changeSizes(tx, mo.id, sizeChangeSchema.parse({ stepId: STI, lines: [{ bundleId: A1.id, toSizeId: S2.id, qty: 2, intoBundleId: A6.id }] }), user.id), 'NO_REASON')
+        await refuses('4. not at stitching', () => changeSizes(tx, mo.id, input([[A1, S2, 2, A6]], 'Cut in wrong size', { stepId: FIN }), user.id), 'NOT_AT_STITCHING')
+        await refuses('4. a new bundle without a production manager', () => changeSizes(tx, mo.id, input([[A11, S1, 2, null, true]], 'Cut in wrong size'), user.id), 'NEEDS_APPROVAL')
+        await refuses('4. a new bundle while one of that size is here to join', () => changeSizes(tx, mo.id, input([[A1, S2, 2, null, true]], 'Cut in wrong size'), user.id, { mayApprove: true }), 'JOIN_ONE')
+        check('4. nothing refused was kept: still one change, A5 20 and A9 30', (await tx.sizeChange.count({ where: { moId: mo.id } })) === 1 && (await held(STI, A5.id)) === 20 && (await held(STI, A9.id)) === 30)
 
-        // ═══ 2. One size to another, inside the bundle: 20 of A1 (size 1) made as size 2 ═══
-        const count0 = await bundleCount()
-        const k1 = `k-size-1-${stamp}`
-        const L1: Line[] = [[A1, S2, 20]]
-        const s1 = await save(L1, 'Panels cut large, made as the next size', { clientKey: k1, personName: 'Line 3' })
-        check('2. no bundle is made: the count stays as cut, and nothing to print again', (await bundleCount()) === count0 && s1.bundleIds.length === 0, `${await bundleCount()} bundles`)
-        const sc1 = await tx.sizeChange.findMany({ where: { eventId: s1.eventId } })
-        check(
-          '2. one size-change row: from A1 and size 1, to size 2 in the same bundle, pieces, reason, who',
-          sc1.length === 1 &&
-            sc1[0].fromBundleId === A1.id &&
-            sc1[0].toBundleId === null &&
-            sc1[0].fromSizeId === S1.id &&
-            sc1[0].toSizeId === S2.id &&
-            sc1[0].qty === 20 &&
-            sc1[0].stepId === STI &&
-            sc1[0].reason === 'Panels cut large, made as the next size' &&
-            sc1[0].createdById === user.id,
-        )
-        const ev1 = await tx.wipEvent.findUniqueOrThrow({ where: { id: s1.eventId }, include: { entries: true } })
-        check(
-          '2. on the ledger: A1 at stitching gives 20 of size 1 and takes 20 of size 2 — no piece moves',
-          ev1.entries.length === 2 &&
-            ev1.entries.every((e) => e.bundleId === A1.id && e.stepId === STI && e.bucket === 'WIP') &&
-            ev1.entries.some((e) => e.sizeId === S1.id && e.qty === -20) &&
-            ev1.entries.some((e) => e.sizeId === S2.id && e.qty === 20),
-          ev1.entries.map((e) => `${e.qty}`).join(' '),
-        )
-        const a1 = await sizesAt(STI, A1.id)
-        check('2. A1 holds its 25 at stitching: 5 of size 1, 20 of size 2', (await held(STI, A1.id)) === 25 && a1(S1) === 5 && a1(S2) === 20, `${a1(S1)} + ${a1(S2)}`)
-        await checkRevised('2. revised: size 1 −20, size 2 +20')
-        const again = await changeSizes(tx, mo.id, input(L1, 'Panels cut large, made as the next size', { clientKey: k1 }), user.id)
-        check('2. the same save sent twice is kept once', again.duplicate === true && (await tx.sizeChange.count({ where: { fromBundleId: A1.id } })) === 1)
+        // ═══ 5. Undo: back where they were, both lines gone ═══
+        const s2 = await save([[A2, S2, 4, A6]], 'Buyer asked')
+        check('5. A2 → A6: A2 21, A6 29', (await held(STI, A2.id)) === 21 && (await held(STI, A6.id)) === 29)
+        await undoSizeChange(tx, s2.eventIds[0], 'Measured again: they were right', user.id)
+        expect([[A2, S2, 4, A6]], -1)
+        check('5. undone: A2 25, A6 25 again, the row marked undone', (await held(STI, A2.id)) === 25 && (await held(STI, A6.id)) === 25 && !!(await tx.sizeChange.findFirstOrThrow({ where: { eventId: s2.eventIds[0] } })).undoneAt)
+        await checkRevised('5. revised sizes back to the one change left')
 
-        // ═══ 3. Pieces change size once: only A1's 5 still of size 1 can change ═══
-        await refuses('3. 6 more of A1 is more than its 5 still of size 1', () => changeSizes(tx, mo.id, input([[A1, S3, 6]], 'Again'), user.id), 'NOT_ENOUGH_PIECES')
-        await refuses('3. not to the size it was cut in', () => changeSizes(tx, mo.id, input([[A5, S2, 3]], 'Same size'), user.id), 'SAME_SIZE')
-        await refuses('3. only to a size on the order line', () => changeSizes(tx, mo.id, input([[A5, S4, 3]], 'Not on the order'), user.id), 'NOT_ON_ORDER')
-        await refuses('3. only at stitching', () => changeSizes(tx, mo.id, input([[A5, S1, 3]], 'At finishing', { stepId: FIN }), user.id), 'NOT_AT_STITCHING')
+        // ═══ 6. Several bundles together, one save: each its own change ═══
+        const s3 = await save([[A3, S2, 3, A7], [A4, S2, 2, A7]], 'Changed in stitching')
+        check('6. two bundles into A7 in one save: two changes, A7 30', s3.eventIds.length === 2 && (await held(STI, A7.id)) === 30 && (await held(STI, A3.id)) === 22 && (await held(STI, A4.id)) === 23)
+        await checkRevised('6. revised sizes: size 1 −5, size 2 +5 more')
 
-        // ═══ 4. A whole bundle: all 25 of A2 (size 1) made as size 2 — the same bundle, wholly size 2 now ═══
-        const s4 = await save([[A2, S2, 25]], 'The whole bundle measured as size 2')
-        const a2 = await sizesAt(STI, A2.id)
-        check(
-          '4. a whole bundle: no bundle made, A2 is wholly size 2 now, and its sticker is to be printed again',
-          (await bundleCount()) === count0 && a2(S1) === 0 && a2(S2) === 25 && s4.bundleIds.length === 1 && s4.bundleIds[0] === A2.id,
-          `${a2(S1)} + ${a2(S2)}; reprint ${s4.bundleIds.length}`,
-        )
-        await checkRevised('4. revised: size 1 −45, size 2 +45 in all')
+        // ═══ 7. Sent on: the next stage takes A9's 30 and A5's 20; no more ═══
+        const dest = (await destinationsOf(tx, { id: mo.id, steps: await tx.mOStep.findMany({ where: { moId: mo.id } }) }, STI))[0]
+        check('7. from stitching A9 may send 30, A5 20, A7 30, A3 22', dest.caps[A9.id] === 30 && dest.caps[A5.id] === 20 && dest.caps[A7.id] === 30 && dest.caps[A3.id] === 22, `A9 ${dest.caps[A9.id]}, A5 ${dest.caps[A5.id]}, A7 ${dest.caps[A7.id]}, A3 ${dest.caps[A3.id]}`)
+        await refuses('7. A5 cannot send 21', () => dispatch(tx, mo.id, dispatchSchema.parse({ fromStepId: STI, lines: [{ bundleId: A5.id, qty: 21 }] }), user.id), 'NOT_ENOUGH_PIECES')
+        await sendOn(STI, [{ bundleId: A9.id, qty: 30 }, { bundleId: A5.id, qty: 20 }])
+        check('7. finishing received A9 30 and A5 20', (await held(FIN, A9.id)) === 30 && (await held(FIN, A5.id)) === 20)
+        const destFin = (await destinationsOf(tx, { id: mo.id, steps: await tx.mOStep.findMany({ where: { moId: mo.id } }) }, FIN))[0]
+        check('7. into packing (the last stage) A9 may go 30, A5 20', destFin.caps[A9.id] === 30 && destFin.caps[A5.id] === 20, `A9 ${destFin.caps[A9.id]}, A5 ${destFin.caps[A5.id]}`)
+        await refuses('7. undo once A9 was sent on', () => undoSizeChange(tx, s1.eventIds[0], 'Too late', user.id), 'SENT_ON')
 
-        // ═══ 5. Counted in at stitching with a size change: the blue card, 4 of B1 made as size 2 ═══
-        const blueLines = await tx.processTransferLine.findMany({ where: { transferId: toStiBlue.id } })
-        // Damaged pieces carry their reason from Masters → Loss Reasons once the master has any (docs/16 §4.4); inside the rollback.
-        const torn = await tx.lossReason.create({ data: { name: `ZZ Arrived torn ${Date.now()}`, appliesTo: 'PIECES', paidBy: 'VENDOR' } })
-        const r5 = await receiveWithSizes(
+        // ═══ 8. Sending on from stitching with a size change found after stitching ═══
+        await stickersScanned(tx, mo.id)
+        const sent = await dispatchWithSizes(
           tx,
-          toStiBlue.id,
-          receiveSchema.parse({
-            lines: blueLines.map((l) => ({ lineId: l.id, qty: l.dispatchedQty })),
-            sizeChanges: { lines: [{ bundleId: B1.id, toSizeId: S2.id, qty: 4 }], reason: 'Counted in: 4 made as size 2' },
-            // 2 of B2 arrived damaged: counted in and put among the damaged in the same save.
-            damaged: { lines: [{ bundleId: B2.id, qty: 2, lossReasonId: torn.id }], reason: 'Arrived torn' },
-          }),
+          mo.id,
+          dispatchSchema.parse({ fromStepId: STI, lines: [{ bundleId: A10.id, qty: 27 }, { bundleId: A1.id, qty: 23 }], sizeChanges: { lines: [{ bundleId: A1.id, toSizeId: S3.id, qty: 2, intoBundleId: A10.id }], reason: 'Changed in stitching' } }),
           user.id,
         )
-        const b1 = await sizesAt(STI, B1.id)
-        check(
-          '5. counted in with a size change: B1 holds its 10, 6 of size 1 and 4 of size 2; no bundle made',
-          !!r5.sizes && (await held(STI, B1.id)) === 10 && b1(S1) === 6 && b1(S2) === 4 && (await bundleCount()) === count0,
-          `${b1(S1)} + ${b1(S2)}`,
-        )
+        expect([[A1, S3, 2, A10]])
+        const sentLines = await tx.processTransferLine.findMany({ where: { transferId: sent.transfer.id } })
+        check('8. send with a change: A10 goes with 27, A1 with 23', sentLines.length === 2 && sentLines.find((l) => l.bundleId === A10.id)?.dispatchedQty === 27 && sentLines.find((l) => l.bundleId === A1.id)?.dispatchedQty === 23)
+        await refuses('8. a send whose change is refused sends nothing', async () => {
+          await stickersScanned(tx, mo.id)
+          return dispatchWithSizes(tx, mo.id, dispatchSchema.parse({ fromStepId: STI, lines: [{ bundleId: A12.id, qty: 25 }], sizeChanges: { lines: [{ bundleId: A12.id, toSizeId: S1.id, qty: 2, intoBundleId: A11.id }], reason: 'Changed in stitching' } }), user.id)
+        }, 'WRONG_SIZE')
+        check('8. A12 still at stitching with its 25', (await held(STI, A12.id)) === 25)
 
-        const b2 = await tx.wipEntry.groupBy({ by: ['bucket'], where: { bundleId: B2.id, stepId: STI }, _sum: { qty: true } })
-        const b2In = (bucket: string) => b2.find((r) => r.bucket === bucket)?._sum.qty ?? 0
-        const hurt = await tx.wipEvent.findFirst({ where: { moId: mo.id, type: 'PROCESS', stepId: STI, reason: 'Arrived torn' }, include: { entries: true } })
-        check(
-          '5. arrived damaged: B2 counted in whole (10), 8 in hand and 2 among the damaged at stitching, with the reason; waits for a decision',
-          r5.damaged === 2 && b2In('WIP') === 8 && b2In('DAMAGED') === 2 && !!hurt && hurt.entries.some((e) => e.bundleId === B2.id && e.bucket === 'DAMAGED' && e.qty === 2),
-          `in hand ${b2In('WIP')}, damaged ${b2In('DAMAGED')}`,
+        // ═══ 9. Receiving with a change into a bundle on the same card ═══
+        const lines9 = await tx.processTransferLine.findMany({ where: { transferId: toStiBlue.id } })
+        const lineOf = (b: { id: string }) => lines9.find((l) => l.bundleId === b.id)!
+        await refuses('9. joining a bundle on the card that is not received in this save', () =>
+          receiveWithSizes(tx, toStiBlue.id, receiveSchema.parse({ lines: [{ lineId: lineOf(B1).id, qty: 10 }], sizeChanges: { lines: [{ bundleId: B1.id, toSizeId: S2.id, qty: 3, intoBundleId: B2.id }], reason: 'Cut in wrong size' } }), user.id), 'NOT_HERE')
+        check('9. nothing kept of the refused receive: B1 still on its way, none received', (await held(STI, B1.id, 'WIP')) === 0 && (await tx.processTransferLine.findFirstOrThrow({ where: { transferId: toStiBlue.id, bundleId: B1.id } })).receivedQty === 0)
+        await receiveWithSizes(
+          tx,
+          toStiBlue.id,
+          receiveSchema.parse({ lines: [{ lineId: lineOf(B1).id, qty: 10 }, { lineId: lineOf(B2).id, qty: 10 }], sizeChanges: { lines: [{ bundleId: B1.id, toSizeId: S2.id, qty: 3, intoBundleId: B2.id }], reason: 'Cut in wrong size' } }),
+          user.id,
         )
+        const recv = await tx.processTransferLine.findMany({ where: { transferId: toStiBlue.id } })
+        check('9. received 10 + 10 as counted: a size change never changes the count', recv.every((l) => l.receivedQty === 10))
+        check('9. after the change: B1 7, B2 13 at stitching', (await held(STI, B1.id)) === 7 && (await held(STI, B2.id)) === 13)
 
-        // ═══ 6. A bundle holding two sizes goes on: each size goes with it, exactly ═══
-        await sendOn(STI, [{ bundleId: A1.id, qty: 25 }])
-        const a1f = await sizesAt(FIN, A1.id)
-        check('6. A1 sent on whole: at finishing 5 of size 1 and 20 of size 2', a1f(S1) === 5 && a1f(S2) === 20 && (await held(STI, A1.id)) === 0, `${a1f(S1)} + ${a1f(S2)}`)
-        // Part of one: 10 of A9 (size 3) made as size 1, then 15 of A9 sent on — shared out by what each size has.
-        const s6 = await save([[A9, S1, 10]], 'Ten of A9 made as size 1')
-        await sendOn(STI, [{ bundleId: A9.id, qty: 15 }])
-        const [a9s, a9f] = await Promise.all([sizesAt(STI, A9.id), sizesAt(FIN, A9.id)])
-        check(
-          '6. 15 of A9 (15 of size 3, 10 of size 1) sent on: 9 of size 3 and 6 of size 1 go, 6 and 4 stay — never more of a size than there is',
-          a9f(S3) === 9 && a9f(S1) === 6 && a9s(S3) === 6 && a9s(S1) === 4,
-          `went ${a9f(S3)}+${a9f(S1)}, stayed ${a9s(S3)}+${a9s(S1)}`,
-        )
-        jc = await card()
-        check(
-          '6. finishing receives each size as it is made: size 1 5 + 6, size 2 20 (and 25 earlier), size 3 9',
-          sizeFig(jc, S1.id, FIN).received === 11 && sizeFig(jc, S2.id, FIN).received === 45 && sizeFig(jc, S3.id, FIN).received === 9,
-          SIZES.map((z) => sizeFig(jc, z.id, FIN).received).join('/'),
-        )
+        // ═══ 10. The rare new bundle, by a production manager ═══
+        const s4 = await changeSizes(tx, mo.id, input([[A11, S1, 2, null, true]], 'Cut in wrong size'), user.id, { mayApprove: true })
+        expect([[A11, S1, 2, null]])
+        const nb = await tx.productionBundle.findUniqueOrThrow({ where: { id: s4.bundleIds[0] } })
+        check('10. no size 1 bundle of LOT-2 here: a new one is made, with its sticker to print', s4.bundleIds.length === 1 && nb.sizeId === S1.id && nb.qty === 2 && nb.parentId === A11.id && (await held(STI, nb.id)) === 2 && (await held(STI, A11.id)) === 23)
 
-        // ═══ 7. Undo: refused once the pieces have moved on, done while they are still there ═══
-        await refuses('7. A9’s change cannot be undone: some of its size-1 pieces have gone on', () => undoSizeChange(tx, s6.eventId, 'Measured again', user.id), 'NOT_ENOUGH_PIECES')
-        const blueChange = await tx.sizeChange.findFirstOrThrow({ where: { fromBundleId: B1.id } })
-        await undoSizeChange(tx, blueChange.eventId, 'Counted wrong', user.id)
-        const b1u = await sizesAt(STI, B1.id)
-        check('7. B1’s change undone: all 10 of size 1 again, the row kept as undone', b1u(S1) === 10 && b1u(S2) === 0 && !!(await tx.sizeChange.findUniqueOrThrow({ where: { id: blueChange.id } })).undoneAt)
+        // ═══ 11. A change saved the old way (12 Nov – 26 Dec 2026, inside its own bundle) still reads and undoes ═══
+        const old = await postEvent(tx, {
+          moId: mo.id,
+          type: 'SIZE_CHANGE',
+          stepId: STI,
+          reason: 'Old way',
+          createdById: user.id,
+          moves: [
+            { stepId: STI, bundleId: A12.id, bucket: 'WIP', qty: -3, sizeId: S3.id },
+            { stepId: STI, bundleId: A12.id, bucket: 'WIP', qty: 3, sizeId: S2.id },
+          ],
+        })
+        await tx.sizeChange.create({ data: { moId: mo.id, moLineId: lineA.id, stepId: STI, eventId: old.id, fromBundleId: A12.id, fromSizeId: S3.id, toSizeId: S2.id, qty: 3, reason: 'Old way', createdById: user.id } })
+        const oldHist = (await sizeChangeHistory(tx, { moId: mo.id })).find((h) => h.eventId === old.id)!
+        check('11. an old change reads as inside its own bundle', !(await intoBundlesOf(tx, [old.id])).has(old.id) && oldHist.moves[0].inBundle && !oldHist.moves[0].joined && oldHist.moves[0].to.code === A12.code)
+        await undoSizeChange(tx, old.id, 'Old way undone', user.id)
+        check('11. and is undone as before', (await held(STI, A12.id)) === 25 && !!(await tx.sizeChange.findFirstOrThrow({ where: { eventId: old.id } })).undoneAt)
 
-        // ═══ 8. Finished goods by the size the pieces are now ═══
-        await sendOn(FIN, [{ bundleId: A1.id, qty: 25 }])
-        const r8 = await createFgReceipt(tx, fgSchema.parse({ warehouseId: store.id, moId: mo.id, lines: [{ itemId: fgA.id, sizeId: S2.id, qty: 20 }] }), user.id)
-        const packed = await tx.wipEntry.findMany({ where: { event: { fgReceiptId: r8.id, type: 'PACK' }, bucket: 'PACKED' } })
-        check(
-          '8. 20 of size 2 booked in: taken from A1 (cut as size 1), packed as size 2',
-          packed.length === 1 && packed[0].bundleId === A1.id && packed[0].sizeId === S2.id && packed[0].qty === 20 && (await balanceOf(tx, { itemId: fgA.id, warehouseId: store.id, sizeId: S2.id })).qty === 45,
-          packed.map((e) => `${codeOf.get(e.bundleId)} ${e.qty}`).join(', '),
-        )
-        await refuses(
-          '8. size 1 booked in finds only A1’s 5 of size 1 at packing: 6 is more than has reached it',
-          () => createFgReceipt(tx, fgSchema.parse({ warehouseId: store.id, moId: mo.id, lines: [{ itemId: fgA.id, sizeId: S1.id, qty: 6 }] }), user.id),
-          'NOT_FINISHED',
-        )
-        const r8b = await createFgReceipt(tx, fgSchema.parse({ warehouseId: store.id, moId: mo.id, lines: [{ itemId: fgA.id, sizeId: S1.id, qty: 5 }] }), user.id)
-        const packedB = await tx.wipEntry.findMany({ where: { event: { fgReceiptId: r8b.id, type: 'PACK' }, bucket: 'PACKED' } })
-        const os8 = (await orderSizes(tx, mo.id)).find((l) => l.moLineId === lineA.id)!
-        check(
-          '8. the 5 of size 1 from A1 booked in as size 1; the order counts size 2 packed 45, size 1 5',
-          packedB.length === 1 && packedB[0].bundleId === A1.id && packedB[0].sizeId === S1.id && os8.sizes.find((s) => s.sizeId === S2.id)!.packed === 45 && os8.sizes.find((s) => s.sizeId === S1.id)!.packed === 5,
-        )
-        // Cancelling a receipt puts its pieces back in the size they were packed as.
-        await unpackForReceipt(tx, r8.id, 'Booked by mistake', user.id)
-        const a1p = await sizesAt(PKG, A1.id)
-        check('8. a cancelled receipt puts the 20 back at packing as size 2', a1p(S2) === 20 && a1p(S1) === 0, `${a1p(S2)} + ${a1p(S1)}`)
+        // ═══ 12. Packed by the bundle's size: A9's 30 go into finished goods as size 3 ═══
+        await sendOn(FIN, [{ bundleId: A9.id, qty: 30 }, { bundleId: A5.id, qty: 20 }])
+        const before3 = (await balanceOf(tx, { itemId: fgA.id, warehouseId: store.id, sizeId: S3.id })).qty
+        await createFgReceipt(tx, fgSchema.parse({ warehouseId: store.id, moId: mo.id, lines: [{ itemId: fgA.id, sizeId: S3.id, qty: 30 }, { itemId: fgA.id, sizeId: S2.id, qty: 20 }] }), user.id)
+        check('12. 30 of size 3 and 20 of size 2 packed', (await balanceOf(tx, { itemId: fgA.id, warehouseId: store.id, sizeId: S3.id })).qty === before3 + 30 && (await held(PKG, A9.id, 'PACKED')) === 30 && (await held(PKG, A5.id, 'PACKED')) === 20)
 
-        // ═══ Ledger: every bundle holds exactly what was cut, and no size of any bundle anywhere is below nothing ═══
+        // ═══ Ledger: each bundle holds what was cut, plus what joined it, less what left it ═══
         const sums = await tx.wipEntry.groupBy({ by: ['bundleId'], where: { moId: mo.id }, _sum: { qty: true } })
-        const qtyOf = new Map(cutBundles.map((b) => [b.id, b.qty]))
-        check(
-          'ledger: still 14 bundles, each holding exactly what was cut',
-          (await bundleCount()) === 14 && sums.length === 14 && sums.every((r) => (r._sum.qty ?? 0) === qtyOf.get(r.bundleId)),
-          sums.filter((r) => (r._sum.qty ?? 0) !== qtyOf.get(r.bundleId)).map((r) => `${codeOf.get(r.bundleId)} ${r._sum.qty}`).join(', '),
-        )
+        const moved = new Map<string, number>()
+        for (const c of await tx.sizeChange.findMany({ where: { moId: mo.id, undoneAt: null }, select: { eventId: true, fromBundleId: true, toBundleId: true, qty: true } })) {
+          const into = (await intoBundlesOf(tx, [c.eventId])).get(c.eventId)?.id ?? c.toBundleId
+          if (!into) continue
+          moved.set(c.fromBundleId, (moved.get(c.fromBundleId) ?? 0) - c.qty)
+          if (!c.toBundleId) moved.set(into, (moved.get(into) ?? 0) + c.qty)
+        }
+        const all = await tx.productionBundle.findMany({ where: { moId: mo.id }, select: { id: true, code: true, qty: true } })
+        const wrong = sums.filter((r) => (r._sum.qty ?? 0) !== (all.find((b) => b.id === r.bundleId)!.qty + (moved.get(r.bundleId) ?? 0)))
+        check('ledger: every bundle holds cut + joined − left', wrong.length === 0, wrong.map((r) => `${all.find((b) => b.id === r.bundleId)?.code} ${r._sum.qty}`).join(', '))
+        const total = sums.reduce((s, r) => s + (r._sum.qty ?? 0), 0)
+        check('ledger: the order still holds every piece cut (320)', total === 320, String(total))
         const bySize = await tx.wipEntry.groupBy({ by: ['stepId', 'vendorId', 'bucket', 'bundleId', 'reworkStepId', 'sizeId'], where: { moId: mo.id }, _sum: { qty: true } })
-        check('ledger: no size of any bundle at any place is below nothing', bySize.every((r) => (r._sum.qty ?? 0) >= 0), `${bySize.filter((r) => (r._sum.qty ?? 0) < 0).length} below`)
+        check('ledger: no size of any bundle at any place is below nothing', bySize.every((r) => (r._sum.qty ?? 0) >= 0))
+        const twoSizes = await tx.wipEntry.groupBy({ by: ['bundleId', 'sizeId'], where: { moId: mo.id, sizeId: { not: null } }, _sum: { qty: true } })
+        const sizesOf = new Map<string, number>()
+        for (const r of twoSizes) if ((r._sum.qty ?? 0) !== 0) sizesOf.set(r.bundleId, (sizesOf.get(r.bundleId) ?? 0) + 1)
+        check('ledger: no bundle holds two sizes', [...sizesOf.values()].every((k) => k === 1))
         check('the order and the sales order keep their planned sizes', (await moSizes()) === moSizes0 && (await soSizes()) === soSizes0)
 
         throw ROLLBACK

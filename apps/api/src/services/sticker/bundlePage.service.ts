@@ -4,6 +4,7 @@ import { PLACE, TERMINAL } from '../wip.service'
 import { CONFIRM_WORDS, type ConfirmHow } from './confirm.service'
 import { CONTRACTOR_SELECT } from './floorCapture'
 import { replaceable } from './replaceCut.service'
+import { bundleMovesOf } from '../sizeChanges.service'
 
 /*
  * The bundle page, on a phone (Step 1 of the after-cutting work, 24 Dec 2026; gaps G10, G18): for every place that
@@ -55,6 +56,19 @@ export interface BundlePage {
   rebundledInto: Array<{ code: string; lot: string }>
   /** Packed (Step 7): the carton each part went into, or the receipt when it went into stock without one. */
   packed: BundlePacked[]
+  /**
+   * Cut against now (26 Dec 2026, the owner): the pieces it was cut with — never changed — and those it holds on the
+   * floor now, with the pieces size changes moved out of it into other bundles, or into it from others.
+   */
+  pieces: { cut: number; now: number; out: BundleSizeMove[]; in: BundleSizeMove[] }
+}
+
+/** Pieces a size change moved between this bundle and another: the other bundle, its size, how many, where. */
+export interface BundleSizeMove {
+  code: string
+  size: string
+  qty: number
+  step: string
 }
 
 export interface BundlePacked {
@@ -77,7 +91,7 @@ function ymd(d: Date): [number, number, number] {
 export async function bundlePage(db: Db, bundleId: string, now = new Date()): Promise<BundlePage> {
   const b = await db.productionBundle.findUniqueOrThrow({
     where: { id: bundleId },
-    select: { id: true, code: true, moId: true, moLineId: true, replacesId: true, splitAtStepId: true, parent: { select: { code: true } }, printCount: true, lastPrintedAt: true, confirmedAt: true, confirmedHow: true, confirmedById: true, cuttingOrder: { select: { cutOrderNumber: true, lotNo: true } } },
+    select: { id: true, code: true, qty: true, moId: true, moLineId: true, replacesId: true, splitAtStepId: true, parent: { select: { code: true } }, printCount: true, lastPrintedAt: true, confirmedAt: true, confirmedHow: true, confirmedById: true, cuttingOrder: { select: { cutOrderNumber: true, lotNo: true } } },
   })
   const rows = await db.wipEntry.groupBy({ by: ['stepId', 'vendorId', 'bucket'], where: { bundleId }, _sum: { qty: true } })
   const live = rows.filter((x) => n(x._sum.qty) > 0 && !TERMINAL.includes(x.bucket)).sort((a, z) => n(z._sum.qty) - n(a._sum.qty))
@@ -184,6 +198,12 @@ export async function bundlePage(db: Db, bundleId: string, now = new Date()): Pr
     else packed.set(k, { qty: n(p.qty), grade, carton: r.fgCarton?.code ?? null, receipt: r.fgrNumber, on: p.event.eventDate })
   }
 
+  // Size changes that moved pieces out of it into another bundle, or into it from another (since 26 Dec 2026).
+  const moves = await bundleMovesOf(db, { moId: b.moId, moLineId: b.moLineId })
+  const sizeOut = moves.filter((m) => m.fromBundle.id === b.id).map((m) => ({ code: m.into.code, size: m.toSize.code, qty: m.qty, step: m.step.name }))
+  const sizeIn = moves.filter((m) => m.into.id === b.id).map((m) => ({ code: m.fromBundle.code, size: m.fromSize.code, qty: m.qty, step: m.step.name }))
+  const onFloor = live.reduce((s, x) => s + n(x._sum.qty), 0)
+
   const how = (b.confirmedHow as ConfirmHow | null) ?? null
   const by = b.confirmedById ? ((await db.user.findUnique({ where: { id: b.confirmedById }, select: { name: true } }))?.name ?? null) : null
   return {
@@ -207,6 +227,7 @@ export async function bundlePage(db: Db, bundleId: string, now = new Date()): Pr
     },
     rebundledInto,
     packed: [...packed.values()],
+    pieces: { cut: b.qty, now: onFloor, out: sizeOut, in: sizeIn },
   }
 }
 
