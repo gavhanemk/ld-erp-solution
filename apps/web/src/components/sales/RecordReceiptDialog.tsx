@@ -1,5 +1,6 @@
 'use client'
 
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -167,11 +168,7 @@ export function RecordReceiptDialog({
   }, open)
   useEffect(() => {
     if (!open) return
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
+    return lockBodyScroll()
   }, [open])
 
   // Opening: a clean form, the customers and the accounts.

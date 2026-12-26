@@ -98,6 +98,8 @@ export interface SalesInvoicePrint {
       dcNumber: string
       dcDate: string
       cartons: number | null
+      /** Its packing list (barcodes Phase 4): named on the invoice once issued. */
+      packingList?: { plNumber: string; status: string } | null
       lines: Array<{ soLineId: string | null; sizes: Array<{ qty: string; size: { code: string; sequence: number } }> }>
     } | null
     lines: Array<{
@@ -428,6 +430,8 @@ export function SalesInvoiceDocument({
       [inv.so && ['Order No', inv.so.soNumber, true], inv.so && ['Order date', shortDate(inv.so.orderDate), true]],
       [inv.so?.customerPORef && ['Your PO', inv.so.customerPORef, false], inv.so?.customerPODate && ['PO date', shortDate(inv.so.customerPODate), true]],
       [inv.dc && ['Challan No', inv.dc.dcNumber, true], inv.dc && ['Challan date', shortDate(inv.dc.dcDate), true]],
+      // The challan's packing list (barcodes Phase 4), when it carried cartons.
+      [inv.dc?.packingList?.status === 'ISSUED' && ['Packing list', inv.dc.packingList.plNumber, true], null],
       [inv.lrNumber && ['LR No', inv.lrNumber, true], inv.lrDate && ['LR date', shortDate(inv.lrDate), true]],
       [inv.eWayBillNumber && ['E-way bill', inv.eWayBillNumber, true], inv.eWayBillDate && ['E-way date', shortDate(inv.eWayBillDate), true]],
       [inv.dueDate && ['Due date', shortDate(inv.dueDate), true], ['Reverse charge', 'No', false]],

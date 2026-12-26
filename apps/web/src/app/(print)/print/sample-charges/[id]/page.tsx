@@ -135,7 +135,7 @@ export default function PrintSampleCharges() {
       banner={finalised ? null : 'PROVISIONAL — these charges are not finalised and may still change.'}
       party={{
         heading: 'To,',
-        name: buyer?.name ?? 'Internal development',
+        name: buyer?.name ?? 'In-house',
         lines: buyer ? (
           <>
             <PartyLine label="Address-" value={buyerAddress || null} />

@@ -1,5 +1,6 @@
 'use client'
 
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { newRequestId } from '@/lib/utils'
 import { ordersOf, poNumbersOf } from '@/lib/grnOrders'
 import { useQtyRules } from '@/lib/qtyRules'
@@ -257,6 +258,17 @@ export interface PurchaseBill {
     referenceNo: string | null
     chequeDate: string | null
     createdBy?: { id: string; name: string } | null
+  }>
+  /**
+   * Advances set off against this bill (Supplier Advances, 24 Dec 2026) — they
+   * count in its paid amount just as payments do. Sent by the bills list and
+   * the bill read; empty on a bill never set off against.
+   */
+  advanceSetOffs?: Array<{
+    id: string
+    amount: string | number
+    setOffDate: string
+    payment: { paymentNumber: string }
   }>
   /**
    * The debit and credit notes standing against this bill.
@@ -1156,11 +1168,7 @@ export function PurchaseBillDialog({
   useDialogFocus(dialogRef, open)
   useEffect(() => {
     if (!open) return
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
+    return lockBodyScroll()
   }, [open])
 
   const itemById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])

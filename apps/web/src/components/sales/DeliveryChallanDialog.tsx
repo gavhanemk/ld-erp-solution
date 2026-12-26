@@ -1,5 +1,6 @@
 'use client'
 
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useRouter } from 'next/navigation'
@@ -270,11 +271,7 @@ export function DeliveryChallanDialog({
   }, open)
   useEffect(() => {
     if (!open) return
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
+    return lockBodyScroll()
   }, [open])
   // Tab goes round inside the form, and focus goes back to the button that opened it.
   const dialogRef = useRef<HTMLDivElement>(null)

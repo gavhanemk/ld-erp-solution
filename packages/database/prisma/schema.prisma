@@ -809,6 +809,10 @@ model User {
   reallocationsApproved StockReallocation[] @relation("ReallocationApprovedBy")
   reallocationsRejected StockReallocation[] @relation("ReallocationRejectedBy")
   reallocationsReversed StockReallocation[] @relation("ReallocationReversedBy")
+  buyerBarcodesMade     BuyerBarcode[]      @relation("BuyerBarcodeCreatedBy")
+  fgCartonMovesMade     FgCartonMove[]      @relation("FgCartonMoveBy")
+  packingListsIssued    PackingList[]       @relation("PackingListIssuedBy")
+  packingListsCancelled PackingList[]       @relation("PackingListCancelledBy")
   id           String     @id @default(cuid())
   openingStocks OpeningStock[] @relation("OpeningStockCreatedBy")
   openingStocksReversed OpeningStock[] @relation("OpeningStockReversedBy")
@@ -859,6 +863,8 @@ model User {
   createdBills         PurchaseInvoice[]           @relation("BillCreatedBy")
   createdPayments      SupplierPayment[]           @relation("PaymentCreatedBy")
   reversedPayments     SupplierPayment[]           @relation("PaymentReversedBy")
+  /// Set-offs this person recorded against a supplier advance (Supplier Advances Part A, 23 Dec 2026).
+  advanceSetOffsMade  SupplierAdvanceSetOff[]      @relation("AdvanceSetOffsMade")
   uploadedFiles        PurchaseOrderAttachment[]   @relation("AttachmentUploadedBy")
   uploadedSalesFiles   SalesOrderAttachment[]      @relation("SOAttachmentUploadedBy")
   salesInvoicesRaised    SalesInvoice[]            @relation("SICreatedBy")
@@ -1152,7 +1158,9 @@ model Brand {
   quotations          SalesQuotation[] @relation("QuoteBrand")
   /// Quotations made for this customer's brand (an Outside Brand): a reference only.
   outsideBrandQuotes  SalesQuotation[] @relation("QuoteOutsideBrand")
-  styles              Style[]
+  styles              Style[]          @relation("StyleBrand")
+  /// Styles whose pieces carry this brand's code: its own, and customers' styles it makes.
+  inHouseStyles       Style[]          @relation("StyleInHouseBrand")
   costCentre          CostCentre?
   purchaseOrders      PurchaseOrder[]  @relation("PurchaseOrderBrand")
   /// Purchase orders bought for this customer's brand (an Outside Brand): a reference only.
@@ -1296,6 +1304,8 @@ model TdsSection {
   suppliers Supplier[]
   items     Item[]
   bills     PurchaseInvoice[]
+  /// Advances deducted under this section instead of on a bill (Supplier Advances Part A, 23 Dec 2026).
+  advancePayments SupplierPayment[] @relation("PaymentTdsSection")
 
   pendingTds PendingTds[] @relation("PendingTds")
   @@unique([companyId, section, label])
@@ -1526,6 +1536,7 @@ model Item {
   /// The packs it is bought in besides its own unit: 1 Box = 20 pcs, 1 Gross = 144 pcs.
   buyUnits      ItemUnit[]
   barcodes      RetailBarcode[]           @relation("ItemBarcodes")
+  buyerBarcodes BuyerBarcode[]
   bomComponents BOMLine[]                 @relation("ComponentItem")
   stockLedger   StockLedger[]
   openingStockLines OpeningStockLine[]    @relation("OpeningStockItem")
@@ -1611,7 +1622,17 @@ model Style {
   /// The brand from the Brands master it is made under; brandType follows
   /// from that brand's kind.
   brandId     String?
-  brand       Brand?     @relation(fields: [brandId], references: [id])
+  brand       Brand?     @relation("StyleBrand", fields: [brandId], references: [id])
+  /// Which of our own brands its pieces belong to (23 Dec 2026): a style made
+  /// under a customer's brand (RAYMOND) is still coded as ours. Its pieces'
+  /// codes start with this brand's code (LDCM, VHA); a style under one of our
+  /// own brands has that brand here (lib/productCode).
+  inHouseBrandId String?
+  inHouseBrand   Brand?  @relation("StyleInHouseBrand", fields: [inHouseBrandId], references: [id], onDelete: SetNull)
+  /// The style's part of its pieces' product code (SH-2701): its code without
+  /// the leading company or brand part, worked out once and never changed, so
+  /// codes printed for life stay true (lib/productCode).
+  productCode String?    @unique
   category    String?
   collarType  String?
   sleeveType  String?
@@ -1660,6 +1681,7 @@ model Style {
 
   @@index([code])
   @@index([brandId])
+  @@index([inHouseBrandId])
   @@index([stage])
   @@index([fabricItemId])
   @@index([assignedRoutingId])
@@ -1931,6 +1953,10 @@ model Customer {
   /// it, the consumer-complaints block, the barcode pattern and the number at
   /// the bottom. Set once, used on every order's buyer stickers.
   labelProfile Json?
+  /// Its barcodes saved against our products (buyer_barcodes, 23 Dec 2026).
+  buyerBarcodes BuyerBarcode[]
+  /// Cartons of its goods (job work), barcodes Phase 3.
+  fgCartonsOwned FgCarton[] @relation("FgCartonOwner")
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
@@ -2154,6 +2180,8 @@ model Warehouse {
   stockCounts StockCount[] @relation("WarehouseCounts")
   garments Garment[] @relation("GarmentStore")
   fgCartons FgCarton[] @relation("FgCartonStore")
+  fgCartonMovesFrom FgCartonMove[] @relation("FgCartonMoveFrom")
+  fgCartonMovesTo   FgCartonMove[] @relation("FgCartonMoveTo")
 }
 
 model Department {
@@ -2282,6 +2310,7 @@ model SalesOrder {
   soNumber          String           @unique
   /// Cartons packed for this order: its buyer and number on their stickers.
   fgCartons         FgCarton[]       @relation("FgCartonOrder")
+  packingLists      PackingList[]    @relation("PackingListOrder")
   brandId           String
   brand             Brand            @relation("SOBrand", fields: [brandId], references: [id])
   /// A customer's brand the order is made for (Masters → Outside Brands), when
@@ -2426,6 +2455,8 @@ model SalesOrderLine {
   /// The buyer sticker's lines for this garment: their article and colour
   /// code, the product name, MRP and pieces per pack.
   labelInfo   Json?
+  /// Customer barcodes that first came with this line.
+  buyerBarcodes BuyerBarcode[]
   /// No GST on this line: the rate is 0 whatever the HSN code says.
   taxExempt    Boolean    @default(false)
   totalQty     Decimal    @db.Decimal(10, 2)
@@ -2622,6 +2653,8 @@ model DeliveryChallan {
   garments Garment[] @relation("GarmentChallan")
   /// Cartons loaded on it, scanned or picked: its lines come from their contents.
   fgCartons FgCarton[] @relation("FgCartonChallan")
+  /// Issued when it was dispatched with cartons (barcodes Phase 4).
+  packingList PackingList? @relation("PackingListChallan")
   /// Central stock moved to the order's brand for it, put back if it is cancelled.
   reallocations StockReallocation[] @relation("ReallocationChallan")
 }
@@ -2708,6 +2741,7 @@ model FinishedGoodsReceipt {
   @@index([soId])
   @@map("finished_goods_receipts")
   garments Garment[] @relation("GarmentReceipt")
+  fgCarton FgCarton? @relation("FgCartonReceipt")
 }
 
 model FinishedGoodsReceiptLine {
@@ -3210,6 +3244,8 @@ model PurchaseOrder {
   invoices      PurchaseInvoice[]
   attachments   PurchaseOrderAttachment[]
   purchaseNotes PurchaseNote[]
+  /// Advances paid naming this order as a reference (Supplier Advances Part A, 23 Dec 2026).
+  advancePayments SupplierPayment[] @relation("AdvancePO")
 
   @@index([poNumber])
   @@index([supplierId])
@@ -3768,6 +3804,8 @@ model PurchaseInvoice {
   /// Goods sent back against this bill, on a return challan each.
   returns     PurchaseReturn[]
   debitNotes  DebitNote[]
+  /// Advance money set off against this bill (Supplier Advances Part A, 23 Dec 2026).
+  advanceSetOffs SupplierAdvanceSetOff[] @relation("BillAdvanceSetOffs")
 
   /// The same supplier bill must never be booked twice — a duplicate claims the
   /// input credit a second time, which is the mistake a GST notice is written
@@ -3800,6 +3838,20 @@ model SupplierPayment {
   /// to reconcile it to.
   invoiceId      String?
   invoice        PurchaseInvoice? @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  /// The old bill this settles (Supplier Old Bills Part B, 24 Dec 2026): the
+  /// number of a supplier's bill still unpaid from the old books, brought in
+  /// through Accounts → Opening as an opening bill reference — not a row in
+  /// this database. Set only on a payment with no `invoiceId`; such a payment
+  /// settles that bill number in the books instead of being an advance.
+  ///
+  /// An advance is now a payment with neither this nor `invoiceId` set —
+  /// `advanceWhere` / `isAdvance` in `supplierAdvance.service.ts`.
+  openingBillNo  String?
+  /// The purchase order an advance is for (Supplier Advances Part A, 23 Dec 2026).
+  /// Reference and suggestion only — it does not reserve or settle anything;
+  /// a set-off still names the bill it clears, never this order directly.
+  purchaseOrderId String?
+  purchaseOrder   PurchaseOrder? @relation("AdvancePO", fields: [purchaseOrderId], references: [id], onDelete: Restrict)
   /// Which of our places the payment is booked at — the old ERP's "Location",
   /// empty meaning head office. Kept on the payment rather than read from the
   /// bill because a unit can settle a bill the head office raised.
@@ -3817,6 +3869,12 @@ model SupplierPayment {
   /// the supplier. Only ever set when the bill did not already record TDS —
   /// deducting in both places would pay the supplier twice short.
   tdsAmount      Decimal          @default(0) @db.Decimal(12, 2)
+  /// The section this advance's TDS was deducted under (Supplier Advances
+  /// Part A, 23 Dec 2026) — an advance has no bill to take it from, so Pay
+  /// Advance has its own section box. `SetNull`: a section retired later must
+  /// not block the payment it was once used on.
+  tdsSectionId   String?
+  tdsSectionRef  TdsSection?      @relation("PaymentTdsSection", fields: [tdsSectionId], references: [id], onDelete: SetNull)
   mode           PaymentMode
   referenceNo    String?
   /// Its own column rather than borrowed from `referenceNo`, which already sat
@@ -3842,9 +3900,13 @@ model SupplierPayment {
   createdAt      DateTime         @default(now())
 
   attachments SupplierPaymentAttachment[]
+  /// This payment's own set-offs, where it is the advance (Supplier Advances
+  /// Part A, 23 Dec 2026).
+  advanceSetOffs SupplierAdvanceSetOff[] @relation("AdvanceSetOffs")
 
   pendingTds PendingTds[] @relation("PendingTds")
   @@index([supplierId])
+  @@index([supplierId, openingBillNo])
   @@map("supplier_payments")
 }
 
@@ -3865,6 +3927,42 @@ model SupplierPaymentAttachment {
 
   @@index([paymentId])
   @@map("supplier_payment_attachments")
+}
+
+/// "This advance cleared ₹X of this bill" (Supplier Advances Part A, 23 Dec
+/// 2026) — one row per advance-and-bill pair; setting off more of the same
+/// pair updates that row rather than adding another.
+///
+/// `invoiceId` is the purchase-bill case, used from Part A. `openingBillNo`
+/// is an old bill's number, an Accounts opening reference rather than a row
+/// in this database — Part B, built into the table now so it needs no later
+/// migration. A migration CHECK keeps exactly one of the two set; neither
+/// column is read by anything until Part B switches the second case on.
+///
+/// How much of an advance is left is always worked out from these rows plus
+/// the books, never stored — see `supplierAdvanceMath.ts`.
+model SupplierAdvanceSetOff {
+  id        String          @id @default(cuid())
+  /// The advance — a supplier payment with no bill.
+  paymentId String
+  payment   SupplierPayment @relation("AdvanceSetOffs", fields: [paymentId], references: [id], onDelete: Restrict)
+  /// The purchase bill this clears. Null when `openingBillNo` is set instead.
+  invoiceId String?
+  invoice   PurchaseInvoice? @relation("BillAdvanceSetOffs", fields: [invoiceId], references: [id], onDelete: Restrict)
+  /// The old bill number this clears (Part B) — not a row in this database.
+  openingBillNo String?
+  amount        Decimal     @db.Decimal(12, 2)
+  /// Defaults to today on the form; cannot be before the advance or the bill.
+  setOffDate    DateTime
+  note          String?
+  createdById   String
+  createdBy     User        @relation("AdvanceSetOffsMade", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt     DateTime    @default(now())
+
+  @@unique([paymentId, invoiceId])
+  @@unique([paymentId, openingBillNo])
+  @@index([invoiceId])
+  @@map("supplier_advance_set_offs")
 }
 
 // ═══════════════════════════════════════════
@@ -5409,6 +5507,7 @@ model JobWorkChallanRoll {
 // ═══════════════════════════════════════════
 
 model ManufacturingOrder {
+  fgCartons        FgCarton[]          @relation("FgCartonMo")
   reallocations    StockReallocation[] @relation("ReallocationMO")
   materialExtras   MaterialExtra[]     @relation("MaterialExtraMO")
   id               String      @id @default(cuid())
@@ -7561,6 +7660,7 @@ model Size {
   @@map("sizes")
   garments Garment[] @relation("GarmentSize")
   barcodes RetailBarcode[] @relation("SizeBarcodes")
+  buyerBarcodes BuyerBarcode[]
   cartonLines FgCartonLine[] @relation("FgCartonLineSize")
   jobWorkFloorProposals JobWorkProposal[] @relation("JobWorkProposalSize")
 }
@@ -9445,6 +9545,9 @@ model Garment {
   /// so no other challan can take the same piece; gone with it once dispatched.
   dcId            String?
   dc              DeliveryChallan?   @relation("GarmentChallan", fields: [dcId], references: [id])
+  /// The carton it is sealed in (barcodes Phase 3); cleared when it is taken out.
+  cartonId        String?
+  carton          FgCarton?          @relation("GarmentCarton", fields: [cartonId], references: [id], onDelete: SetNull)
   /// A write-off waiting for approval, or approved. Held while it waits.
   adjustmentId    String?
   /// The credit note it last came back on.
@@ -9467,6 +9570,7 @@ model Garment {
   @@index([bundleId])
   @@index([dcId])
   @@index([adjustmentId])
+  @@index([cartonId])
   @@map("garments")
 }
 
@@ -9507,6 +9611,40 @@ model RetailBarcode {
   @@map("retail_barcodes")
 }
 
+/// How a customer's barcode came to us: printed by us in their format, or on stickers they sent ready-printed.
+enum BuyerBarcodeSource {
+  PRINTED
+  SENT
+}
+
+/// A customer's own barcode for one of our products, item and size (23 Dec 2026, §7.5): every buyer sticker we print
+/// is saved here, and a sticker the customer sends is linked by one scan per colour and size, so the scanner knows
+/// it. One barcode stands for one product for that customer; a product may have several (a pattern with the year).
+model BuyerBarcode {
+  id          String             @id @default(cuid())
+  customerId  String
+  customer    Customer           @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  /// As the scanner reads it: trimmed, capitals, no spaces.
+  barcode     String
+  itemId      String
+  item        Item               @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  sizeId      String?
+  size        Size?              @relation(fields: [sizeId], references: [id], onDelete: Cascade)
+  source      BuyerBarcodeSource
+  /// The order line it first came with.
+  soLineId    String?
+  soLine      SalesOrderLine?    @relation(fields: [soLineId], references: [id], onDelete: SetNull)
+  createdById String?
+  createdBy   User?              @relation("BuyerBarcodeCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime           @default(now())
+
+  @@unique([customerId, barcode])
+  // text_pattern_ops: Track & Trace finds a barcode by its start, whatever the database sorting.
+  @@index([barcode(ops: raw("text_pattern_ops"))])
+  @@index([itemId, sizeId])
+  @@map("buyer_barcodes")
+}
+
 // ═══════════════════════════════════════════
 // FINISHED GOODS CARTONS — packed in the store, dispatched by scanning
 // ═══════════════════════════════════════════
@@ -9534,6 +9672,22 @@ model FgCarton {
   /// Opened: its pieces back in the store, loose.
   openedAt      DateTime?
   openReason    String?
+  /// The manufacturing order it was packed for (barcodes Phase 3, 23 Dec 2026).
+  moId          String?
+  mo            ManufacturingOrder?   @relation("FgCartonMo", fields: [moId], references: [id], onDelete: SetNull)
+  /// Packed at the Packing step: the finished-goods receipt its closing booked in. Undo cancels it.
+  fgReceiptId   String?               @unique
+  fgReceipt     FinishedGoodsReceipt? @relation("FgCartonReceipt", fields: [fgReceiptId], references: [id], onDelete: SetNull)
+  packedAtStep  Boolean               @default(false)
+  /// When it was loaded on its challan: its place in the packing list (barcodes Phase 4). Cleared when taken off.
+  loadedAt      DateTime?
+  /// Typed when wanted, in kg.
+  grossKg       Decimal?              @db.Decimal(10, 2)
+  netKg         Decimal?              @db.Decimal(10, 2)
+  /// Whose goods: ours, or a customer's (job work). A carton never mixes owners.
+  ownership       StockOwnership @default(OWNED)
+  ownerCustomerId String?
+  ownerCustomer   Customer?      @relation("FgCartonOwner", fields: [ownerCustomerId], references: [id], onDelete: SetNull)
   /// The share its pieces are on (multi-brand phase 5): the order's brand, or blank for central.
   brandId       String?
   brand         Brand?           @relation("FgCartonBrand", fields: [brandId], references: [id], onDelete: Restrict)
@@ -9542,11 +9696,15 @@ model FgCarton {
   createdAt     DateTime         @default(now())
   updatedAt     DateTime         @updatedAt
 
-  lines FgCartonLine[]
+  lines    FgCartonLine[]
+  moves    FgCartonMove[]
+  garments Garment[]      @relation("GarmentCarton")
 
   @@index([warehouseId, status])
   @@index([dcId])
   @@index([soId])
+  @@index([moId])
+  @@index([ownerCustomerId])
   @@map("fg_cartons")
 }
 
@@ -9562,6 +9720,8 @@ model FgCartonLine {
   /// "A" first quality, "B" B-grade.
   grade    String   @default("A")
   qty      Int
+  /// Taken out since it was packed; inside = qty − outQty.
+  outQty   Int      @default(0)
 
   @@index([cartonId])
   @@index([itemId, sizeId])
@@ -9575,6 +9735,70 @@ enum FgCartonStatus {
   DISPATCHED
   /// Unpacked: its pieces are loose in the store again.
   OPENED
+  /// Some pieces taken out, some still inside.
+  OPEN
+  /// Every piece taken out. It stays on file with its code.
+  EMPTY
+}
+
+/// What happened to a carton after it was packed: pieces taken out, or the carton moved whole to another store.
+model FgCartonMove {
+  id              String           @id @default(cuid())
+  cartonId        String
+  carton          FgCarton         @relation(fields: [cartonId], references: [id], onDelete: Cascade)
+  kind            FgCartonMoveKind
+  /// Taken out: [{ itemId, sizeId, grade, qty }].
+  lines           Json?
+  /// Taken out by scanning tags: their codes.
+  garmentCodes    String[]
+  fromWarehouseId String?
+  fromWarehouse   Warehouse?       @relation("FgCartonMoveFrom", fields: [fromWarehouseId], references: [id])
+  toWarehouseId   String?
+  toWarehouse     Warehouse?       @relation("FgCartonMoveTo", fields: [toWarehouseId], references: [id])
+  note            String?
+  createdById     String?
+  createdBy       User?            @relation("FgCartonMoveBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt       DateTime         @default(now())
+
+  @@index([cartonId])
+  @@map("fg_carton_moves")
+}
+
+/// A dispatch's packing list (barcodes Phase 4, spec §9): issued with its own number when a challan with cartons is
+/// dispatched, as it was then (snapshot); cancelled with the challan, keeping its number.
+model PackingList {
+  id            String            @id @default(cuid())
+  plNumber      String            @unique
+  financialYear String
+  dcId          String            @unique
+  dc            DeliveryChallan   @relation("PackingListChallan", fields: [dcId], references: [id], onDelete: Restrict)
+  soId          String?
+  so            SalesOrder?       @relation("PackingListOrder", fields: [soId], references: [id], onDelete: SetNull)
+  status        PackingListStatus @default(ISSUED)
+  /// The list as issued: cartons in loading order with what was inside, loose pieces, totals.
+  snapshot      Json
+  issuedAt      DateTime          @default(now())
+  issuedById    String?
+  issuedBy      User?             @relation("PackingListIssuedBy", fields: [issuedById], references: [id], onDelete: SetNull)
+  cancelledAt   DateTime?
+  cancelledById String?
+  cancelledBy   User?             @relation("PackingListCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  cancelReason  String?
+
+  @@index([soId])
+  @@map("packing_lists")
+}
+
+enum PackingListStatus {
+  ISSUED
+  CANCELLED
+}
+
+enum FgCartonMoveKind {
+  /// Pieces taken out, loose in the same store.
+  TAKE_OUT
+  /// The carton moved whole to another store.
+  MOVE
 }
 
 /// How a shared expense is split between the brands each month.

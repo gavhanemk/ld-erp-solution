@@ -17,6 +17,8 @@ import { AppError } from '../middleware/errorHandler'
 /** As on the buyer's own stickers: X03AEAA00014-M826100 — size 03, article, colour, year 26, then 100. */
 export const DEFAULT_PATTERN = 'X{size}{article}-{colour}{yy}100'
 
+type Db = Prisma.TransactionClient | typeof prisma
+
 const text = (max: number) => z.string().trim().max(max).default('')
 
 export const profileSchema = z.object({
@@ -50,8 +52,8 @@ export const saveSchema = z.object({
   lines: z.array(z.object({ soLineId: z.string().min(1), info: lineInfoSchema })).max(200),
 })
 
-async function orderOf(moId: string) {
-  const mo = await prisma.manufacturingOrder.findUnique({
+async function orderOf(moId: string, db: Db = prisma) {
+  const mo = await db.manufacturingOrder.findUnique({
     where: { id: moId },
     select: {
       id: true,
@@ -91,17 +93,25 @@ async function orderOf(moId: string) {
 }
 
 /** Everything the buyer stickers of one order need, saved details over sensible starting ones. */
-export async function buyerLabelsOf(moId: string) {
-  const mo = await orderOf(moId)
+export async function buyerLabelsOf(moId: string, db: Db = prisma) {
+  const mo = await orderOf(moId, db)
   const c = mo.so.customer
-  const [packedRows, lastReceipt] = await Promise.all([
-    prisma.finishedGoodsReceiptLine.groupBy({
+  const itemIds = [...new Set(mo.lines.map((l) => l.soLine?.itemId).filter((x): x is string => !!x))]
+  const [packedRows, lastReceipt, savedBarcodes] = await Promise.all([
+    db.finishedGoodsReceiptLine.groupBy({
       by: ['itemId', 'sizeId'],
       where: { receipt: { moId: mo.id, cancelledAt: null }, grade: 'A' },
       _sum: { qty: true },
     }),
-    prisma.finishedGoodsReceipt.findFirst({ where: { moId: mo.id, cancelledAt: null }, orderBy: { receiptDate: 'desc' }, select: { receiptDate: true } }),
+    db.finishedGoodsReceipt.findFirst({ where: { moId: mo.id, cancelledAt: null }, orderBy: { receiptDate: 'desc' }, select: { receiptDate: true } }),
+    // The customer's barcodes already saved for these products: printed by us, or their own stickers linked.
+    db.buyerBarcode.findMany({ where: { customerId: c.id, itemId: { in: itemIds } }, select: { id: true, barcode: true, source: true, itemId: true, sizeId: true }, orderBy: { createdAt: 'asc' } }),
   ])
+  const barcodesOf = new Map<string, Array<{ id: string; barcode: string; source: 'PRINTED' | 'SENT' }>>()
+  for (const b of savedBarcodes) {
+    const key = `${b.itemId}|${b.sizeId ?? ''}`
+    barcodesOf.set(key, [...(barcodesOf.get(key) ?? []), { id: b.id, barcode: b.barcode, source: b.source }])
+  }
   const packed = new Map(packedRows.map((r) => [`${r.itemId}|${r.sizeId ?? ''}`, Number(r._sum.qty ?? 0)]))
 
   const saved = profileSchema.safeParse(c.labelProfile ?? {})
@@ -129,13 +139,15 @@ export async function buyerLabelsOf(moId: string) {
           packed: packed.get(`${so.itemId}|${z.id}`) ?? 0,
           text: profile.sizes[z.id]?.text || z.label || z.code,
           ref: profile.sizes[z.id]?.ref ?? '',
+          barcodes: (barcodesOf.get(`${so.itemId}|${z.id}`) ?? []).map((b) => b.barcode),
+          saved: barcodesOf.get(`${so.itemId}|${z.id}`) ?? [],
         }))
         .filter((z) => z.ordered > 0 || z.packed > 0)
       const savedInfo = lineInfoSchema.safeParse(so.labelInfo ?? {})
       const info: LabelLineInfo = savedInfo.success && so.labelInfo
         ? savedInfo.data
         : { article: so.styleCode ?? l.style.code, colour: '', product: so.printName || l.style.name, mrp: l.style.mrp == null ? null : Number(l.style.mrp), packQty: 1 }
-      return { soLineId: so.id, itemCode: so.item.code, itemName: so.item.name, style: l.style.code, color: l.color, sizeGroup: l.style.sizeGroup?.name ?? null, info, sizes }
+      return { soLineId: so.id, itemId: so.itemId, itemCode: so.item.code, itemName: so.item.name, style: l.style.code, color: l.color, sizeGroup: l.style.sizeGroup?.name ?? null, info, sizes }
     })
 
   return {

@@ -1,5 +1,5 @@
-import { lineRequiredQty, SAMPLE_MATERIAL_SOURCE_LABEL } from '@ld-erp/shared'
-import { colourGrid, lineColour, lineItem, measureMatrix, stepFacts } from './samplingFlow'
+import { lineRequiredQty, perPieceAverage, SAMPLE_MATERIAL_SOURCE_LABEL } from '@ld-erp/shared'
+import { colourGrid, IN_HOUSE_LABEL, lineColour, lineItem, measureMatrix, stepFacts } from './samplingFlow'
 import { howToOf } from './measurePoints'
 import type { Lookups, SampleRequest, SampleRound } from './types'
 
@@ -142,7 +142,7 @@ export function techPackContent(input: TechPackInput) {
   const facts: Array<[string, string]> = [
     ['Sample No', request.number],
     ['Title', request.title],
-    ['Buyer', request.customer?.name ?? 'Internal development'],
+    ['Buyer', request.customer?.name ?? IN_HOUSE_LABEL],
     ['Brand', request.brand.name],
     ['Buyer ref', orDash(request.buyerRef)],
     ['Buyer style', orDash(request.buyerStyleRef)],
@@ -191,8 +191,9 @@ export function techPackContent(input: TechPackInput) {
     },
     {
       title: 'Materials and trims',
-      head: ['Part', 'Material', 'Colour', 'Qty / pc', 'Wastage', 'Required', 'Source'],
-      widths: [1.4, 3.6, 1.4, 1, 1, 1.4, 1.6],
+      // Avg / pc: what one piece uses, wastage included (LD-559).
+      head: ['Part', 'Material', 'Colour', 'Avg / pc', 'Required', 'Source'],
+      widths: [1.4, 3.8, 1.4, 1.2, 1.4, 1.6],
       rows: s.materials.map((l) => {
         const it = lineItem(l, round, lookups.items)
         const shown = it.code ? `${it.name} (${it.code})` : it.name
@@ -201,8 +202,7 @@ export function techPackContent(input: TechPackInput) {
           orDash(l.component),
           extra ? `${shown} · ${extra}` : shown,
           lineColour(l.colour),
-          l.qtyPerPiece ? figure(Number(l.qtyPerPiece)) : '—',
-          l.wastagePct ? `${figure(Number(l.wastagePct))}%` : '—',
+          l.qtyPerPiece ? String(perPieceAverage(Number(l.qtyPerPiece), Number(l.wastagePct))) : '—',
           `${figure(lineRequiredQty(l, s))} ${it.uom}`.trim(),
           SAMPLE_MATERIAL_SOURCE_LABEL[l.source] ?? l.source,
         ]

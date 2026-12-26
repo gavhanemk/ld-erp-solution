@@ -17,6 +17,8 @@ import {
   Printer,
   Ban,
   Trash2,
+  Paperclip,
+  UploadCloud,
 } from 'lucide-react'
 import { api, apiErrorMessage, can, type Paginated } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
@@ -28,11 +30,16 @@ import { Section } from '@/components/purchase/Section'
 import { DeleteOrderDialog, type DeleteChoice } from '@/components/purchase/DeleteOrderDialog'
 import { Field } from './SampleSpecEditor'
 import { FORM_GRID_3 } from './spec/parts'
-import { SampleRequestEditor, TechPackFields } from './SampleRequestEditor'
+import { SampleForChoice, SampleRequestEditor, TechPackFields } from './SampleRequestEditor'
 import { ColumnsButton } from '@/components/tables/ColumnsButton'
 import { ScrollableTable } from '@/components/tables/ScrollableTable'
 import {
+  brandsFor,
+  IN_HOUSE_LABEL,
   isLate,
+  keptBrand,
+  partyFields,
+  partyProblem,
   REGISTER_COLUMNS,
   REGISTER_HIDDEN_BY_DEFAULT,
   registerNextAction,
@@ -41,9 +48,12 @@ import {
   sampleHref,
   stateBadge,
   STYLE_NOT_MADE,
+  type SampleFor,
 } from './samplingFlow'
 import type { SampleRequest, Lookups } from './types'
 import { sampleLookups } from './sampleLookups'
+import { attachSampleFile, markReadOnOpen } from './sampleUpload'
+import { readableFile } from './techPack/TechPackReadWindow'
 import { SAMPLE_STATE_LABEL, STYLE_STAGE_LABEL } from '@ld-erp/shared'
 
 /** The register's views, by the names the API takes: one per Sample Requests tab. */
@@ -211,9 +221,9 @@ function Register({ view }: { view: RegisterView }) {
       .then(setLookups)
       .catch((e) => setError(apiErrorMessage(e)))
   }, [])
-  const open = (r: SampleRequest) => {
+  const open = (r: SampleRequest, at?: Parameters<typeof sampleHref>[1]) => {
     rememberReturn()
-    router.push(sampleHref(r.number))
+    router.push(sampleHref(r.number, at))
   }
   /** The request whole, as the editor needs it: the register carries only its latest round. */
   const editDetails = async (id: string) => {
@@ -388,7 +398,7 @@ function Register({ view }: { view: RegisterView }) {
           </span>
         )
       case 'buyer':
-        return r.customer?.name ?? <span className="text-muted-foreground">Internal development</span>
+        return r.customer?.name ?? <span className="text-muted-foreground">{IN_HOUSE_LABEL}</span>
       case 'brand':
         return r.brand.name
       case 'buyerRef':
@@ -711,20 +721,36 @@ function Register({ view }: { view: RegisterView }) {
         <CreateRequest
           lookups={lookups}
           close={() => setCreating(false)}
-          done={(r) => {
+          done={(r, { readId, uploadError }) => {
             setCreating(false)
             // Listed at once, and said so: its own page can take a moment to open
             // (17.8 s on a first open, 14 Dec 2026), and the list behind it stayed old.
             setError('')
-            setMessage(`${r.number} created. Opening it…`)
+            setMessage(
+              uploadError
+                ? `${r.number} created, but the tech pack did not upload. ${uploadError}`
+                : `${r.number} created. Opening it…`
+            )
             void load()
-            // Straight on to the new request, to attach the tech pack and set the style.
-            open(r)
+            // Straight on to the new request, on the tech pack just added (reader started) or, when it
+            // did not upload, with a note to upload it in Files. Nothing is lost either way.
+            open(r, { step: 'Brief', read: readId, uploadFailed: !!uploadError })
           }}
         />
       )}
     </div>
   )
+}
+/** The most a tech pack chosen in the New sample request window may be: the Files limit. */
+const TECH_PACK_MAX_MB = 50
+/** One sentence on why a chosen file is not taken, or '' when it is. */
+function techPackProblem(f: File) {
+  if (!readableFile({ fileName: f.name, mimeType: f.type || null }))
+    return `${f.name} is not a PDF, JPG or PNG. Choose the tech pack as one of those.`
+  if (f.size === 0) return `${f.name} is empty. Choose the file again.`
+  if (f.size > TECH_PACK_MAX_MB * 1024 * 1024)
+    return `${f.name} is ${(f.size / 1024 / 1024).toFixed(1)}MB. The limit is ${TECH_PACK_MAX_MB}MB.`
+  return ''
 }
 function CreateRequest({
   lookups,
@@ -733,9 +759,12 @@ function CreateRequest({
 }: {
   lookups: Lookups
   close: () => void
-  done: (r: SampleRequest) => void
+  /** The request made, and what became of the tech pack chosen with it: the file to read, or why it did not upload. */
+  done: (r: SampleRequest, after: { readId?: string; uploadError?: string }) => void
 }) {
   const [clientKey] = useState(() => crypto.randomUUID()),
+    // Asked first (LD-559): our own development has no buyer, and only our own brands.
+    [sampleFor, setSampleFor] = useState<SampleFor>('IN_HOUSE'),
     [title, setTitle] = useState(''),
     [customerId, setCustomer] = useState(''),
     [brandId, setBrand] = useState(''),
@@ -744,27 +773,61 @@ function CreateRequest({
     [brief, setBrief] = useState(''),
     [requiredAt, setRequired] = useState(''),
     [techPack, setTechPack] = useState({ buyerStyleRef: '', season: '', garmentCategory: '' }),
+    // The buyer's tech pack, kept here until the request exists to hold it (LD-559).
+    [pack, setPack] = useState<File | null>(null),
+    [packProblem, setPackProblem] = useState(''),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
+  const client = sampleFor === 'CLIENT'
+  // Attaching a file is an edit of the request, so only whoever may edit is offered the box.
+  const canAttach = can('sampling', 'edit')
+  const choosePack = (chosen: File | undefined) => {
+    if (!chosen) return
+    const problem = techPackProblem(chosen)
+    setPackProblem(problem)
+    if (!problem) setPack(chosen)
+  }
+  const choose = (next: SampleFor) => {
+    setSampleFor(next)
+    // An outside brand does not stay on an in-house sample: Save then asks for one.
+    setBrand(keptBrand(brandId, lookups.brands, next))
+    setError('')
+  }
   const save = async () => {
     setError('')
     setBusy(true)
     try {
+      const party = partyFields(sampleFor, { customerId: customerId || null, buyerRef, buyerStyleRef: techPack.buyerStyleRef })
       const r = await api.post<{ data: SampleRequest }>('/sampling', {
         clientKey,
         title,
-        customerId: customerId || null,
+        customerId: party.customerId,
         brandId,
         owner,
-        buyerRef,
+        buyerRef: party.buyerRef,
         brief,
         requiredAt: requiredAt || null,
         // Optional words from the tech pack; an empty box is saved as nothing.
-        buyerStyleRef: techPack.buyerStyleRef.trim() || null,
+        buyerStyleRef: party.buyerStyleRef.trim() || null,
         season: techPack.season.trim() || null,
         garmentCategory: techPack.garmentCategory.trim() || null,
       })
-      done(r.data)
+      // The request exists now. The tech pack goes to its Files next, with Create still busy so a second press
+      // cannot make a second request. If it fails the request still opens, and says the file did not upload.
+      let readId: string | undefined
+      let uploadError = ''
+      if (pack && canAttach) {
+        try {
+          const { attachment } = await attachSampleFile(r.data, pack)
+          // Read starts only when the reader is set up and the file is one it can read.
+          if (attachment && lookups.readerOn && readableFile(attachment)) readId = attachment.id
+        } catch (e) {
+          uploadError = apiErrorMessage(e, e instanceof Error ? e.message : '') || 'The tech pack did not upload.'
+        }
+      }
+      // Kept in this tab for the request's page: a read starts without a press only from here, never from a link.
+      if (readId) markReadOnOpen(readId)
+      done(r.data, { readId, uploadError })
     } catch (e) {
       setError(apiErrorMessage(e))
     } finally {
@@ -775,13 +838,17 @@ function CreateRequest({
     <FormFrame
       icon={FlaskConical}
       title="New sample request"
-      subtitle="Start with the buyer brief. The tech pack is attached in the next step."
+      subtitle={
+        canAttach
+          ? "Start with the brief. Add the buyer's tech pack now if you have it, or later in Files."
+          : 'Start with the brief.'
+      }
       busy={busy}
       error={error}
       onClose={close}
       primary={
         <button className="btn-primary" type="submit" form="sample-request-form" disabled={busy}>
-          {busy ? 'Creating…' : 'Create & add tech pack'} <ArrowRight size={15} />
+          {busy ? 'Creating…' : 'Create request'} <ArrowRight size={15} />
         </button>
       }
       footer={
@@ -794,8 +861,14 @@ function CreateRequest({
         id="sample-request-form"
         onSubmit={(e) => {
           e.preventDefault()
+          if (busy) return
           if (!brandId) {
             setError('Choose a brand for this request.')
+            return
+          }
+          const missing = partyProblem(sampleFor, customerId)
+          if (missing) {
+            setError(missing)
             return
           }
           void save()
@@ -804,6 +877,29 @@ function CreateRequest({
         <fieldset disabled={busy} className="space-y-3">
           <Section icon={Building2} title="Buyer & request">
             <div className={FORM_GRID_3}>
+              <SampleForChoice value={sampleFor} onChange={choose} />
+              <Field label="Brand" required>
+                <SmartSelect className="form-input" value={brandId} onChange={(e) => setBrand(e.target.value)}>
+                  <option value="">Pick brand</option>
+                  {brandsFor(lookups.brands, sampleFor).map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}
+                    </option>
+                  ))}
+                </SmartSelect>
+              </Field>
+              {client && (
+                <Field label="Buyer" required>
+                  <SmartSelect className="form-input" value={customerId} onChange={(e) => setCustomer(e.target.value)}>
+                    <option value="">Pick the buyer</option>
+                    {lookups.customers.map((x) => (
+                      <option key={x.id} value={x.id}>
+                        {x.name}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                </Field>
+              )}
               <div className="md:col-span-2">
                 <Field label="Request title" required>
                   <input
@@ -816,42 +912,83 @@ function CreateRequest({
                   />
                 </Field>
               </div>
-              <Field label="Brand" required>
-                <SmartSelect className="form-input" value={brandId} onChange={(e) => setBrand(e.target.value)}>
-                  <option value="">Pick brand</option>
-                  {lookups.brands.map((x) => (
-                    <option key={x.id} value={x.id}>
-                      {x.name}
-                    </option>
-                  ))}
-                </SmartSelect>
-              </Field>
-              <Field label="Buyer">
-                <SmartSelect className="form-input" value={customerId} onChange={(e) => setCustomer(e.target.value)}>
-                  <option value="">Internal development</option>
-                  {lookups.customers.map((x) => (
-                    <option key={x.id} value={x.id}>
-                      {x.name}
-                    </option>
-                  ))}
-                </SmartSelect>
-              </Field>
-              <Field label="Buyer reference">
-                <input
-                  className="form-input"
-                  placeholder="e.g. PO or mail reference"
-                  value={buyerRef}
-                  onChange={(e) => setBuyerRef(e.target.value)}
-                />
-              </Field>
+              {client && (
+                <Field label="Buyer reference">
+                  <input
+                    className="form-input"
+                    placeholder="e.g. PO or mail reference"
+                    value={buyerRef}
+                    onChange={(e) => setBuyerRef(e.target.value)}
+                  />
+                </Field>
+              )}
             </div>
           </Section>
+          {canAttach && (
+            <Section icon={Paperclip} title="Tech pack">
+              <div className="space-y-2">
+                {pack ? (
+                  <div className="border-border bg-secondary flex items-center gap-2 rounded-lg border px-3 py-1.5">
+                    <Paperclip size={13} className="text-muted-foreground shrink-0" />
+                    <span className="min-w-0 flex-1 truncate text-sm">{pack.name}</span>
+                    <button
+                      type="button"
+                      className="btn-secondary h-7 px-2 text-xs"
+                      onClick={() => {
+                        setPack(null)
+                        setPackProblem('')
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ) : (
+                  <label
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault()
+                      choosePack(e.dataTransfer.files[0])
+                    }}
+                    // The file box inside is focusable (sr-only, not hidden), so Tab stops here and Space or Enter opens the chooser.
+                    className="focus-within:ring-primary/40 border-border bg-secondary relative flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-dashed px-3 py-3 hover:border-teal-500/40 focus-within:ring-2"
+                  >
+                    <UploadCloud size={18} className="text-muted-foreground shrink-0" />
+                    <span className="min-w-0">
+                      <span className="text-foreground block text-sm">Choose the buyer’s tech pack</span>
+                      <span className="text-muted-foreground block text-xs">
+                        or drag and drop · PDF, JPG or PNG, up to {TECH_PACK_MAX_MB}MB. It is kept in this request’s Files.
+                      </span>
+                    </span>
+                    <input
+                      type="file"
+                      accept=".pdf,.jpg,.jpeg,.png"
+                      className="sr-only"
+                      onChange={(e) => {
+                        choosePack(e.target.files?.[0])
+                        e.target.value = ''
+                      }}
+                    />
+                  </label>
+                )}
+                {packProblem && (
+                  <p role="alert" className="warn-text text-xs">
+                    {packProblem}
+                  </p>
+                )}
+              </div>
+            </Section>
+          )}
           <Section icon={FileText} title="From the tech pack">
+            {/* Read is only there for whoever may edit, and when the reader is set up; the line must not point to a button that is not. */}
+            {canAttach && lookups.readerOn && (
+              <p className="text-muted-foreground mb-3 text-xs">Or leave them for Read to fill from the tech pack.</p>
+            )}
             <div className={FORM_GRID_3}>
               <TechPackFields
                 lookups={lookups}
                 value={techPack}
                 onChange={(key, text) => setTechPack((t) => ({ ...t, [key]: text }))}
+                hideBuyerStyleRef={!client}
               />
             </div>
           </Section>
@@ -876,16 +1013,17 @@ function CreateRequest({
                 />
               </Field>
               <div className="col-span-full">
-                <Field
-                  label="Buyer brief & design references"
-                  required
-                >
+                <Field label={client ? 'Buyer brief & design references' : 'Brief & design references'} required>
                   <textarea
                     className="form-input"
                     rows={4}
                     required
                     maxLength={4000}
-                    placeholder="e.g. What does the buyer need? Design references and specific instructions."
+                    placeholder={
+                      client
+                        ? 'e.g. What does the buyer need? Design references and specific instructions.'
+                        : 'e.g. What should the sample show? Design references and specific instructions.'
+                    }
                     value={brief}
                     onChange={(e) => setBrief(e.target.value)}
                   />

@@ -1,6 +1,6 @@
 'use client'
-import { useEffect, useState } from 'react'
-import { ImageOff, Plus, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { ImageOff, Loader2, Plus, Save, Trash2, Upload } from 'lucide-react'
 import {
   ARTWORK_TECHNIQUES,
   ARTWORK_TECHNIQUE_LABEL,
@@ -26,6 +26,7 @@ import { FileThumb } from '@/components/ui/FilePreview'
 import { WashSymbol } from '@/components/packages/WashCare'
 import { CELL, TH } from '../spec/parts'
 import { ConstructionTable } from '../spec/ConstructionTable'
+import type { ConstructionEditRow } from '../specRules'
 import type { TechPackTable } from '../techPack'
 import type { ColourwayGridRow, TechPackColour, TechPackMaterialRow } from '../techPackForm'
 
@@ -47,8 +48,17 @@ const Field = ({ label, children, hint }: { label: string; children: React.React
     {hint && <span className="text-muted-foreground mt-1 block text-xs">{hint}</span>}
   </label>
 )
-const FromSpec = ({ part }: { part: string }) => (
-  <p className="text-muted-foreground text-xs">From the sample’s specification. Change it in Specification → {part}.</p>
+/** Opens that part of the sample's specification (LD-559): the window asks first if there is something unsaved. */
+const OpenSpec = ({ part, onOpen }: { part: string; onOpen: () => void }) => (
+  <button type="button" className="btn-secondary h-7 shrink-0 px-2.5 text-xs" onClick={onOpen}>
+    Open Specification → {part}
+  </button>
+)
+const FromSpec = ({ part, onOpen, source = 'the sample’s specification' }: { part: string; onOpen?: () => void; source?: string }) => (
+  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+    <p className="text-muted-foreground text-xs">From {source}. Change it in Specification → {part}.</p>
+    {onOpen && <OpenSpec part={part} onOpen={onOpen} />}
+  </div>
 )
 
 /** A table as the PDF prints it, shown read-only. */
@@ -143,28 +153,40 @@ export function CoverPart({
   )
 }
 
+/** A new sketch on a picture: the first is the front view, the rest are details. */
+export const sketchOn = (attachmentId: string, already: number): TechPackContent['sketches'][number] => ({
+  key: newKey('k'),
+  attachmentId,
+  view: already ? 'DETAIL' : 'FRONT',
+  title: '',
+  callouts: [''],
+})
+
 export function SketchesPart({
   content,
   set,
   pictures,
   readOnly,
+  onUpload,
+  uploading = false,
 }: {
   content: TechPackContent
   set: SetContent
   /** The pictures in the sample's Files. */
   pictures: SampleAttachment[]
   readOnly: boolean
+  /**
+   * Adds a picture to the sample's Files and a sketch on it (LD-559). Given only to
+   * someone who may add files; the window says where a refusal goes.
+   */
+  onUpload?: (file: File) => Promise<void>
+  /** A picture is being sent. */
+  uploading?: boolean
 }) {
+  const pick = useRef<HTMLInputElement>(null)
   const sketch = (key: string, patch: Partial<TechPackContent['sketches'][number]>) =>
     set((c) => ({ ...c, sketches: c.sketches.map((s) => (s.key === key ? { ...s, ...patch } : s)) }))
-  const add = () =>
-    set((c) => ({
-      ...c,
-      sketches: [
-        ...c.sketches,
-        { key: newKey('k'), attachmentId: pictures[0]?.id ?? '', view: c.sketches.length ? 'DETAIL' : 'FRONT', title: '', callouts: [''] },
-      ],
-    }))
+  const add = () => set((c) => ({ ...c, sketches: [...c.sketches, sketchOn(pictures[0]?.id ?? '', c.sketches.length)] }))
   const remove = (key: string) =>
     set((c) => ({
       ...c,
@@ -178,7 +200,7 @@ export function SketchesPart({
   return (
     <div className="space-y-3">
       <p className="text-muted-foreground text-xs">
-        Front, back and detail drawings or photos from the sample’s Files, each with numbered notes beside it. Add a picture in Files to use it here.
+        Front, back and detail drawings or photos from the sample’s Files, each with numbered notes beside it. Add a picture here or in Files to use it.
       </p>
       {!content.sketches.length && <p className="text-muted-foreground text-sm">No sketches yet.</p>}
       {content.sketches.map((s, i) => {
@@ -261,26 +283,121 @@ export function SketchesPart({
         )
       })}
       {!readOnly && (
-        <button
-          type="button"
-          className="btn-secondary h-9 px-3 text-sm"
-          disabled={!pictures.length || content.sketches.length >= TECH_PACK_MAX_SKETCHES}
-          title={!pictures.length ? 'Add a picture to the sample’s Files first' : undefined}
-          onClick={add}
-        >
-          <Plus size={14} /> Add sketch
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="btn-secondary h-9 px-3 text-sm"
+            disabled={!pictures.length || content.sketches.length >= TECH_PACK_MAX_SKETCHES}
+            title={!pictures.length ? (onUpload ? 'Upload a picture first' : 'Add a picture to the sample’s Files first') : undefined}
+            onClick={add}
+          >
+            <Plus size={14} /> Add sketch
+          </button>
+          {onUpload && (
+            <>
+              <input
+                ref={pick}
+                type="file"
+                accept="image/*"
+                hidden
+                aria-label="Choose a picture to upload"
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  // Cleared, so the same picture can be chosen again after a refusal.
+                  e.target.value = ''
+                  if (file) void onUpload(file)
+                }}
+              />
+              <button type="button" className="btn-secondary h-9 px-3 text-sm" disabled={uploading} onClick={() => pick.current?.click()}>
+                {uploading ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} Upload picture
+              </button>
+            </>
+          )}
+        </div>
       )}
-      {!pictures.length && <p className="warn-text text-xs">The sample has no pictures in Files yet.</p>}
+      {!pictures.length && (
+        <p className="warn-text text-xs">
+          {onUpload && !readOnly ? 'The sample has no pictures yet. Upload one to start a sketch.' : 'The sample has no pictures in Files yet.'}
+        </p>
+      )}
     </div>
   )
 }
 
 /**
- * Construction (16 Dec 2026): the specification's table and notes, read only.
- * They are typed once, in Specification → Style & colours, and printed from there.
+ * Construction, as it is being changed here (LD-559). The window holds it, not the
+ * card: a folded card is not drawn, and what was typed in it must stay counted as
+ * unsaved.
  */
-export function ConstructionPart({ rows, notes }: { rows: SampleConstructionRow[]; notes: string }) {
+export interface ConstructionEdit {
+  rows: ConstructionEditRow[]
+  notes: string
+  /** The rows or notes differ from the saved ones. */
+  changed: boolean
+  saving: boolean
+  /** The server's sentence when the save was refused; the edits stay. */
+  error: string
+  onChange: (rows: ConstructionEditRow[], notes: string) => void
+  onSave: () => void
+}
+
+/**
+ * Construction (16 Dec 2026): the specification's table and notes, printed from
+ * there. Read only here, until the latest round is a draft and nothing in the
+ * specification behind is unsaved (LD-559): then it is changed in place and
+ * saved to that round's specification. `lock` says why it is not, in words.
+ */
+export function ConstructionPart({
+  rows,
+  notes,
+  lock,
+  edit,
+  readOnly,
+  onOpen,
+}: {
+  /** The specification's filled rows, for the read-only view. */
+  rows: SampleConstructionRow[]
+  notes: string
+  /** Why it cannot be changed here (constructionLock); null when it can. */
+  lock: string | null
+  edit?: ConstructionEdit
+  /** The window is saving or making: nothing is typed meanwhile. */
+  readOnly: boolean
+  onOpen?: () => void
+}) {
+  if (lock === null && edit) {
+    const locked = readOnly || edit.saving
+    return (
+      <div className="space-y-3">
+        <ConstructionTable rows={edit.rows} readOnly={locked} onChange={(next) => edit.onChange(next, edit.notes)} />
+        <Field label="Construction notes">
+          <textarea
+            rows={2}
+            className="form-input w-full"
+            maxLength={4000}
+            disabled={locked}
+            placeholder="Anything the table does not say"
+            value={edit.notes}
+            onChange={(e) => edit.onChange(edit.rows, e.target.value)}
+          />
+        </Field>
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" className="btn-primary h-9 px-3 text-sm" disabled={locked || !edit.changed} onClick={edit.onSave}>
+            {edit.saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} Save construction
+          </button>
+          <span className="text-muted-foreground text-xs">
+            {edit.changed ? 'Not saved yet. ' : ''}Saving here changes the sample’s specification.
+          </span>
+        </div>
+        {edit.error && (
+          <p role="alert" className="warn-text text-sm">
+            {edit.error}
+          </p>
+        )}
+        <FromSpec part="Style & colours" onOpen={onOpen} />
+      </div>
+    )
+  }
   const keyed = rows.map((r, i) => ({ ...r, key: `spec-${i}` }))
   return (
     <div className="space-y-3">
@@ -291,7 +408,8 @@ export function ConstructionPart({ rows, notes }: { rows: SampleConstructionRow[
           <p className="whitespace-pre-line">{notes.trim()}</p>
         </div>
       )}
-      <FromSpec part="Style & colours" />
+      {lock && <p className="text-muted-foreground text-xs">{lock}</p>}
+      <FromSpec part="Style & colours" onOpen={onOpen} />
     </div>
   )
 }
@@ -302,6 +420,7 @@ export function MaterialsPart({
   content,
   set,
   readOnly,
+  onOpen,
 }: {
   rows: TechPackMaterialRow[]
   /** The rows as the PDF prints them, for the columns read from the specification. */
@@ -309,6 +428,8 @@ export function MaterialsPart({
   content: TechPackContent
   set: SetContent
   readOnly: boolean
+  /** Opens Specification → Materials. */
+  onOpen?: () => void
 }) {
   const note = (r: TechPackMaterialRow, patch: Partial<Pick<TechPackMaterialNote, 'supplierRef' | 'placement'>>) =>
     set((c) => {
@@ -325,11 +446,20 @@ export function MaterialsPart({
       }
       return { ...c, materials: had ? c.materials.map((m) => (m.lineId === id ? next : m)) : [...c.materials, next] }
     })
-  if (!rows.length) return <p className="text-muted-foreground text-sm">{table.empty}</p>
+  if (!rows.length)
+    return (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <p className="text-muted-foreground text-sm">
+          None yet. The bill of materials is the sample’s BOM: add or make it in Specification → Materials.
+        </p>
+        {onOpen && <OpenSpec part="Materials" onOpen={onOpen} />}
+      </div>
+    )
   const shown = table.head.slice(0, -2)
   return (
     <div className="space-y-2">
-      <FromSpec part="Materials" />
+      {/* The bill of materials is the sample's BOM (LD-559), said with rows as without. */}
+      <FromSpec part="Materials" source="the sample’s BOM" onOpen={onOpen} />
       <div className="border-border overflow-x-auto rounded-lg border">
         <table className="w-full min-w-max text-sm">
           <thead className="bg-secondary/60">
@@ -376,6 +506,7 @@ export function ColourwaysPart({
   content,
   set,
   readOnly,
+  onOpen,
 }: {
   grid: ColourwayGridRow[]
   colours: TechPackColour[]
@@ -384,6 +515,8 @@ export function ColourwaysPart({
   content: TechPackContent
   set: SetContent
   readOnly: boolean
+  /** Opens Specification → Style & colours. */
+  onOpen?: () => void
 }) {
   // A typed cell, on a typed row or on a material row no line fills for that colour.
   const type = (row: ColourwayGridRow, colourKey: string, text: string) =>
@@ -399,7 +532,13 @@ export function ColourwaysPart({
     component.trim() &&
     !grid.some((g) => g.component.trim().toLowerCase() === component.trim().toLowerCase()) &&
     set((c) => ({ ...c, colourways: [...c.colourways, { key: newKey('w'), component: component.trim(), cells: {} }] }))
-  if (!colours.length) return <p className="text-muted-foreground text-sm">None yet. The colours come from Specification → Style & colours.</p>
+  if (!colours.length)
+    return (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <p className="text-muted-foreground text-sm">None yet. The colours come from Specification → Style & colours.</p>
+        {onOpen && <OpenSpec part="Style & colours" onOpen={onOpen} />}
+      </div>
+    )
   return (
     <div className="space-y-4">
       <p className="text-muted-foreground text-xs">
@@ -471,16 +610,16 @@ export function ColourwaysPart({
       <div className="space-y-1.5">
         <span className="form-label">Colours and pieces</span>
         <ReadTable table={pieces} />
-        <FromSpec part="Style & colours" />
+        <FromSpec part="Style & colours" onOpen={onOpen} />
       </div>
     </div>
   )
 }
 
-export function MeasurementsPart({ table }: { table: TechPackTable }) {
+export function MeasurementsPart({ table, onOpen }: { table: TechPackTable; onOpen?: () => void }) {
   return (
     <div className="space-y-2">
-      <FromSpec part="Measurements" />
+      <FromSpec part="Measurements" onOpen={onOpen} />
       <ReadTable table={table} />
     </div>
   )

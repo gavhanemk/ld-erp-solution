@@ -860,6 +860,8 @@ export * from './previewNumber'
 export * from './bomComparison'
 export * from './routingComparison'
 export * from './garment'
+export * from './pieceCode'
+export * from './buyerBarcode'
 export * from './itemGroups'
 export * from './similarName'
 

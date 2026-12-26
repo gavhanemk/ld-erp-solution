@@ -7,6 +7,103 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 24 Dec 2026 — Packing lists
+
+**Migration:** `20261224100000_packing_lists` (after `20261223180000_carton_packing`, below)
+**Branch:** `feat/barcode-packing-list` (on top of `feat/barcode-cartons`)
+
+**What it changes:** additive; no existing row changes.
+- New table `packing_lists` (enum `PackingListStatus`: ISSUED, CANCELLED): one a dispatched challan with cartons,
+  with its own PL number and the list as issued (a snapshot); a cancelled list keeps its number.
+- `fg_cartons.loadedAt`: when a carton was loaded on its challan (its place on the list).
+- A `PL` number series (PL-2627-0001…) for every company that has none.
+
+**On live:** not applied. It goes on live with `20261223180000_carton_packing`, in the same `migrate deploy`, before
+the PR is merged, only when the owner says so. Test copy `lderp_restore_thread_test`: applied.
+
+**To do after:** nothing.
+
+---
+
+## 23 Dec 2026 — Cartons packed at the Packing step
+
+**Migration:** `20261223180000_carton_packing` (after `20261223170000_buyer_barcodes_prefix_index`, below)
+**Branch:** `feat/barcode-cartons` (on top of `feat/barcode-customer-barcodes`)
+
+**What it changes:** additive; no existing row changes.
+- `FgCartonStatus` gains `OPEN` (some pieces taken out) and `EMPTY` (all taken out).
+- `fg_cartons`: `moId`, `fgReceiptId` (unique), `packedAtStep`, `grossKg`, `netKg`, `ownership` (default OWNED),
+  `ownerCustomerId`.
+- `fg_carton_lines.outQty` (default 0): pieces taken out; inside = qty − outQty.
+- New table `fg_carton_moves` (enum `FgCartonMoveKind`: TAKE_OUT, MOVE).
+- `garments.cartonId`: the carton a tag is sealed in.
+
+**On live:** not applied. It goes on live with Phase 4's migration, before the PR is merged (backup, `migrate status`,
+`migrate deploy`), only when the owner says so. Test copy `lderp_restore_thread_test`: applied.
+
+**To do after:** nothing. Existing cartons keep their CT-0001 codes and scan as before; new ones get six digits.
+
+---
+
+## 23 Dec 2026 — Customers' barcodes found by their start
+
+**Migration:** `20261223170000_buyer_barcodes_prefix_index` (after `20261223160000_buyer_barcodes`, below)
+**Branch:** `feat/barcode-customer-barcodes`
+
+**What it changes:** one index rebuilt; no table or row changes. `buyer_barcodes_barcode_idx` is dropped and made
+again with `text_pattern_ops`, so Track & Trace's "starts with" search for a customer's barcode uses it whatever the
+database's sorting. Same name, same column.
+
+**On live:** not applied. It goes on live with `20261223160000`, in the same `migrate deploy`, only when the owner says
+so. The table is new and empty on live, so it is instant. Test copy `lderp_restore_thread_test`: applied.
+
+**To do after:** nothing.
+
+---
+
+## 23 Dec 2026 — Customers' own barcodes saved
+
+**Migration:** `20261223160000_buyer_barcodes` (after `20261223130000_style_in_house_brand_product_code`, below)
+**Branch:** `feat/barcode-customer-barcodes` (on top of `feat/barcode-labelling`)
+
+**What it changes:** a new table only; no existing table or row changes.
+- `buyer_barcodes` (enum `BuyerBarcodeSource`: PRINTED, SENT): a customer's barcode for one of our products — item and
+  size — unique per customer and barcode. A customer's own ready-printed sticker is linked by one scan per colour and
+  size (we don't print customers' stickers: owner, 23 Dec 2026; PRINTED stays in the enum, unused). Links to customers,
+  items and sizes are deleted with them; the order line and the person are cleared if those go.
+
+**On live:** not applied. It goes on live before the branch's PR is merged, after the Phase 1 migration (backup,
+`migrate status`, `migrate deploy`), only when the owner says so. Safe against the running code. Test copy
+`lderp_restore_thread_test`: applied.
+
+**To do after:** nothing. A customer's stickers scan once one of each colour and size is linked in Buyer stickers →
+Link their ready-printed stickers.
+
+---
+
+## 23 Dec 2026 — Every style gets its In House Brand and product code
+
+**Migration:** `20261223130000_style_in_house_brand_product_code`
+**Branch:** `feat/barcode-labelling`
+
+**What it changes:** additive, but it writes the two new columns on every existing style row.
+- `styles.inHouseBrandId` (nullable, link to `brands`, set null when the brand is deleted, indexed): the brand of ours
+  whose code a style's pieces carry (VHA-SH-2701-BL-M-000123). Filled with the style's own brand where that is one of
+  ours, else the default in-house brand (LD Cotton Mills).
+- `styles.productCode` (nullable, unique): the style part of the product code (SH-2701), the style code without its
+  leading LDCM or brand code, oldest style first. A later style whose short form is taken keeps its whole code
+  (VH-SH-2601), then gets -2, -3.
+
+**On live:** not applied. It goes on live before the branch's PR is merged (backup, `migrate status`, `migrate
+deploy`), only when the owner says so, and the question says that it fills these two columns on every live style.
+Safe against the running code. Test copy `lderp_restore_thread_test`: applied.
+
+**To do after:** nothing. New styles get both when they are saved. A style saved without them — by the code still
+running on live between this migration and the merge's deploy, or by seed data — gets both the first time its pieces
+are tagged, or when it is next saved: its own Brand when that is one of ours, else the default.
+
+---
+
 ## 23 Dec 2026 — Job Work Out audit fixes
 
 **Migrations:** `20261223100000_job_work_audit_fixes`, then `20261223100100_job_work_order_stitches`

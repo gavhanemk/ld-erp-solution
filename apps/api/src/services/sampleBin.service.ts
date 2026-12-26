@@ -135,7 +135,7 @@ export async function binnedSamples(tx: Tx) {
     id: r.id,
     number: r.number,
     title: r.title,
-    buyer: r.customer?.name ?? 'Internal development',
+    buyer: r.customer?.name ?? 'In-house',
     brand: r.brand.name,
     files: r._count.attachments,
     deletedAt: r.deletedAt,

@@ -333,3 +333,46 @@ These were applied to live on 16 Dec 2026, before the PR. A backup was taken fir
 2. OpenRouter's model list is fetched again on every Settings open, save and Check, and on every read with a pinned model. A short in-memory cache would do.
 3. `/lookups` waits for `getReaderConfig` inside `Promise.all`; if that throws, the Sampling page returns 500. Add `.catch(() => false)`.
 4. Edges in cleaning the answer: `parseModelText` fails when prose with braces comes before unfenced JSON; a nearly full brief can gain a few stray characters.
+
+## 10. Merchandiser feedback, 24 Dec 2026 (LD-559)
+
+The owner tested SMP-2627-0002 (MILANGE) with the merchandiser and brought back four changes. The design is `docs/superpowers/specs/2026-12-24-sampling-merchandiser-feedback-design.md` and the plan is `docs/superpowers/plans/2026-12-24-sampling-merchandiser-feedback.md`. None of them needs a migration.
+
+**In-house or client, before the brand**
+- New sample request and Edit request details ask **Sample for: In-house / Client or party** first. Both use `SampleForChoice` (in `SampleRequestEditor.tsx`).
+- In-house is stored as it always was: `customerId` null. In-house hides Buyer, Buyer reference and Buyer style reference, and offers only our own brands (brand type not `CUSTOM`). A client sample needs its buyer.
+- The rules are in `samplingFlow.ts`: `IN_HOUSE_LABEL`, `sampleForOf`, `brandsFor`, `keptBrand`, `partyProblem`, `partyFields`, `partyEdits`, `editBrands`, `editBrandAfter`. New sample request saves in-house with no buyer fields. In Edit request details, `partyEdits` clears the buyer, buyer reference and buyer style reference **only when a client request is switched to In-house**. A request already in-house keeps them, because the tech pack reader's Fill writes the style reference.
+- `/lookups` brands and `request.brand` now carry `type`.
+- Edit request details keeps the saved brand in its list when the brand cannot change (a style is set, or the request is released) or the request was already in-house, so an older in-house request with an outside brand can still be edited. The server does not refuse that combination. A client request switched to In-house while its brand can change offers only our own brands, and Save asks for one.
+- Every screen, print and the sample bin say "In-house" where they said "Internal development".
+
+**The tech pack in the New sample request window**
+- An optional **Tech pack** box takes one PDF, JPG or PNG of up to 50 MB. Only users with `sampling:edit` see it. The window makes the request first, then calls `attachSampleFile` (`sampleUpload.ts`: send, then `ATTACH`).
+- Uploads go through `sendRecordFile(basePath, recordId, file, body?)`, now exported from `purchase/AttachmentsBox.tsx` (a shared file: Purchase uses it too, unchanged). `sendSampleFile` is that call for `/sampling`, and the tech pack window's Make PDF uses it too.
+- The new request opens at `sampleHref(number, { step: 'Brief', read, uploadFailed })`.
+  - `read=<attachmentId>` opens the Read window on that file.
+  - The read **starts by itself only** when the same tab's Create window left a one-time mark in sessionStorage (`markReadOnOpen` / `takeReadOnOpen`, key `sampling.readOnOpen`). A link with `?read=` alone opens the window, and someone must press Read. This stops a shared link spending on OpenRouter.
+  - `uploadFailed=1` shows a note, "The request was made, but the tech pack did not upload. Upload it in Files.", which stays until a file is added.
+  - The page then removes both from the address.
+- The Files line now reads "Add the buyer's tech pack when you have it, or create our own. Add photos, patterns or anything else the sample needs."
+
+**Average per piece instead of waste**
+- Record what was used has no Waste box: what is not returned counts as used. Its **Average per piece** column shows the use over the line's pieces, beside the planned `qtyPerPiece`. The average is over everything the line used, earlier use included (`averageAfterUse`).
+- Pieces are counted with `piecesForLine` the way the sample cost counts them: the last step's done count for the line's colour, or for the whole round on a line for every colour. Until any are made, the pieces planned are used, marked "on planned pieces".
+- Other helpers: `averagePerPiece`, `averageText`, `roundHasWaste`.
+- The round's materials table shows **Average**, marked "on planned pieces" until making has recorded pieces. Its Waste column shows only on a round that already has waste recorded.
+- `materialActions` no longer offers WASTE, and `usageBatch` sends only USE.
+- **The server still accepts a WASTE movement**, and the sample cost still counts recorded waste. Nothing on screen offers it.
+
+**The tech pack window, from scratch**
+- **Sketches:** an **Upload picture** button, shown only with the right to attach, sends the picture to Files and adds a sketch on it.
+- **Construction** is editable in the tech pack window, and **Save construction** sends a `SAVE_DRAFT` partial patch (`constructionRows`, `construction`) to the latest round.
+  - `onSpecSaved` then runs SampleFiles' `onFilled`, which bumps `specEpoch`, so the spec editor behind reloads.
+  - `constructionLock` makes it read-only, with its reason, in three cases: without the edit right, on a released round ("Fixed for round N; start a new round to change it."), and while the specification behind has unsaved changes. The window takes the user's edit right (`canChange`) apart from "files are closed" (`canAttach`), so an editor on a cancelled or handed-over request is shown the closed reason or the released-round sentence, never a missing right.
+  - Unsaved construction counts as the window's unsaved changes.
+- **Bill of materials, Colourways, Measurement sheet** say where they come from. Each has an **Open Specification → …** button (`SPEC_PART_OF`).
+  - The workspace's `openSpec(part)` moves to the latest round (the one the tech pack is made from) and switches to Technical.
+  - When that round's specification is editable, it sets `reveal`. `SampleSpecEditor` unfolds that part and scrolls to it, then calls `onRevealed`, and the workspace clears `reveal`, so a later reload of the editor never replays it.
+  - On a read-only specification, `openSpec` only shows its Technical tab.
+
+**Checks.** New checks in `check-sampling-ui.cjs` cover the rules above, and check the screens by their source text. `check-sampling.cjs` checks that each brand carries its type.

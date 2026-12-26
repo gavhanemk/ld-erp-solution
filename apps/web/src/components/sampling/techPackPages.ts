@@ -8,6 +8,7 @@ import {
   TECH_PACK_SECTION_LABEL,
   normaliseSpec,
   constructionFilled,
+  perPieceAverage,
   type SampleColourResult,
   type TechPackContent,
   type TechPackSection,
@@ -127,8 +128,9 @@ export function techPackPages(input: TechPackPagesInput): TechPackPage[] {
       tables: [
         {
           title: 'Materials and trims',
-          head: ['Round', 'Part', 'Material', 'Colour', 'Qty / pc', 'Wastage', 'Source', 'Supplier / article', 'Placement'],
-          widths: [0.7, 1.3, 2.4, 1.1, 1, 0.9, 1.1, 1.5, 1.6],
+          // Avg / pc: what one piece uses, wastage included (LD-559).
+          head: ['Round', 'Part', 'Material', 'Colour', 'Avg / pc', 'Source', 'Supplier / article', 'Placement'],
+          widths: [0.7, 1.3, 2.4, 1.1, 1.2, 1.1, 1.5, 1.6],
           rows: materials.map((r) => {
             const it = item(r.line.itemId)
             const note = content.materials.find((m) => m.lineId === r.line.id)
@@ -139,8 +141,7 @@ export function techPackPages(input: TechPackPagesInput): TechPackPage[] {
               dash(r.line.component),
               name,
               r.colour ?? 'All colours',
-              r.line.qtyPerPiece ? `${figure(Number(r.line.qtyPerPiece))} ${it?.uom?.symbol ?? ''}`.trim() : '—',
-              r.line.wastagePct ? `${figure(Number(r.line.wastagePct))}%` : '—',
+              r.line.qtyPerPiece ? `${perPieceAverage(Number(r.line.qtyPerPiece), Number(r.line.wastagePct))} ${it?.uom?.symbol ?? ''}`.trim() : '—',
               SAMPLE_MATERIAL_SOURCE_LABEL[r.line.source] ?? r.line.source,
               dash(note?.supplierRef),
               dash(note?.placement),

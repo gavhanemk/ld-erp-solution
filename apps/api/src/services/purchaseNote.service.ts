@@ -14,6 +14,7 @@ import { assertSampleStoreLines } from './sampleSourcing.service'
 import { withdrawStickers } from './stickers.service'
 import { putBackOnStickers } from './sticker/putBack.service'
 import { inwardLotKey, lotsForInward } from '../lib/inwardLots'
+import { billSetOffTotal } from './supplierAdvance.service'
 
 /**
  * What a debit or credit note against a supplier actually means.
@@ -890,7 +891,9 @@ export async function syncBillAdjustments(
     where: { invoiceId: billId, status: 'POSTED' },
     _sum: { amount: true, tdsAmount: true },
   })
-  const paidAmount = round2(Number(paid._sum.amount ?? 0))
+  // Plus what advances set off against it cleared, as `syncBillFromPayments`
+  // counts it: nothing for a bill never set off against.
+  const paidAmount = round2(Number(paid._sum.amount ?? 0) + (await billSetOffTotal(tx, billId)))
   const withheldAmount = round2(Number(paid._sum.tdsAmount ?? 0))
 
   const settleable = round2(Number(bill.totalAmount) - Number(bill.tdsAmount) - noteAdjustment)

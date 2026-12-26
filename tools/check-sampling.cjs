@@ -1523,6 +1523,12 @@ async function main() {
     assert.equal(r.body.data.styles.find((x) => x.id === 'sample-style').stage, 'PRODUCTION')
     assert.ok(r.body.data.sizeGroups.some((x) => x.id === 'sample-chest-sizes'))
   })
+  check('lookups: each brand carries its type', () => {
+    const brands = r.body.data.brands
+    assert.equal(brands.find((x) => x.id === 'sample-own-brand').type, 'LD_COTTON_MILLS')
+    assert.equal(brands.find((x) => x.id === 'sample-brand').type, 'CUSTOM')
+    for (const b of brands) assert.equal(typeof b.type, 'string', b.name)
+  })
 
   // The round's specification follows the request's style.
   const thread = line({

@@ -4,7 +4,7 @@ import type { Prisma, TransferStatus } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
-import { requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { requireAnyPermission, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { getPrintHeader } from '../lib/printData'
 import { dryRun } from '../lib/dryRun'
@@ -59,7 +59,6 @@ import { approveChallanValue, askChallanValue, askValueSchema, bomValueUpTo, cha
 import { lossReasonsFor } from '../services/jobWork/lossReasons'
 import { reasonsRequired } from '../services/sticker/floorReasons'
 import { bundlesEndingWith, bundleWhere } from '../services/sticker/bundleScan'
-import { stickerAddressHere } from '../services/sticker/resolve'
 import { confirmSticker } from '../services/sticker/confirm.service'
 import { ackPhotoFolder, acknowledgeSchema, acknowledgeTransfer } from '../services/sticker/acknowledge.service'
 import { notifyProductionManagers } from '../services/sticker/flagPm.service'
@@ -67,6 +66,7 @@ import { settleTrimsSchema, trimsFor, trimsOn } from '../services/sticker/challa
 import { settleTrims } from '../services/sticker/trimSettle.service'
 import { MAX_FILE_BYTES, signedDownloadUrl, signedUploadUrl, statObject, storagePathFor } from '../lib/storage'
 import { NOT_YOUR_STEP } from '../services/sticker/scope'
+import { stickerAddress } from '../services/sticker/site'
 import type { NextFunction, Response } from 'express'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
 
@@ -526,7 +526,7 @@ async function processTransferPrintData(db: Prisma.TransactionClient | typeof pr
       ? await firstChallanOf(db as Prisma.TransactionClient, { id: t.id, moId: t.moId, toStepId: t.toStepId, vendorId: t.vendorId, dispatchDate: t.dispatchDate, bundleIds: t.lines.map((l) => l.bundle.id) })
       : null
   // The card's QR opens it in the ERP (Step 2): this system's sticker link address, as every QR.
-  const linkAddress = stickerAddressHere((await db.company.findFirst({ select: { stickerLinkAddress: true } }))?.stickerLinkAddress)
+  const linkAddress = stickerAddress((await db.company.findFirst({ select: { stickerLinkAddress: true } }))?.stickerLinkAddress)
   return {
     ...header,
     linkAddress,
@@ -1245,7 +1245,7 @@ router.get('/cutting-contractors', requirePermission(MODULE, 'view'), async (_re
  * GET /bundles/scan?code= — a scanned bundle and where its pieces are (docs/16 R20–R22), for a
  * floor window to add it when it is where the window works, or refuse it with where it is (R21).
  */
-router.get('/bundles/scan', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/bundles/scan', requireAnyPermission([[MODULE, 'view'], ['inventory', 'view']]), async (req, res) => {
   const code = text(req.query.code)
   if (!code) throw new AppError('Scan or type a bundle number.', 400, 'NO_CODE')
   let b = await bundleWhere(prisma, code)
@@ -1478,7 +1478,7 @@ export async function bundleStickers(db: Prisma.TransactionClient | typeof prism
   return {
     company: company?.name ?? '',
     // Where the QR points (docs/16 R19, R28): <address>/s/<code>; empty, the bare code.
-    linkAddress: stickerAddressHere(company?.stickerLinkAddress),
+    linkAddress: stickerAddress(company?.stickerLinkAddress),
     mo,
     missing: { bundles: ids.filter((id) => !found.has(id)).length, cuttings: cuts.filter((id) => !cutsThere.has(id)).length, takenBack: takenBack.size },
     bundles: bundles
@@ -1506,7 +1506,7 @@ export async function bundleStickers(db: Prisma.TransactionClient | typeof prism
 }
 
 /** GET /orders/:id/stickers?cutting=&line=&ids=a,b — what each bundle's sticker says (bundleStickers). */
-router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/orders/:id/stickers', requireAnyPermission([[MODULE, 'view'], ['inventory', 'view']]), async (req, res) => {
   res.json({ success: true, data: await bundleStickers(prisma, req.params.id, { cutting: text(req.query.cutting), line: text(req.query.line), ids: String(req.query.ids ?? '') }) })
 })
 

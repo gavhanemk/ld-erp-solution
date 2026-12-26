@@ -50,7 +50,7 @@ export async function afterChallanCancelled(tx: Prisma.TransactionClient, dcId: 
   const dc = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dcId }, select: { dcNumber: true } })
   await tx.garment.updateMany({ where: { id: { in: on.map((g) => g.id) } }, data: { status: 'IN_STOCK', dcId: null } })
   await event(tx, on.map((g) => g.id), on.some((g) => g.status === 'DISPATCHED') ? 'RETURNED' : 'OFF_CHALLAN', { type: 'DELIVERY_CHALLAN', id: dcId, number: dc.dcNumber, notes: 'Challan cancelled' }, userId)
-  // The pieces are back: their links to the challan are kept, marked undone. Cartons stay on it, as before.
+  // The pieces are back: their links to the challan are kept, marked undone. Cartons' links are undone with them (cartonsAfterCancel).
   await reverseLinks(tx, 'DISPATCH', [dcId], { parentKind: 'GARMENT' })
 }
 

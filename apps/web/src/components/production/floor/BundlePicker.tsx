@@ -97,6 +97,7 @@ export function BundlePicker({
   check,
   grade,
   besideScan,
+  repeatWords,
   moId,
   what = 'this window',
   stepName,
@@ -127,6 +128,8 @@ export function BundlePicker({
   grade?: string
   /** A control of the window's own beside the scan box (a grade switch). */
   besideScan?: ReactNode
+  /** What a bundle scanned again says (default "Already added."). */
+  repeatWords?: string
   /** The window's order: a bundle of another order is refused with its MO number. */
   moId?: string
   what?: string
@@ -152,6 +155,20 @@ export function BundlePicker({
   const [openGroups, setOpenGroups] = useState<Set<string>>(new Set())
   const [showGone, setShowGone] = useState(false)
   const [preview, setPreview] = useState<string | null>(null)
+  /*
+   * Bundles picked on the screen, waiting for their sticker to be scanned (24 Dec 2026, the owner: picking and scanning
+   * "should be same … show them the exact sticker … then user will scan that code"). A tap, a typed number, a size or
+   * Pick all shows each bundle's sticker in turn; only a scan — of the sticker on the screen or on the bundle — adds it,
+   * so every bundle goes in the one way, with the same checks and history. Scanning the bundle's own sticker straight
+   * away (scanner or camera) needs nothing more.
+   */
+  const [waiting, setWaiting] = useState<string[]>([])
+  const [asked, setAsked] = useState(0)
+  // A bundle that has left the list (sent on elsewhere, the window reloaded) is no longer asked for.
+  useEffect(() => {
+    const ids = new Set(rows.map((r) => r.id))
+    setWaiting((w) => (w.every((id) => ids.has(id)) ? w : w.filter((id) => ids.has(id))))
+  }, [rows])
   const [camera, setCamera] = useState(false)
   const hasCamera = useHasCamera()
   const [scannerMode, setScannerMode] = useState(false)
@@ -223,14 +240,31 @@ export function BundlePicker({
     onRemoved(row.id)
     setHolding((x) => (x === row.id ? null : x))
   }
+  /** Bundles chosen on the screen: their stickers shown one by one, to be scanned. The window's refusal comes first. */
+  const askScan = (list: BundleRow[]) => {
+    const todo: BundleRow[] = []
+    let why: string | null = null
+    for (const r of list) {
+      if (picked(r.id)) continue
+      const no = check?.(r, 'SCANNED')
+      if (no) why ??= no
+      else todo.push(r)
+    }
+    if (!todo.length) return why ? refuse(why) : undefined
+    setWaiting(todo.map((r) => r.id))
+    setAsked(todo.length)
+    setNote({ tone: 'info', text: todo.length === 1 ? `Scan ${bundleTail(todo[0].code)}'s sticker to add it.` : `Scan the ${todo.length} stickers to add them.` })
+  }
   const add = (row: BundleRow, way: AddedHow) => {
     if (picked(row.id)) {
       // A repeat never takes it off, adds it twice or changes its pieces.
-      refuse('Already added.', 'info')
+      refuse(repeatWords ?? 'Already added.', 'info')
       bring(row)
       return
     }
+    if (way !== 'SCANNED') return askScan([row])
     const why = pick(row, way)
+    setWaiting((w) => (w.includes(row.id) ? w.filter((x) => x !== row.id) : w))
     if (why) return refuse(why)
     setNote({ tone: 'ok', text: `${bundleTail(row.code)}${sizeWords(row)} · ${HOW_WORDS[way]} · ${pcs(fullOf(row))} pcs` })
     bring(row)
@@ -240,20 +274,15 @@ export function BundlePicker({
     drop(row)
     setNote({ tone: 'info', text: `${bundleTail(row.code)} taken off.` })
   }
-  const toggle = (row: BundleRow) => (picked(row.id) ? remove(row) : add(row, 'PICKED'))
+  const toggle = (row: BundleRow) => (picked(row.id) ? remove(row) : askScan([row]))
 
   /** Pieces typed in a bundle's box: picks it if it was not, else only its pieces change. */
   const typeQty = (row: BundleRow, key: string, v: string) => {
     // A letter in a pieces box (a scanner's first key) changes nothing: nothing to do, nothing to redraw.
     if (v === (values[row.id]?.[key] ?? '')) return
     if (!picked(row.id)) {
-      if (!(Number(v) > 0)) return onChange(row.id, key, '')
-      const why = check?.(row, 'PICKED')
-      if (why) return refuse(why)
-      onChange(row.id, key, v)
-      setHow((h) => ({ ...h, [row.id]: 'PICKED' }))
-      onAdded(row.id, 'PICKED')
-      setNote({ tone: 'ok', text: `${bundleTail(row.code)}${sizeWords(row)} · Picked by hand` })
+      // Not in yet: its sticker first; once scanned it comes in with all its pieces, and the number can be changed.
+      if (Number(v) > 0) askScan([row])
       return
     }
     onChange(row.id, key, v)
@@ -302,7 +331,10 @@ export function BundlePicker({
       const same = list.find((r) => r.id === b.id)
       if (same) return add(same, way)
       const taken = onUnknown ? await onUnknown(b) : null
-      if (taken) return setNote(taken)
+      if (taken) {
+        if (taken.tone === 'warn') beep(false)
+        return setNote(taken)
+      }
       refuse(notHere(b))
     } catch (err) {
       refuse(err instanceof ApiError && err.status === 404 ? 'Not a bundle sticker.' : err instanceof ApiError ? err.message : 'Could not look that bundle up. Try again.')
@@ -371,27 +403,20 @@ export function BundlePicker({
       list.forEach(drop)
       return setNote({ tone: 'info', text: `Size ${size} taken off.` })
     }
-    let count = 0
-    let why: string | null = null
-    for (const r of list.filter((x) => !picked(x.id))) {
-      const no = pick(r, 'PICKED')
-      if (no) why ??= no
-      else count++
-    }
-    if (why) refuse(why)
-    else setNote({ tone: 'ok', text: `Size ${size}: ${count} ${count === 1 ? 'bundle' : 'bundles'} added, all their pieces.` })
+    askScan(list)
   }
-  // Pick all: the bundles not picked yet, with all their pieces; pieces already typed stay as they are.
-  const pickAll = () => {
-    let count = 0
-    let why: string | null = null
-    for (const r of rows.filter((x) => !picked(x.id))) {
-      const no = pick(r, 'PICKED')
-      if (no) why ??= no
-      else count++
-    }
-    if (why) refuse(why)
-    else setNote({ tone: 'ok', text: `${count} ${count === 1 ? 'bundle' : 'bundles'} added, all their pieces.` })
+  // Pick all: the bundles not picked yet, each sticker to be scanned; pieces already typed stay as they are.
+  const pickAll = () => askScan(rows)
+  // The sticker being asked for: the first waiting bundle still in the list.
+  const asking = waiting.map((id) => rows.find((r) => r.id === id)).find(Boolean)
+  const skip = () => {
+    if (!asking) return
+    setWaiting((w) => w.filter((id) => id !== asking.id))
+    setNote({ tone: 'info', text: `${bundleTail(asking.code)} left out.` })
+  }
+  const stopAsking = () => {
+    setWaiting([])
+    setNote({ tone: 'info', text: 'Nothing more added.' })
   }
   const clearAll = () => {
     pickedRows.forEach(drop)
@@ -727,6 +752,19 @@ export function BundlePicker({
       )}
 
       {preview && <BundleStickerPreview code={preview} onClose={() => setPreview(null)} />}
+      {asking && !preview && !camera && (
+        <BundleStickerPreview
+          code={asking.code}
+          onClose={stopAsking}
+          ask={{
+            step: asked > 1 ? `${asked - waiting.length + 1} of ${asked}` : null,
+            onSkip: asked > 1 ? skip : undefined,
+            onCamera: hasCamera ? () => setCamera(true) : undefined,
+            // A scan refused while the sticker is up: said on it, not only on the line behind it.
+            message: note?.tone === 'warn' ? note.text : null,
+          }}
+        />
+      )}
     </div>
   )
 }

@@ -11,13 +11,16 @@ import { Section } from '@/components/purchase/Section'
 import { filesFullText } from './samplingFlow'
 import { styleColours, techPackChangedSince, techPackMaterials } from './techPackForm'
 import { techPackPrinted } from './techPackPages'
+import { takeReadOnOpen } from './sampleUpload'
+import type { SpecTab } from './specRules'
 import { TechPackWindow, type TechPackState } from './techPack/TechPackWindow'
 import { TechPackReadWindow, readableFile } from './techPack/TechPackReadWindow'
 import type { Lookups, SampleRequest } from './types'
 
 const LINKS = '/sampling/attachments'
 /** What the sample needs on file (owner, 15 Dec 2026: "mention what file they need to upload like techpack"). */
-export const FILES_NEEDED = 'Needed: the tech pack. Add photos, patterns or anything else the sample needs.'
+export const FILES_NEEDED =
+  "Add the buyer's tech pack when you have it, or create our own. Add photos, patterns or anything else the sample needs."
 
 /**
  * A sample request's files in one plain box (owner, 12 Dec 2026): the buyer's
@@ -39,6 +42,9 @@ export function SampleFiles({
   onBusyChange,
   onFilled,
   held = '',
+  initialReading,
+  onInitialReadingOpened,
+  onOpenSpec,
 }: {
   request: SampleRequest
   /** The page's lists: the tech pack names sizes, materials and processes from them. */
@@ -53,6 +59,18 @@ export function SampleFiles({
   onFilled: (request: SampleRequest) => void
   /** Why Make PDF waits: unsaved specification changes, which it would leave out. */
   held?: string
+  /**
+   * The file a new request was made with (LD-559): when it is on the request and
+   * can be read, its Read window opens on it once. The read itself starts only
+   * if this tab's Create window marked the file (takeReadOnOpen); from a link
+   * the window waits for Read to be pressed. Nothing opens for someone who may
+   * not edit, or while the reader is off.
+   */
+  initialReading?: string
+  /** Said once that file has been dealt with, so the page does not offer it again on a later visit to this step. */
+  onInitialReadingOpened?: () => void
+  /** Opens that part of the specification (LD-559), for the tech pack's sections that are fed from it. */
+  onOpenSpec?: (part: SpecTab) => void
 }) {
   const [error, setError] = useState('')
   const [removing, setRemoving] = useState<SampleAttachment | null>(null)
@@ -69,6 +87,23 @@ export function SampleFiles({
   const [madeNote, setMadeNote] = useState('')
   // The file whose read is open (a tech pack read by an AI model, 22 Dec 2026).
   const [reading, setReading] = useState<SampleAttachment | null>(null)
+  // True only for the file a new request was made with: its read starts without a press (LD-559).
+  const [readStarts, setReadStarts] = useState(false)
+  const offered = useRef(false)
+  useEffect(() => {
+    // Once, on the first look at the request: later renders and refreshes of it never open the window again.
+    if (!initialReading || offered.current) return
+    offered.current = true
+    const made = files.find((f) => f.id === initialReading)
+    if (made && canEdit && lookups.readerOn && readableFile(made)) {
+      // The address alone only shows the Read window (a link must never start a paid read): a read starts
+      // without a press only when the Create window of this tab marked this very file.
+      setReadStarts(takeReadOnOpen(made.id))
+      setReading(made)
+    }
+    onInitialReadingOpened?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- offered makes this run once
+  }, [initialReading])
   useEffect(() => {
     let alive = true
     api
@@ -190,7 +225,14 @@ export function SampleFiles({
           // Read: only for a PDF, JPG or PNG, to whoever may edit, once the reader has a key. Opening it costs nothing.
           actions={(f) =>
             canEdit && lookups.readerOn && readableFile(f) ? (
-              <button type="button" className="btn-secondary h-7 gap-1 px-2 text-xs" onClick={() => setReading(f as SampleAttachment)}>
+              <button
+                type="button"
+                className="btn-secondary h-7 gap-1 px-2 text-xs"
+                onClick={() => {
+                  setReadStarts(false)
+                  setReading(f as SampleAttachment)
+                }}
+              >
                 <ScanText size={13} /> Read
               </button>
             ) : null
@@ -228,8 +270,15 @@ export function SampleFiles({
             request={request}
             lookups={lookups}
             canEdit={techPackEdit}
+            // Whoever may add files here (the right, and the request open): a picture to upload.
+            canAttach={open}
+            // The right to edit alone, and why the request is closed: they give the reason construction is fixed.
+            canChange={canEdit}
+            closedReason={closedReason}
             held={held}
             post={post}
+            onSpecSaved={(updated) => onFilled(updated)}
+            onOpenSpec={onOpenSpec}
             onClose={() => {
               setTechPackOpen(false)
               setReloadPacks((n) => n + 1)
@@ -246,12 +295,16 @@ export function SampleFiles({
             request={request}
             file={reading}
             held={held}
+            startNow={readStarts}
             onFilled={(updated) => {
               // A Fill may start the tech pack's draft, which Create tech pack then offers to continue.
               setReloadPacks((n) => n + 1)
               onFilled(updated)
             }}
-            onClose={() => setReading(null)}
+            onClose={() => {
+              setReading(null)
+              setReadStarts(false)
+            }}
           />
         )}
         {removing && (

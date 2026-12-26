@@ -2,7 +2,7 @@
 import type { SampleNeed } from '@ld-erp/shared'
 import { SAMPLE_STATE_LABEL } from '@ld-erp/shared'
 import { SamplingList } from './SamplingList'
-import { needStatus, sampleHref, stateBadge } from './samplingFlow'
+import { IN_HOUSE_LABEL, needStatus, sampleHref, stateBadge } from './samplingFlow'
 
 /**
  * The Materials section's tabs (11 Dec 2026): what samples still need, what
@@ -45,7 +45,7 @@ export function MaterialNeedsList() {
           case 'round':
             return n.revision
           case 'buyer':
-            return n.customerName ?? <span className="text-muted-foreground">Internal development</span>
+            return n.customerName ?? <span className="text-muted-foreground">{IN_HOUSE_LABEL}</span>
           case 'component':
             return n.component || none
           case 'item':
@@ -128,7 +128,7 @@ export function HoldingsList({ leftovers = false }: { leftovers?: boolean }) {
           case 'title':
             return <span title={h.title}>{h.title}</span>
           case 'buyer':
-            return h.buyer ?? <span className="text-muted-foreground">Internal development</span>
+            return h.buyer ?? <span className="text-muted-foreground">{IN_HOUSE_LABEL}</span>
           case 'item':
             return (
               <span title={h.item.name}>

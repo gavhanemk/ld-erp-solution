@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient, TraceKind } from '@prisma/client'
+import { normaliseBuyerBarcode } from '@ld-erp/shared'
 import { scanWhere } from '../package.service'
-import { cartonCodeCandidates } from '../fgCarton.service'
+import { cartonCodeCandidates } from './resolve'
 import { PACKAGE_STATUS } from '../trace.service'
 import { PLACE, TERMINAL } from '../wip.service'
 import { resolveCode, type Resolved } from './resolve'
@@ -15,7 +16,7 @@ import { bundlePage, rebundledWords, type BundlePage } from './bundlePage.servic
 
 type Db = Prisma.TransactionClient | PrismaClient
 
-export type StickerKind = 'PACKAGE' | 'GARMENT' | 'CARTON' | 'BUNDLE' | 'LAY' | 'WASH_LOT' | 'DOCUMENT' | 'RETAIL'
+export type StickerKind = 'PACKAGE' | 'GARMENT' | 'CARTON' | 'BUNDLE' | 'LAY' | 'WASH_LOT' | 'DOCUMENT' | 'RETAIL' | 'BUYER'
 export type Tone = 'success' | 'info' | 'warning' | 'neutral' | 'danger'
 
 export interface Sticker {
@@ -61,12 +62,75 @@ const PACKAGE_TONE: Record<string, Tone> = { IN_STOCK: 'success', ON_FLOOR: 'inf
 export async function findSticker(db: Db, input: string): Promise<Sticker | null> {
   const r = resolveCode(input)
   if (!r.code) return null
-  if (r.shape === 'PACKAGE') return packageOf(db, r)
-  if (r.shape === 'GARMENT') return garmentOf(db, r.code)
-  if (r.shape === 'CARTON') return cartonOf(db, r.code)
-  if (r.shape === 'RETAIL') return retailOf(db, r.code)
-  // Not one of the fixed shapes: a bundle, a lay, a document — or a supplier's barcode or a roll's key on a package.
-  return (await bundleOf(db, r.code)) ?? (await layOf(db, r.code)) ?? (await washLotOf(db, r.code)) ?? (await documentOf(db, r.code)) ?? (await packageOf(db, r))
+  // Our own stickers first; a customer's own barcode of the same shape after them (buyer_barcodes, 23 Dec 2026).
+  if (r.shape === 'PACKAGE') return (await packageOf(db, r)) ?? buyerOf(db, r)
+  // Shaped like a piece's code but no piece has it (a customer's barcode, 23 Dec 2026): asked of every table, as below.
+  if (r.shape === 'GARMENT') return (await garmentOf(db, r.code)) ?? anyOf(db, r)
+  if (r.shape === 'CARTON') return (await cartonOf(db, r.code)) ?? buyerOf(db, r)
+  // Thirteen digits no shirt has: asked of every table, a customer's barcode last.
+  if (r.shape === 'RETAIL') return (await retailOf(db, r.code)) ?? anyOf(db, r)
+  return anyOf(db, r)
+}
+
+/** Not one of the fixed shapes: a bundle, a lay, a document — or a supplier's barcode or a roll's key on a package, or a customer's own barcode. */
+async function anyOf(db: Db, r: Resolved): Promise<Sticker | null> {
+  return (
+    (await bundleOf(db, r.code)) ??
+    (await layOf(db, r.code)) ??
+    (await washLotOf(db, r.code)) ??
+    (await documentOf(db, r.code)) ??
+    (await packageOf(db, r)) ??
+    buyerOf(db, r)
+  )
+}
+
+/**
+ * A customer's own barcode for one of our products (buyer_barcodes): printed by us on their stickers, or on stickers
+ * they sent. Read as saved — capitals, no spaces — whether typed with spaces or scanned as a bare number.
+ */
+async function buyerOf(db: Db, r: Resolved): Promise<Sticker | null> {
+  const keys = [...new Set([normaliseBuyerBarcode(r.code), normaliseBuyerBarcode(r.raw ?? '')].filter(Boolean))]
+  if (!keys.length) return null
+  const rows = await db.buyerBarcode.findMany({
+    where: { barcode: { in: keys } },
+    orderBy: { createdAt: 'asc' },
+    take: 20,
+    select: {
+      id: true,
+      barcode: true,
+      source: true,
+      customer: { select: { name: true } },
+      item: { select: { code: true, name: true, color: true } },
+      size: { select: { code: true } },
+      soLine: { select: { so: { select: { id: true, soNumber: true } } } },
+    },
+  })
+  const b = rows[0]
+  if (!b) return null
+  // The same barcode saved for several customers: each one's product, oldest first.
+  const customers = [...new Set(rows.map((x) => x.customer.name))]
+  const productOf = (x: (typeof rows)[number]) => [`${x.item.code} · ${x.item.name}`, x.size ? `Size ${x.size.code}` : null].filter(Boolean).join(' · ')
+  return {
+    kind: 'BUYER',
+    traceKind: null,
+    id: b.id,
+    code: b.barcode,
+    title: customers.length > 1 ? `Barcode saved for ${customers.length} customers` : `${b.customer.name}'s barcode`,
+    details:
+      customers.length > 1
+        ? customers.map((name) => `${name}: ${productOf(rows.find((x) => x.customer.name === name)!)}`)
+        : [`${b.item.code} · ${b.item.name}`, b.item.color, b.size ? `Size ${b.size.code}` : null].filter((x): x is string => !!x),
+    // How it came: the kind already says "Customer barcode".
+    status: b.source === 'PRINTED' ? 'Printed by us' : 'Their own sticker',
+    tone: 'info',
+    left: null,
+    holder: null,
+    order: b.soLine ? { kind: 'so', id: b.soLine.so.id, number: b.soLine.so.soNumber } : null,
+    module: 'inventory',
+    trace: null,
+    screen: null,
+    printable: false,
+  }
 }
 
 async function packageOf(db: Db, r: Resolved): Promise<Sticker | null> {
@@ -199,21 +263,37 @@ async function cartonOf(db: Db, code: string): Promise<Sticker | null> {
       dispatchedAt: true,
       warehouse: { select: { name: true } },
       so: { select: { id: true, soNumber: true, customer: { select: { name: true } } } },
-      dc: { select: { dcNumber: true } },
-      lines: { select: { qty: true } },
+      dc: { select: { dcNumber: true, packingList: { select: { plNumber: true, status: true } } } },
+      lines: { select: { qty: true, outQty: true } },
+      grossKg: true,
+      netKg: true,
     },
   })
   if (!c) return null
-  const pieces = c.lines.reduce((s, l) => s + l.qty, 0)
-  const here = c.status === 'PACKED'
+  // What is still inside: packed less taken out (barcodes Phase 3).
+  const pieces = c.lines.reduce((s, l) => s + l.qty - l.outQty, 0)
+  const here = c.status === 'PACKED' || c.status === 'OPEN'
+  const kg = (v: unknown) => (v == null ? null : `${Number(v)} kg`)
+  const weights = [c.grossKg != null ? `Gross ${kg(c.grossKg)}` : null, c.netKg != null ? `net ${kg(c.netKg)}` : null].filter(Boolean).join(', ')
   return {
     kind: 'CARTON',
     traceKind: 'CARTON',
     id: c.id,
     code: c.code,
     title: 'Carton of finished garments',
-    details: [c.so ? `${c.so.customer.name}` : null].filter((x): x is string => !!x),
-    status: c.status === 'DISPATCHED' && c.dc ? `Sent out on ${c.dc.dcNumber}` : c.status === 'OPENED' ? 'Opened' : c.dc ? `Loaded on ${c.dc.dcNumber}` : 'Packed, in store',
+    details: [c.so ? `${c.so.customer.name}` : null, weights || null].filter((x): x is string => !!x),
+    status:
+      c.status === 'DISPATCHED' && c.dc
+        ? `Sent out on ${c.dc.dcNumber}${c.dc.packingList?.status === 'ISSUED' ? ` · packing list ${c.dc.packingList.plNumber}` : ''}`
+        : c.status === 'OPENED'
+          ? 'Opened'
+          : c.status === 'EMPTY'
+            ? 'Empty'
+            : c.dc
+              ? `Loaded on ${c.dc.dcNumber}`
+              : c.status === 'OPEN'
+                ? 'Open, pieces taken out'
+                : 'Packed, in store',
     tone: here ? 'success' : 'neutral',
     left: { qty: here ? pieces : 0, unit: 'pcs' },
     holder: here ? { name: c.warehouse.name, since: c.createdAt } : null,
@@ -432,7 +512,7 @@ async function documentOf(db: Db, code: string): Promise<Sticker | null> {
     screen,
     printable: false,
   })
-  const [grn, cgrn, mr, fr, dc, fgr, jwc, jwr, pt, mo, so, po, adj, ops] = await Promise.all([
+  const [grn, cgrn, mr, fr, dc, fgr, jwc, jwr, pt, mo, so, po, adj, ops, pl] = await Promise.all([
     db.gRN.findFirst({ where: { grnNumber: eq }, select: { id: true, grnNumber: true, status: true, grnDate: true } }),
     db.customerGRN.findFirst({ where: { grnNumber: eq }, select: { id: true, grnNumber: true, status: true, receiptDate: true } }),
     db.materialRequisition.findFirst({ where: { mrNumber: eq }, select: { id: true, mrNumber: true, status: true, createdAt: true, mo: { select: { id: true, moNumber: true } } } }),
@@ -447,6 +527,11 @@ async function documentOf(db: Db, code: string): Promise<Sticker | null> {
     db.purchaseOrder.findFirst({ where: { poNumber: eq }, select: { id: true, poNumber: true, status: true, createdAt: true } }),
     db.stockAdjustment.findFirst({ where: { adjustmentNumber: eq }, select: { id: true, adjustmentNumber: true, status: true, createdAt: true } }),
     db.openingStock.findFirst({ where: { number: eq }, select: { id: true, number: true, createdAt: true } }),
+    // A packing list (barcodes Phase 5): issued at dispatch, or cancelled with its challan.
+    db.packingList.findFirst({
+      where: { plNumber: eq },
+      select: { id: true, plNumber: true, status: true, issuedAt: true, snapshot: true, dc: { select: { dcNumber: true } }, so: { select: { id: true, soNumber: true } } },
+    }),
   ])
   const moOf = (m: { id: string; moNumber: string } | null | undefined) => (m ? { kind: 'mo' as const, id: m.id, number: m.moNumber } : null)
   if (grn) return doc(grn.id, grn.grnNumber, 'Goods receipt', 'purchase', '/purchase/grn', { status: grn.status, date: grn.grnDate })
@@ -463,5 +548,18 @@ async function documentOf(db: Db, code: string): Promise<Sticker | null> {
   if (po) return doc(po.id, po.poNumber, 'Purchase order', 'purchase', '/purchase/orders', { status: po.status, date: po.createdAt })
   if (adj) return doc(adj.id, adj.adjustmentNumber, 'Stock adjustment', 'inventory', '/inventory/documents', { status: adj.status, date: adj.createdAt })
   if (ops) return doc(ops.id, ops.number, 'Opening stock', 'inventory', '/inventory/opening-stock', { date: ops.createdAt })
+  if (pl) {
+    const t = (pl.snapshot as { totals?: { cartons?: number; pieces?: number } } | null)?.totals
+    const cartons = t?.cartons ?? 0
+    // Inventory's, as the cartons it lists are: a store or gate person scanning the printed list may open it.
+    const card = doc(pl.id, pl.plNumber, 'Packing list', 'inventory', `/print/packing-list?id=${pl.id}`, {
+      status: pl.status,
+      date: pl.issuedAt,
+      order: pl.so ? { kind: 'so', id: pl.so.id, number: pl.so.soNumber } : null,
+    })
+    // Its challan, and what it lists.
+    const pieces = t?.pieces ?? 0
+    return { ...card, details: [...card.details, pl.dc.dcNumber, `${cartons} ${cartons === 1 ? 'carton' : 'cartons'}, ${pieces} ${pieces === 1 ? 'pc' : 'pcs'}`] }
+  }
   return null
 }

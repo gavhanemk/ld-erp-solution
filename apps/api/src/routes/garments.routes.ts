@@ -6,13 +6,14 @@ import { AppError } from '../middleware/errorHandler'
 import { requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { washCareOptions } from '../lib/washCare'
-import { generateGarments, normaliseGarmentCode } from '../services/garment.service'
+import { generateGarments, normaliseGarmentCode, ownBrandOrder, setTagGarments } from '../services/garment.service'
 import { addToChallan, dispatchScanned, moveGarments, removeFromChallan, requestScrap, returnGarments } from '../services/garmentMove.service'
-import { barcodesFor, skuKey } from '../services/barcode.service'
+import { skuKey } from '../services/barcode.service'
 import { piecesWhere } from '../services/trace.service'
 import { buyerLabelsOf, saveBuyerLabels, saveSchema } from '../services/buyerLabels.service'
+import { linkBuyerBarcodes, removeBuyerBarcode } from '../services/buyerBarcodes.service'
 import { CONTRACTOR_SELECT, contractorLabel } from '../services/sticker/floorCapture'
-import { stickerAddressHere } from '../services/sticker/resolve'
+import { stickerAddress } from '../services/sticker/site'
 
 /*
  * Garment tags: one QR label per finished piece.
@@ -91,6 +92,8 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       moNumber: true,
       status: true,
       tagGarments: true,
+      isJobWork: true,
+      outsideBrandId: true,
       totalPlannedQty: true,
       so: { select: { soNumber: true, customerPORef: true, customer: { select: { name: true } } } },
       lines: { select: { color: true, style: { select: { code: true, name: true } } } },
@@ -118,6 +121,8 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       moNumber: o.moNumber,
       status: o.status,
       tagGarments: o.tagGarments,
+      // A customer-brand or job-work order: the customer's stickers, never our tags.
+      ownBrand: ownBrandOrder(o),
       planned: o.totalPlannedQty,
       soNumber: o.so?.soNumber ?? null,
       customerPORef: o.so?.customerPORef ?? null,
@@ -139,6 +144,8 @@ router.get('/orders/:moId', requirePermission(MODULE, 'view'), async (req, res) 
       moNumber: true,
       status: true,
       tagGarments: true,
+      isJobWork: true,
+      outsideBrandId: true,
       brand: { select: { name: true } },
       so: { select: { soNumber: true, customerPORef: true, customer: { select: { name: true } } } },
       fgReceipts: {
@@ -231,6 +238,7 @@ router.get('/orders/:moId', requirePermission(MODULE, 'view'), async (req, res) 
       moNumber: mo.moNumber,
       status: mo.status,
       tagGarments: mo.tagGarments,
+      ownBrand: ownBrandOrder(mo),
       brand: mo.brand?.name ?? null,
       soNumber: mo.so?.soNumber ?? null,
       customerPORef: mo.so?.customerPORef ?? null,
@@ -252,17 +260,13 @@ router.get('/orders/:moId', requirePermission(MODULE, 'view'), async (req, res) 
   })
 })
 
-/** Switching an order's garment tags on or off. Off only while nothing of it is tagged. */
+/** Switching an order's garment tags on or off: on only for an own-brand order, off only while nothing of it is tagged. */
 router.patch('/orders/:moId', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const { tagGarments } = z.object({ tagGarments: z.boolean() }).parse(req.body)
-  const mo = await prisma.manufacturingOrder.findUnique({ where: { id: req.params.moId }, select: { id: true, moNumber: true, tagGarments: true } })
-  if (!mo) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
-  if (!tagGarments) {
-    const n = await prisma.garment.count({ where: { moId: mo.id, status: { not: 'VOID' } } })
-    if (n) throw new AppError(`${n} pieces of ${mo.moNumber} are already tagged, so its tags cannot be switched off.`, 409, 'ALREADY_TAGGED')
-  }
-  await prisma.manufacturingOrder.update({ where: { id: mo.id }, data: { tagGarments } })
-  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: mo.id, before: { tagGarments: mo.tagGarments }, after: { tagGarments } })
+  const before = await prisma.manufacturingOrder.findUnique({ where: { id: req.params.moId }, select: { id: true, tagGarments: true } })
+  if (!before) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
+  const mo = await prisma.$transaction((tx) => setTagGarments(tx, before.id, tagGarments))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: before.id, before: { tagGarments: before.tagGarments }, after: { tagGarments } })
   res.json({ success: true, message: tagGarments ? `${mo.moNumber}: every finished piece will get its own QR tag.` : `${mo.moNumber}: garment tags switched off.` })
 })
 
@@ -319,6 +323,10 @@ function labelWhere(query: Record<string, unknown>): Prisma.GarmentWhereInput {
     ...(ids.length ? { id: { in: ids } } : {}),
     ...(bundles.length ? { bundleId: { in: bundles } } : {}),
     ...(str('moId') ? { moId: str('moId') } : {}),
+    // A carton's tags, from Pack cartons' Print tags (barcodes Phase 3).
+    ...(str('cartonId') ? { cartonId: str('cartonId') } : {}),
+    // A carton's tags, printed with its label (Pack cartons, barcodes Phase 3).
+    ...(str('cartonId') ? { cartonId: str('cartonId') } : {}),
     ...(str('itemId') ? { itemId: str('itemId') } : {}),
     ...(query.sizeId !== undefined && str('sizeId') !== 'all' ? { sizeId: str('sizeId') || null } : {}),
     ...(str('grade') ? { grade: str('grade') } : {}),
@@ -497,7 +505,7 @@ async function journeysOf(bundleIds: string[], moIds: string[]): Promise<Map<str
 /** For printing: every label the query names, with what goes on it. */
 router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
   const where = labelWhere(req.query)
-  if (!req.query.ids && !req.query.moId && req.query.trace !== '1') throw new AppError('Choose the order or the pieces to print', 400, 'NO_FILTER')
+  if (!req.query.ids && !req.query.moId && !req.query.cartonId && req.query.trace !== '1') throw new AppError('Choose the order or the pieces to print', 400, 'NO_FILTER')
   const retail = req.query.retail === '1'
   // The full-detail tag: everything about the piece, its making included.
   const detail = req.query.detail === '1'
@@ -505,7 +513,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
   const standard = req.query.standard === '1'
   const [company, rows] = await Promise.all([
     prisma.company.findFirst({
-      select: { name: true, legalName: true, address: true, city: true, state: true, pincode: true, phone: true, email: true, website: true, customerCare: true, countryOfOrigin: true, logoUrl: true, stickerLinkAddress: true, gs1Prefix: true },
+      select: { name: true, legalName: true, address: true, city: true, state: true, pincode: true, phone: true, email: true, website: true, customerCare: true, countryOfOrigin: true, logoUrl: true, stickerLinkAddress: true },
     }),
     prisma.garment.findMany({
       where,
@@ -550,22 +558,18 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
       },
     }),
   ])
-  // The retail label's EAN-13 (23 Dec 2026, the owner: the 2000000000015 numbers "are not understandable"): only for a
-  // company with a GS1 prefix (Settings → Company), for outside shops; given now if a size has none. Without one the
-  // tag carries the piece's own readable code, and each size's MRP is read as it stands — nothing is given.
-  const gs1 = Boolean(company?.gs1Prefix?.trim())
+  // Each size's own MRP for the shop tag, read as it stands. Our own codes only (23 Dec 2026, the owner: "we are not
+  // using gs1"): the tag carries the piece's own code, and no 13-digit number is given or printed.
   const barcodes = retail
-    ? gs1
-      ? await prisma.$transaction((tx) => barcodesFor(tx, rows.map((g) => ({ itemId: g.itemId, sizeId: g.sizeId })), (req as AuthRequest).user?.id ?? null), { timeout: 60_000 })
-      : new Map(
-          (
-            await prisma.retailBarcode.findMany({
-              where: { itemId: { in: [...new Set(rows.map((g) => g.itemId))] } },
-              select: { itemId: true, sizeId: true, mrp: true },
-            })
-          ).map((b) => [skuKey(b.itemId, b.sizeId), { ean: '', mrp: b.mrp == null ? null : Number(b.mrp) }]),
-        )
-    : new Map<string, { ean: string; mrp: number | null }>()
+    ? new Map(
+        (
+          await prisma.retailBarcode.findMany({
+            where: { itemId: { in: [...new Set(rows.map((g) => g.itemId))] } },
+            select: { itemId: true, sizeId: true, mrp: true },
+          })
+        ).map((b) => [skuKey(b.itemId, b.sizeId), { mrp: b.mrp == null ? null : Number(b.mrp) }]),
+      )
+    : new Map<string, { mrp: number | null }>()
   const journeys = detail
     ? await journeysOf(
         [...new Set(rows.map((g) => g.bundle?.id).filter((x): x is string => !!x))],
@@ -591,10 +595,8 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
     success: true,
     data: {
       company: company?.name ?? '',
-      // Whether the retail tag carries an EAN-13 (a GS1 prefix is saved) or the piece's own code.
-      gs1,
       // Where the QR points (docs/16 §9): <address>/s/<code>; empty, the bare code.
-      linkAddress: stickerAddressHere(company?.stickerLinkAddress),
+      linkAddress: stickerAddress(company?.stickerLinkAddress),
       // Who made and sells it, for the retail label's legal lines.
       maker: retail || detail || standard
         ? {
@@ -614,7 +616,6 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
           ? {
               retail: {
                 logoUrl: g.mo.brand?.logoUrl ?? company?.logoUrl ?? null,
-                ean: barcodes.get(skuKey(g.itemId, g.sizeId))?.ean || null,
                 mrp: barcodes.get(skuKey(g.itemId, g.sizeId))?.mrp ?? (g.item.style?.mrp == null ? null : Number(g.item.style.mrp)),
                 composition: g.item.style?.composition || g.item.style?.fabricType || null,
                 washCare: washOf(g),
@@ -683,6 +684,33 @@ router.patch('/buyer-labels/:moId', requirePermission(MODULE, 'edit'), async (re
   const out = await saveBuyerLabels(req.params.moId, data)
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'BuyerLabels', entityId: out.mo.id, after: data })
   res.json({ success: true, message: `Sticker details saved for ${out.customer} and ${out.mo.moNumber}.`, data: await buyerLabelsOf(req.params.moId) })
+})
+
+const buyerLinkSchema = z.object({
+  links: z
+    .array(z.object({ soLineId: z.string().min(1), sizeId: z.string().min(1).nullable(), barcode: z.string().trim().min(1, "Scan the sticker's barcode").max(200, 'A scan can be up to 200 characters') }))
+    .min(1, 'Scan at least one sticker')
+    .max(500),
+})
+
+/** A customer's ready-printed stickers linked to our product: one scanned sticker per colour and size. */
+router.post('/buyer-labels/:moId/link', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const { links } = buyerLinkSchema.parse(req.body)
+  const out = await prisma.$transaction((tx) => linkBuyerBarcodes(tx, req.params.moId, links, req.user?.id ?? null), { timeout: 60_000 })
+  if (out.made) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'BuyerBarcode', entityId: req.params.moId, after: { source: 'SENT', links } })
+  const what = (n: number) => `${n} ${n === 1 ? 'sticker' : 'stickers'}`
+  // Saved, but one of our own codes scans first: said, so nobody wonders why the scanner shows ours.
+  const hidden = out.hidden.length
+    ? ` ${out.hidden.join(', ')} ${out.hidden.length === 1 ? 'is' : 'are'} also one of our own codes: the scanner shows ours, not their product.`
+    : ''
+  res.json({ success: true, message: `${out.made ? `${what(out.made)} linked${out.kept ? `; ${what(out.kept)} already were` : ''}.` : 'Those stickers were already linked.'}${hidden}`, data: out })
+})
+
+/** A saved customer barcode taken off: a sticker linked to the wrong size, or printed with a wrong colour code. */
+router.delete('/buyer-labels/:moId/barcodes/:barcodeId', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const out = await prisma.$transaction((tx) => removeBuyerBarcode(tx, req.params.moId, req.params.barcodeId))
+  await writeAuditLog(req, { module: MODULE, action: 'DELETE', entityType: 'BuyerBarcode', entityId: req.params.barcodeId, before: out })
+  res.json({ success: true, message: `${out.barcode} taken off: it no longer scans as this product, and can be saved again for the right one.` })
 })
 
 /** Labels sent to the printer: counted, so a reprint is told apart from a first print. */

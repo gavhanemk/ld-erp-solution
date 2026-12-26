@@ -143,6 +143,8 @@ export interface Movement extends StockKey {
    * pieces sealed in any other carton stay in the store until it is opened.
    */
   cartonsOn?: string
+  /** A carton being moved whole: its own pieces go with it, so they are not counted as sealed. */
+  movingCarton?: string
   /** A check or a count found it: the stock is what it is, holds or not. */
   ignoreReservations?: boolean
   /**
@@ -602,16 +604,18 @@ export async function recordMovement(
         )
       }
     }
-    // Pieces sealed in a carton are not free either: they leave with their
-    // carton on its challan, or the carton is opened first. A check or a count
-    // states a fact, and is not refused for it.
-    if (!m.ignoreReservations && (m.ownership ?? 'OWNED') === 'OWNED' && m.sizeId) {
+    // Pieces sealed in a carton are not free either, ours or a customer's: they
+    // leave with their carton on its challan, or are taken out of it first. A
+    // check or a count states a fact, and is not refused for it.
+    if (!m.ignoreReservations && m.sizeId) {
       const sealed = await tx.$queryRaw<Array<{ qty: number; codes: string[] | null }>>`
-        SELECT COALESCE(SUM(l.qty), 0)::float8 AS qty, array_agg(DISTINCT c.code ORDER BY c.code) AS codes
+        SELECT COALESCE(SUM(l.qty - l."outQty"), 0)::float8 AS qty, array_agg(DISTINCT c.code ORDER BY c.code) AS codes
         FROM ld_erp.fg_carton_lines l JOIN ld_erp.fg_cartons c ON c.id = l."cartonId"
-        WHERE c.status::text = 'PACKED' AND l."itemId" = ${m.itemId} AND c."warehouseId" = ${m.warehouseId}
+        WHERE c.status::text IN ('PACKED', 'OPEN') AND l."itemId" = ${m.itemId} AND c."warehouseId" = ${m.warehouseId}
           AND l."sizeId" = ${m.sizeId} AND l.grade = ${m.grade ?? 'A'}
+          AND c.ownership::text = ${m.ownership ?? 'OWNED'} AND c."ownerCustomerId" IS NOT DISTINCT FROM ${m.ownerCustomerId ?? null}::text
           AND c."brandId" IS NOT DISTINCT FROM ${share}::text
+          AND l.qty > l."outQty" AND c.id <> ${m.movingCarton ?? ''}
           AND (c."dcId" IS NULL OR c."dcId" <> ${m.cartonsOn ?? ''})`
       const packed = round3(Number(sealed[0]?.qty ?? 0))
       const free = round3(Math.max(0, before.qty - packed))
@@ -623,7 +627,7 @@ export async function recordMovement(
         ])
         const codes = (sealed[0]?.codes ?? []).filter(Boolean)
         throw new AppError(
-          `Only ${free} pcs of ${item?.name ?? 'that item'} size ${size?.code ?? ''} in ${warehouse?.name ?? 'that store'} are loose: ${packed} are sealed in ${codes.length === 1 ? 'carton' : 'cartons'} ${codes.slice(0, 6).join(', ')}${codes.length > 6 ? '…' : ''}. Load the cartons on the challan (Finished Goods → Cartons → Dispatch), or open a carton first.`.replace(/\s+/g, ' '),
+          `Only ${free} pcs of ${item?.name ?? 'that item'} size ${size?.code ?? ''} in ${warehouse?.name ?? 'that store'} are loose: ${packed} are sealed in ${codes.length === 1 ? 'carton' : 'cartons'} ${codes.slice(0, 6).join(', ')}${codes.length > 6 ? '…' : ''}. Load the cartons on the challan (Finished Goods → Cartons → Dispatch), or take the pieces out of the carton first.`.replace(/\s+/g, ' '),
           400,
           'PACKED_IN_CARTONS',
         )
@@ -921,6 +925,8 @@ export async function transferStock(
     earlierDate?: Movement['earlierDate']
     reservedFor?: string[]
     ignoreReservations?: boolean
+    /** A carton moved whole: its pieces leave the store with it (barcodes Phase 3). */
+    movingCarton?: string
     /** Out of a transit store: the rate its own transfer put it in at (see `Movement.atRate`). */
     atRate?: number
     /** The grade it arrives as, when not the one it left as: goods that came in damaged arrive as R. */
@@ -966,6 +972,7 @@ export async function transferStock(
     earlierDate: args.earlierDate,
     reservedFor: args.reservedFor,
     ignoreReservations: args.ignoreReservations,
+    movingCarton: args.movingCarton,
     brandId: args.brandId ?? null,
     ...(args.atRate !== undefined ? { atRate: args.atRate } : {}),
   })

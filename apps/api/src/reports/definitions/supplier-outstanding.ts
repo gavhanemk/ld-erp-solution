@@ -164,6 +164,8 @@ export const supplierOutstanding: ReportDefinition = {
         balanceAmount: true,
         // TDS kept back when paying (and pending TDS taken there): not in the bill's own TDS, nor in Paid, which is cash.
         payments: { where: { status: 'POSTED' }, select: { paymentDate: true, amount: true, tdsAmount: true } },
+        // Advances set off against the bill count as paid, as in the bill's own Paid (none on most bills).
+        advanceSetOffs: { select: { amount: true, setOffDate: true } },
         adjustments: { where: { status: 'POSTED' }, select: { effect: true, totalAmount: true, postedAt: true, noteDate: true } },
         supplier: { select: { name: true, isMsme: true } },
         po: { select: { poNumber: true } },
@@ -178,7 +180,8 @@ export const supplierOutstanding: ReportDefinition = {
     let rows = bills.map((b) => {
       // As on a past day the figures are rebuilt from the bill's documents up to it; today they are the bill's own.
       const pays = byAsOn ? b.payments.filter((p) => onOrBefore(p.paymentDate)) : b.payments
-      const paid = byAsOn ? round2(pays.reduce((s, p) => s + Number(p.amount), 0)) : Number(b.paidAmount)
+      const setOffs = b.advanceSetOffs.filter((s) => onOrBefore(s.setOffDate)).reduce((s, x) => s + Number(x.amount), 0)
+      const paid = byAsOn ? round2(pays.reduce((s, p) => s + Number(p.amount), 0) + setOffs) : Number(b.paidAmount)
       const paymentTds = pays.reduce((s, p) => s + Number(p.tdsAmount), 0)
       const adjusted = byAsOn ? round2(b.adjustments.filter((n) => onOrBefore(n.postedAt ?? n.noteDate)).reduce((s, n) => s + signed(n), 0)) : Number(b.noteAdjustment)
       const tds = round2(Number(b.tdsAmount) + paymentTds)
@@ -451,7 +454,7 @@ export const supplierOutstanding: ReportDefinition = {
         caveats: [
           'As on today unless "As on" is set; as on a past day, payments and notes made after it are not counted yet, and bills paid since show what was owed then.',
           'Cancelled bills are excluded, and so is anything already paid in full. A bill paid more than it came to after a note shows below nothing, as owed to us; so does a posted note with no bill behind it.',
-          'Purchase bills only: unpaid bills brought in from the old books and money paid on account through Accounts are in Accounts → Outstanding, which is the whole picture from the ledger.',
+          'Purchase bills only. Old bills from the old books now show in Purchase → Supplier Payments too; for the whole picture, including payments made straight through Accounts, see Accounts → Outstanding.',
           'A bill with no due date is aged from its bill date, so it reads as due now rather than as not yet due.',
           'Outstanding is net of posted debit and credit notes. One that has been raised and not posted has not come off — the Purchase Adjustment Report lists those, and they are what turns a payment here into an overpayment.',
         ],

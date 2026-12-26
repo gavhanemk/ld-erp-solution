@@ -1,5 +1,9 @@
+import { normaliseBuyerBarcode } from '@ld-erp/shared'
 import { prisma, type Prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
+import { customerBarcodeSteps } from './buyerBarcodeSteps'
+import { cartonSteps, movePieces, packingListSteps } from './cartonSteps'
+import { cartonCodeCandidates } from './sticker/resolve'
 import { normaliseGarmentCode } from './garment.service'
 import { stepFigures, type FigureStep } from './floor.service'
 import { netSizeChanges, sizeChangeHistory } from './sizeChanges.service'
@@ -66,9 +70,9 @@ export async function search(raw: string): Promise<Hit[]> {
   const digits = q.replace(/^0+/, '')
   // A piece's code, whole or its start (LDCM-SH-2701-BL-M finds that product's pieces); digits find a serial.
   const tidy = normaliseGarmentCode(q)
-  const readable = /^LDCM-[A-Z0-9-]{3,}$/.test(tidy) ? tidy : ''
+  const readable = /^[A-Z0-9]{1,8}-[A-Z0-9-]{3,}$/.test(tidy) ? tidy : ''
 
-  const [garments, sos, mos, challans, receipts, customers, styles, items, packages, bundles, lays] = await Promise.all([
+  const [garments, sos, mos, challans, lists, cartonHits, receipts, customers, styles, items, packages, bundles, lays, buyers] = await Promise.all([
     readable || /^\d{3,}$/.test(digits)
       ? prisma.garment.findMany({
           where: readable ? { code: { startsWith: readable } } : { code: { endsWith: digits } },
@@ -95,6 +99,22 @@ export async function search(raw: string): Promise<Hit[]> {
       select: { dcNumber: true, soId: true, so: { select: { soNumber: true, customer: { select: { name: true } } } } },
       take: 3,
     }),
+    // A packing list or a carton by its number (barcodes Phase 5): each opens its order, where its steps are.
+    q.length >= 3
+      ? prisma.packingList.findMany({
+          where: { plNumber: like, soId: { not: null } },
+          select: { plNumber: true, status: true, soId: true, dc: { select: { dcNumber: true } }, so: { select: { soNumber: true, customer: { select: { name: true } } } } },
+          orderBy: { plNumber: 'desc' },
+          take: 3,
+        })
+      : [],
+    q.length >= 3
+      ? prisma.fgCarton.findMany({
+          where: { code: { in: cartonCodeCandidates(q) }, soId: { not: null } },
+          select: { code: true, soId: true, so: { select: { soNumber: true, customer: { select: { name: true } } } } },
+          take: 3,
+        })
+      : [],
     prisma.finishedGoodsReceipt.findMany({
       where: { fgrNumber: like, moId: { not: null } },
       select: { fgrNumber: true, moId: true, mo: { select: { moNumber: true } } },
@@ -137,6 +157,15 @@ export async function search(raw: string): Promise<Hit[]> {
           take: 5,
         })
       : [],
+    // A customer's own barcode (buyer_barcodes, 23 Dec 2026), whole or its start: it opens our item.
+    q.length >= 4
+      ? prisma.buyerBarcode.findMany({
+          where: { barcode: { startsWith: normaliseBuyerBarcode(q) } },
+          select: { itemId: true, barcode: true, customer: { select: { name: true } }, item: { select: { code: true } }, size: { select: { code: true } } },
+          orderBy: { barcode: 'asc' },
+          take: 5,
+        })
+      : [],
   ])
 
   return [
@@ -148,6 +177,13 @@ export async function search(raw: string): Promise<Hit[]> {
     })),
     ...sos.map((s) => ({ kind: 'SO' as const, id: s.id, title: s.soNumber, sub: [s.customer.name, s.customerPORef ? `PO ${s.customerPORef}` : null].filter(Boolean).join(' · ') })),
     ...challans.map((c) => ({ kind: 'SO' as const, id: c.soId, title: c.dcNumber, sub: `Challan on ${c.so.soNumber} · ${c.so.customer.name}` })),
+    ...lists.map((l) => ({
+      kind: 'SO' as const,
+      id: l.soId!,
+      title: l.plNumber,
+      sub: `Packing list on ${l.dc.dcNumber} · ${l.so?.soNumber ?? ''} · ${l.so?.customer.name ?? ''}${l.status === 'CANCELLED' ? ' · cancelled' : ''}`,
+    })),
+    ...cartonHits.map((c) => ({ kind: 'SO' as const, id: c.soId!, title: c.code, sub: `Carton on ${c.so?.soNumber ?? ''} · ${c.so?.customer.name ?? ''}` })),
     ...mos.map((m) => ({
       kind: 'MO' as const,
       id: m.id,
@@ -162,6 +198,12 @@ export async function search(raw: string): Promise<Hit[]> {
       id: i.id,
       title: i.code,
       sub: [i.name, i.color, i.size ? `size ${i.size}` : null, i.category.name].filter(Boolean).join(' · '),
+    })),
+    ...buyers.map((b) => ({
+      kind: 'ITEM' as const,
+      id: b.itemId,
+      title: `${b.barcode} · ${b.customer.name}`,
+      sub: [`Customer barcode for ${b.item.code}`, b.size ? `size ${b.size.code}` : null].filter(Boolean).join(' · '),
     })),
     ...packages,
     ...bundles.map((b) => ({ kind: 'BUNDLE' as const, id: b.code, title: b.code, sub: [b.moLine.style.code, b.moLine.color, b.size ? `size ${b.size.code}` : null, pcsOf(b.qty)].filter(Boolean).join(' · ') })),
@@ -1229,6 +1271,58 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
     }
   }
   steps.push(...stockSteps, ...openings)
+  // Its cartons (barcodes Phase 3): packed, pieces taken out, moved whole.
+  const orderCartons = await prisma.fgCarton.findMany({
+    where: { OR: [...(so ? [{ soId: so.id }] : []), { moId: { in: moIds } }] },
+    orderBy: { createdAt: 'asc' },
+    take: 500,
+    select: {
+      code: true,
+      createdAt: true,
+      packedAtStep: true,
+      createdBy: { select: { name: true } },
+      lines: { select: { qty: true } },
+      moves: { orderBy: { createdAt: 'asc' }, select: { kind: true, createdAt: true, lines: true, createdBy: { select: { name: true } }, fromWarehouse: { select: { name: true } }, toWarehouse: { select: { name: true } } } },
+    },
+  })
+  steps.push(
+    ...cartonSteps(
+      orderCartons.map((c) => ({
+        code: c.code,
+        createdAt: c.createdAt,
+        by: c.createdBy?.name ?? null,
+        pieces: c.lines.reduce((s, l) => s + l.qty, 0),
+        packedAtStep: c.packedAtStep,
+        moves: c.moves.map((m) => ({ kind: m.kind, at: m.createdAt, by: m.createdBy?.name ?? null, pieces: movePieces(m.lines), to: m.kind === 'MOVE' ? (m.toWarehouse?.name ?? null) : (m.fromWarehouse?.name ?? null) })),
+      })),
+    ),
+  )
+  // Its packing lists (barcodes Phase 4): issued at dispatch, cancelled with their challan.
+  if (so) {
+    const lists = await prisma.packingList.findMany({
+      where: { soId: so.id },
+      orderBy: { issuedAt: 'asc' },
+      select: { plNumber: true, snapshot: true, issuedAt: true, cancelledAt: true, cancelReason: true, issuedBy: { select: { name: true } }, cancelledBy: { select: { name: true } }, dc: { select: { dcNumber: true } } },
+    })
+    steps.push(
+      ...packingListSteps(
+        lists.map((l) => {
+          const t = (l.snapshot as { totals?: { cartons?: number; pieces?: number } } | null)?.totals
+          return { plNumber: l.plNumber, dcNumber: l.dc.dcNumber, cartons: t?.cartons ?? 0, pieces: t?.pieces ?? 0, issuedAt: l.issuedAt, issuedBy: l.issuedBy?.name ?? null, cancelledAt: l.cancelledAt, cancelledBy: l.cancelledBy?.name ?? null, cancelReason: l.cancelReason }
+        }),
+      ),
+    )
+  }
+  // Customers' own barcodes for the order (23 Dec 2026): their stickers printed by us, or theirs linked.
+  if (so) {
+    const saved = await prisma.buyerBarcode.findMany({
+      where: { soLine: { soId: so.id } },
+      select: { barcode: true, source: true, createdAt: true, createdBy: { select: { name: true } }, item: { select: { code: true } }, size: { select: { code: true } } },
+      orderBy: { createdAt: 'asc' },
+      take: 2000,
+    })
+    steps.push(...customerBarcodeSteps(saved.map((b) => ({ barcode: b.barcode, source: b.source, createdAt: b.createdAt, by: b.createdBy?.name ?? null, item: b.item.code, size: b.size?.code ?? null }))))
+  }
   steps.sort(byTime)
 
   const ordered = so ? so.lines.reduce((s, l) => s + n(l.totalQty), 0) : mos.reduce((s, m) => s + m.totalPlannedQty, 0)

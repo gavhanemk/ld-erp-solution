@@ -3,7 +3,7 @@ import { Printer } from 'lucide-react'
 import { SAMPLE_COLOUR_RESULT_LABEL, SAMPLE_DISPATCH_MODE_LABEL, SAMPLE_STATE_LABEL } from '@ld-erp/shared'
 import { formatDate, formatRupees } from '@/lib/utils'
 import { SamplingList } from './SamplingList'
-import { sampleHref, stateBadge } from './samplingFlow'
+import { IN_HOUSE_LABEL, sampleHref, stateBadge } from './samplingFlow'
 
 /**
  * The Buyer & Handover section's tabs (11 Dec 2026): challans that sent
@@ -12,7 +12,7 @@ import { sampleHref, stateBadge } from './samplingFlow'
  */
 
 const none = <span className="text-muted-foreground">—</span>
-const buyerOf = (b: string | null) => b ?? <span className="text-muted-foreground">Internal development</span>
+const buyerOf = (b: string | null) => b ?? <span className="text-muted-foreground">{IN_HOUSE_LABEL}</span>
 const requestNo = (n: string) => <span className="teal-ink font-mono text-[12.5px] font-semibold">{n}</span>
 const printLink = (href: string, label: string, aria: string) => (
   <a className="btn-ghost h-8 px-2.5 text-xs" href={href} target="_blank" rel="noopener noreferrer" aria-label={aria}>

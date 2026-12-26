@@ -1,5 +1,6 @@
 'use client'
 
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { packsFor, packText } from '@ld-erp/shared'
 import { useQtyRules } from '@/lib/qtyRules'
 import { QtyProblem } from '@/components/ui/QtyProblem'
@@ -1483,11 +1484,10 @@ export function PurchaseOrderDialog({
     if (!open) return
     // The page behind must not scroll while this is open, or closing the form
     // leaves the list somewhere the clerk did not put it.
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
+    const unlock = lockBodyScroll()
     const focusTimer = setTimeout(() => firstFieldRef.current?.focus(), 50)
     return () => {
-      document.body.style.overflow = previous
+      unlock()
       clearTimeout(focusTimer)
     }
   }, [open])

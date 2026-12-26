@@ -8,6 +8,7 @@
  * the only difference being the several POs, so both are drawn by these pieces
  * and cannot drift apart. Moved here unchanged from ReceiveGoodsDialog.
  */
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { useCallback, useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, CheckCircle2, ClipboardList, ClipboardPaste, FileText, Layers, Loader2, MapPin, PackageCheck, Paperclip, Pencil, Receipt, Truck, User, X } from 'lucide-react'
@@ -78,11 +79,7 @@ export function ReceiptWindow({
   draftAction?: ReactNode
 }) {
   useEffect(() => {
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
+    return lockBodyScroll()
   }, [])
   const icon = saving ? <Loader2 size={15} className="animate-spin" /> : editing ? <Pencil size={15} /> : <PackageCheck size={15} />
 

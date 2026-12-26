@@ -166,11 +166,57 @@ function checkPaymentDetails(
 export const createPaymentSchema = paymentBase.superRefine(checkPaymentDetails)
 
 /**
+ * Picks the rules for a request by whether it names any old bills (Supplier
+ * Old Bills Part B, 24 Dec 2026). A request without `oldBills` — every request
+ * the screens sent before Part B — is checked by `before`, the schema exactly
+ * as it was: the same rules, the same messages in the same order, the same
+ * result. Only a request carrying `oldBills` is checked by `wider`. The issues
+ * of whichever ran are passed on untouched (code, path, message), so a
+ * refusal reads exactly as that schema gives it.
+ */
+function byOldBills<Before extends z.ZodTypeAny, Wider extends z.ZodTypeAny>(before: Before, wider: Wider) {
+  type Out = z.output<Before> & Partial<z.output<Wider>>
+  return z.unknown().transform((body, ctx): Out => {
+    const named = typeof body === 'object' && body !== null && (body as { oldBills?: unknown }).oldBills != null
+    const result = (named ? wider : before).safeParse(body)
+    if (result.success) return result.data as Out
+    for (const issue of result.error.issues) ctx.addIssue(issue)
+    return z.NEVER
+  })
+}
+
+/**
+ * One old bill in a list (Part B): its number as the books keep it (spaces
+ * around it do not count), and the amount against it.
+ */
+const oldBillNo = z
+  .string({ required_error: 'Pick the old bill', invalid_type_error: 'Pick the old bill' })
+  .trim()
+  .min(1, 'Pick the old bill')
+  .max(60, 'A bill number has at most 60 characters')
+const oldBillRow = z.object({ billNo: oldBillNo, amount: money })
+
+/** The same old bill number twice in one list. */
+function checkOldBillsOnce(rows: Array<{ billNo: string }>, ctx: z.RefinementCtx) {
+  const numbers = rows.map((r) => r.billNo)
+  if (new Set(numbers).size !== numbers.length) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['oldBills'],
+      message: 'An old bill is in the list twice',
+    })
+  }
+}
+
+/**
  * Book Payment (owner, 10 Dec 2026): several bills of one supplier, the
  * payment details given once. Each bill still gets a payment of its own; TDS
  * is not taken here — a bill that withholds at payment is paid on its own.
+ *
+ * Purchase bills only: every request without `oldBills` is checked by this,
+ * as before (`byOldBills`).
  */
-export const bulkPaymentSchema = paymentBase
+const bulkBillsOnlySchema = paymentBase
   .omit({ billId: true, amount: true, tdsAmount: true })
   .extend({
     bills: z
@@ -190,5 +236,163 @@ export const bulkPaymentSchema = paymentBase
     }
   })
 
+/**
+ * Book Payment with old bills (Part B): a supplier's purchase bills and old
+ * bills in one run, each paid on its own with the shared details. With no
+ * purchase bill ticked nothing else says whose old bills they are, so the
+ * supplier is then required.
+ */
+const bulkWithOldBillsSchema = paymentBase
+  .omit({ billId: true, amount: true, tdsAmount: true })
+  .extend({
+    supplierId: z.string().optional().nullable(),
+    bills: z
+      .array(z.object({ billId: id('a bill to pay'), amount: money }))
+      .max(100, 'Pay at most 100 bills at a time')
+      .default([]),
+    oldBills: z.array(oldBillRow).max(100, 'Pay at most 100 old bills at a time'),
+  })
+  .superRefine((data, ctx) => {
+    if (!data.bills.length && !data.oldBills.length) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['bills'], message: 'Tick at least one bill' })
+    } else if (!data.bills.length && !data.supplierId?.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['supplierId'], message: 'Pick the supplier' })
+    }
+    checkPaymentDetails(data, ctx)
+    const ids = data.bills.map((b) => b.billId)
+    if (new Set(ids).size !== ids.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['bills'],
+        message: 'A bill is in the list twice',
+      })
+    }
+    checkOldBillsOnce(data.oldBills, ctx)
+  })
+
+export const bulkPaymentSchema = byOldBills(bulkBillsOnlySchema, bulkWithOldBillsSchema)
+
 export type CreatePaymentInput = z.infer<typeof paymentBase>
 export type BulkPaymentInput = z.infer<typeof bulkPaymentSchema>
+
+/**
+ * Pay advance (Supplier Advances Part A, 23 Dec 2026): a payment with no
+ * bill — `billId` is dropped, `supplierId` takes its place since nothing else
+ * says who it is for. The purchase order and TDS section are both optional
+ * references only: an advance settles nothing by itself until it is set off.
+ */
+export const advancePaymentSchema = paymentBase
+  .omit({ billId: true })
+  .extend({
+    supplierId: id('the supplier'),
+    purchaseOrderId: z.string().optional().nullable(),
+    tdsSectionId: z.string().optional().nullable(),
+  })
+  .superRefine(checkPaymentDetails)
+
+/**
+ * Pay old bill (Supplier Old Bills Part B, 24 Dec 2026): a payment of a bill
+ * still unpaid from the old books (Accounts → Opening). There is no purchase
+ * bill — `billId` is dropped and cannot be sent — so the supplier and the old
+ * bill's number say what is paid. The TDS section is for tax deducted on it,
+ * since there is no purchase bill to take one from.
+ */
+export const oldBillPaymentSchema = paymentBase
+  .omit({ billId: true })
+  .extend({
+    supplierId: id('the supplier'),
+    billNo: oldBillNo,
+    tdsSectionId: z.string().optional().nullable(),
+  })
+  .superRefine(checkPaymentDetails)
+
+/**
+ * Set off advance (Supplier Advances Part A, 23 Dec 2026): how much of an
+ * advance clears which of the supplier's bills. The amount against each bill
+ * still goes to the paisa; which bills can actually take that much is for the
+ * route to say, since only it can see what each bill still owes.
+ *
+ * Purchase bills only: every request without `oldBills` is checked by this,
+ * as before (`byOldBills`).
+ */
+const setOffBillsOnlySchema = z
+  .object({
+    setOffDate: z.coerce.date().optional(),
+    bills: z
+      .array(z.object({ billId: id('a bill'), amount: money }))
+      .min(1, 'Tick at least one bill')
+      .max(100, 'Set off against at most 100 bills at a time'),
+    note: z.string().max(500).optional().nullable(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.setOffDate && afterTodayInIndia(data.setOffDate)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['setOffDate'],
+        message: 'A set-off cannot be dated in the future',
+      })
+    }
+
+    const ids = data.bills.map((b) => b.billId)
+    if (new Set(ids).size !== ids.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['bills'],
+        message: 'A bill is in the list twice',
+      })
+    }
+  })
+
+/**
+ * Set off advance against old bills too (Part B): purchase bills and old
+ * bills of the advance's supplier in one set-off — at least one row in all.
+ */
+const setOffWithOldBillsSchema = z
+  .object({
+    setOffDate: z.coerce.date().optional(),
+    bills: z
+      .array(z.object({ billId: id('a bill'), amount: money }))
+      .max(100, 'Set off against at most 100 bills at a time')
+      .default([]),
+    oldBills: z.array(oldBillRow).max(100, 'Set off against at most 100 old bills at a time'),
+    note: z.string().max(500).optional().nullable(),
+  })
+  .superRefine((data, ctx) => {
+    if (!data.bills.length && !data.oldBills.length) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['bills'], message: 'Tick at least one bill' })
+    }
+
+    if (data.setOffDate && afterTodayInIndia(data.setOffDate)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['setOffDate'],
+        message: 'A set-off cannot be dated in the future',
+      })
+    }
+
+    const ids = data.bills.map((b) => b.billId)
+    if (new Set(ids).size !== ids.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['bills'],
+        message: 'A bill is in the list twice',
+      })
+    }
+    checkOldBillsOnce(data.oldBills, ctx)
+  })
+
+export const setOffSchema = byOldBills(setOffBillsOnlySchema, setOffWithOldBillsSchema)
+
+/** Undo a set-off: the bill and the advance's voucher both go back. */
+export const removeSetOffSchema = z.object({
+  reason: z
+    .string({ required_error: 'Say why', invalid_type_error: 'Say why' })
+    .trim()
+    .min(3, 'Say why, in a few words')
+    .max(500),
+})
+
+export type AdvancePaymentInput = z.infer<typeof advancePaymentSchema>
+export type OldBillPaymentInput = z.infer<typeof oldBillPaymentSchema>
+export type SetOffInput = z.infer<typeof setOffSchema>
+export type RemoveSetOffInput = z.infer<typeof removeSetOffSchema>

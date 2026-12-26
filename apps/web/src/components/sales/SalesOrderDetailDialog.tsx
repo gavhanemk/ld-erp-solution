@@ -1,5 +1,6 @@
 'use client'
 
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { useCallback, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -201,11 +202,7 @@ export function SalesOrderDetailDialog({
   }, Boolean(orderId))
   useEffect(() => {
     if (!orderId) return
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
+    return lockBodyScroll()
   }, [orderId])
 
   if (!orderId || !mounted) return null

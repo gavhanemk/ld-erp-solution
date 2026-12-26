@@ -1,10 +1,10 @@
+import { stickerAddress } from '../services/sticker/site'
 import { Router } from 'express'
 import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
-import { stickerAddressHere } from '../services/sticker/resolve'
 import {
   cancelWashLot,
   closeSchema,
@@ -94,7 +94,7 @@ router.get('/wash-lots/print', requirePermission(MODULE, 'view'), async (req, re
     success: true,
     data: {
       company: company?.name ?? '',
-      linkAddress: stickerAddressHere(company?.stickerLinkAddress),
+      linkAddress: stickerAddress(company?.stickerLinkAddress),
       lots: lots.map(({ lot, bundles }) => ({
         id: lot.id,
         code: lot.code,

@@ -1,4 +1,5 @@
-import { normaliseCode } from '../package.service'
+import { isTestSite, stickerAddress } from './site'
+import { linkTail, normaliseCode } from '../package.service'
 import { READABLE_GARMENT } from '../garment.service'
 
 /*
@@ -7,7 +8,7 @@ import { READABLE_GARMENT } from '../garment.service'
  * without a database; the lookup that follows is services/sticker/lookup.ts.
  *
  * Only the code counters that never change form are told apart by their
- * shape: PK- (stock_package_code_seq), a piece's LDCM-…-YYMM-000457
+ * shape: PK- (stock_package_code_seq), a piece's VHA-SH-2701-BL-M-000457
  * (garment_code_seq) and CT- (fg_carton_code_seq). Everything else — a bundle, a lay, a document — is
  * numbered by a series whose prefix is set in Settings and carries the brand
  * (LDC-2627-0192-B001, CUT/2627-0001/01), so it is looked up as written in
@@ -21,7 +22,7 @@ export const STICKER_PATH = '/s/'
 export type CodeShape = 'PACKAGE' | 'GARMENT' | 'CARTON' | 'RETAIL' | 'ANY'
 
 export interface Resolved {
-  /** The code as the lookup will use it: PK-0057, LDCM-SH-2701-BL-M-2612-000457, CT-0012, or the text tidied. */
+  /** The code as the lookup will use it: PK-0057, LDCM-SH-2701-BL-M-000457, CT-0012, or the text tidied. */
   code: string
   shape: CodeShape
   /** What was scanned or typed, trimmed: kept for messages and for barcodes stored as typed. */
@@ -68,11 +69,12 @@ export function resolveCode(input: string): Resolved {
   if (/^\d{13}$/.test(tidy)) return { code: tidy, shape: 'RETAIL', raw }
   // PK-0057, pk57, 57, or an old six-digit PK-000057.
   if (/^(?:PK-?)?\d{1,9}$/.test(tidy)) return { code: normaliseCode(tidy), shape: 'PACKAGE', raw }
-  // A piece's code (23 Dec 2026): LDCM-SH-2701-BL-M-2612-000457, in any case.
+  // A piece's code (23 Dec 2026): VHA-SH-2701-BL-M-000457, in any case. One of that shape that no piece has (a
+  // customer's barcode) is still found: the lookup falls back to every table (lookup.ts).
   if (READABLE_GARMENT.test(tidy)) return { code: tidy, shape: 'GARMENT', raw }
   // CT-0012, ct12.
   const carton = tidy.match(/^CT-?(\d+)$/)
-  if (carton) return { code: `CT-${String(Number(carton[1])).padStart(4, '0')}`, shape: 'CARTON', raw }
+  if (carton) return { code: `CT-${String(Number(carton[1])).padStart(6, '0')}`, shape: 'CARTON', raw }
   return { code: tidy, shape: 'ANY', raw }
 }
 
@@ -95,36 +97,17 @@ export function stickerLink(address: string | null | undefined, code: string): s
  * printed, it is what its first print will carry: today's address.
  */
 export function printedQr(pkg: { code: string; printedLinkAddress: string | null; printCount: number }, address: string | null | undefined): string {
-  // A test or local copy draws its own address (or the bare code), never the live one a copied package was printed with.
-  const own = ownStickerAddress()
-  if (own !== undefined) return stickerLink(own, pkg.code)
+  // A test system never prints live's address, not even the one a roll copied from live was first printed with.
+  if (isTestSite()) return stickerLink(stickerAddress(null), pkg.code)
   return stickerLink(pkg.printedLinkAddress ?? (pkg.printCount > 0 ? '' : address), pkg.code)
 }
 
-/**
- * The address this system's stickers carry, when it is not the one saved in
- * Settings (24 Dec 2026, the owner: "make the sticker link follow the system
- * it runs on, so test stickers never open live; live sticker links must not
- * change"):
- *
- * - STICKER_LINK_ADDRESS, when this system names one (a test system's own
- *   https address; "" for the bare code);
- * - else, on a copy whose database is on this computer, the bare code — so a
- *   copy of live never prints, or shows, a link to the live site;
- * - else undefined: live (its database is not local, and it sets no such
- *   variable) uses Settings exactly as before.
- */
-export function ownStickerAddress(): string | undefined {
-  const named = process.env.STICKER_LINK_ADDRESS
-  if (named !== undefined) return named.trim().replace(/\/+$/, '')
-  try {
-    const host = new URL(process.env.DATABASE_URL ?? '').hostname
-    if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') return ''
-  } catch {
-    // No database address to read: as live.
-  }
-  return undefined
+/** "ct 12", "CT12", "CT-000012", "CT-0012", or a phone's link to it: the codes a typed or scanned carton number may be. */
+export function cartonCodeCandidates(raw: string): string[] {
+  const t = linkTail(raw).toUpperCase().replace(/\s+/g, '')
+  const m = t.match(/^CT-?(\d+)$/)
+  if (!m) return [t]
+  const n = String(Number(m[1]))
+  return [...new Set([`CT-${n.padStart(6, '0')}`, `CT-${n.padStart(4, '0')}`, `CT-${n}`])]
 }
-
-/** The sticker link address on this system: its own (see ownStickerAddress), else the one saved in Settings. */
-export const stickerAddressHere = (saved: string | null | undefined): string | null => ownStickerAddress() ?? saved ?? null
+export const looksLikeCarton = (raw: string) => /^CT-?\d{1,8}$/i.test(raw.trim().replace(/\s+/g, ''))

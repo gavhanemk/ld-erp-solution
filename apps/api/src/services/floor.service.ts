@@ -1694,6 +1694,181 @@ export async function setReturnBill(tx: Tx, eventId: string, d: z.infer<typeof b
 // ─── Packing into finished goods ──────────────────────────────
 
 /**
+ * Pieces a receipt may take from a place: first quality from what a last step
+ * has passed (or holds in hand, at a last step that packs from hand), B-grade
+ * from what is set aside as B-grade at any step. Never pieces at a unit.
+ */
+const packableAt = (r: BalanceRow, grade: 'A' | 'B', lastIds: Set<string>, handIds: Set<string>) =>
+  !r.vendorId && (grade === 'B' ? r.bucket === 'B_GRADE' : (r.bucket === 'DONE' && lastIds.has(r.stepId)) || (r.bucket === 'WIP' && handIds.has(r.stepId)))
+
+/**
+ * What an order has ready to pack, by colour line and size, grade A and B
+ * apart: exactly what packForReceipt may take (barcodes Phase 3, Pack cartons).
+ * An order with no route has nothing on the floor, so nothing here.
+ */
+export async function readyToPack(db: Tx, moId: string) {
+  const mo = await db.manufacturingOrder.findUnique({
+    where: { id: moId },
+    select: {
+      id: true,
+      steps: { orderBy: { sequence: 'asc' }, select: stepSelect },
+      lines: {
+        orderBy: { id: 'asc' },
+        select: {
+          id: true,
+          color: true,
+          styleId: true,
+          style: { select: { code: true } },
+          sizes: { select: { sizeId: true, size: { select: { code: true, sequence: true } } } },
+          soLine: { select: { itemId: true, item: { select: { code: true } } } },
+        },
+      },
+    },
+  })
+  if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
+  if (!mo.steps.length) return []
+  const last = mo.steps.filter((s) => isLastStep(mo.steps, s.id))
+  const lastIds = new Set(last.map((s) => s.id))
+  const handIds = new Set(last.filter(sendsFromHand).map((s) => s.id))
+  const [bundles, held, styleItems] = await Promise.all([
+    db.productionBundle.findMany({ where: { moId }, select: { id: true, moLineId: true } }),
+    balancesOf(db, moId),
+    db.item.findMany({
+      where: { type: 'FINISHED_GOOD', isActive: true, styleId: { in: mo.lines.filter((l) => !l.soLine).map((l) => l.styleId) } },
+      select: { id: true, code: true, styleId: true, color: true },
+    }),
+  ])
+  const sized = await sizeBalancesOf(db, bundles.map((b) => b.id))
+  const lineOf = new Map(bundles.map((b) => [b.id, b.moLineId]))
+  const sums = new Map<string, number>()
+  for (const r of held) {
+    for (const grade of ['A', 'B'] as const) {
+      if (!packableAt(r, grade, lastIds, handIds)) continue
+      const moLineId = lineOf.get(r.bundleId)
+      if (!moLineId) continue
+      for (const [sizeId, q] of sized.get(keyOf(r)) ?? []) {
+        if (!sizeId || q <= 0) continue
+        const k = `${moLineId}|${sizeId}|${grade}`
+        sums.set(k, (sums.get(k) ?? 0) + q)
+      }
+    }
+  }
+  const sameColour = (a: string | null, b: string) => (a ?? '').trim().toLowerCase() === b.trim().toLowerCase()
+  return mo.lines.map((l) => {
+    const item = l.soLine ? { id: l.soLine.itemId, code: l.soLine.item.code } : (styleItems.find((i) => i.styleId === l.styleId && sameColour(i.color, l.color)) ?? null)
+    return {
+      moLineId: l.id,
+      itemId: item?.id ?? null,
+      itemCode: item?.code ?? null,
+      color: l.color,
+      style: l.style.code,
+      sizes: [...l.sizes]
+        .sort((a, b) => a.size.sequence - b.size.sequence)
+        .map((z) => ({ sizeId: z.sizeId, code: z.size.code, a: sums.get(`${l.id}|${z.sizeId}|A`) ?? 0, b: sums.get(`${l.id}|${z.sizeId}|B`) ?? 0 })),
+    }
+  })
+}
+
+/**
+ * The order's bundles as Pack cartons picks them (24 Dec 2026, the owner: "every packed piece must come from a named
+ * bundle"): what each has ready to pack, grade A and B apart and by the size its pieces are now (the same pieces
+ * packForReceipt may take); what is still on the floor, and where most of it is; the cartons its pieces went into; and
+ * whether its cut was cancelled. In bundle order.
+ */
+export async function packableBundles(db: Tx, moId: string) {
+  const mo = await db.manufacturingOrder.findUnique({
+    where: { id: moId },
+    select: { id: true, steps: { orderBy: { sequence: 'asc' }, select: stepSelect }, lines: { select: { id: true, color: true, style: { select: { code: true } } } } },
+  })
+  if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
+  const last = mo.steps.filter((s) => isLastStep(mo.steps, s.id))
+  const lastIds = new Set(last.map((s) => s.id))
+  const handIds = new Set(last.filter(sendsFromHand).map((s) => s.id))
+  const stepName = new Map(mo.steps.map((s) => [s.id, s.name]))
+  const lineOf = new Map(mo.lines.map((l) => [l.id, l]))
+  const [bundles, held] = await Promise.all([
+    db.productionBundle.findMany({
+      where: { moId },
+      orderBy: { bundleNo: 'asc' },
+      select: { id: true, code: true, bundleNo: true, moLineId: true, sizeId: true, cuttingOrder: { select: { status: true } } },
+    }),
+    balancesOf(db, moId),
+  ])
+  const ids = bundles.map((b) => b.id)
+  const [sized, packs] = await Promise.all([
+    sizeBalancesOf(db, ids),
+    db.wipEntry.findMany({
+      where: { bundleId: { in: ids }, bucket: { in: ['PACKED', 'PACKED_B'] }, qty: { gt: 0 }, event: { type: 'PACK', reversedAt: null, fgReceiptId: { not: null } } },
+      select: { bundleId: true, event: { select: { fgReceiptId: true } } },
+    }),
+  ])
+  const receiptIds = [...new Set(packs.map((p) => p.event.fgReceiptId!))]
+  const cartonOf = new Map(
+    (receiptIds.length ? await db.fgCarton.findMany({ where: { fgReceiptId: { in: receiptIds } }, orderBy: { code: 'asc' }, select: { code: true, fgReceiptId: true } }) : []).map((c) => [c.fgReceiptId!, c.code]),
+  )
+  const looseIds = receiptIds.filter((id) => !cartonOf.has(id))
+  const looseReceipt = new Map(
+    (looseIds.length ? await db.finishedGoodsReceipt.findMany({ where: { id: { in: looseIds } }, select: { id: true, fgrNumber: true } }) : []).map((r) => [r.id, r.fgrNumber]),
+  )
+  const sizeIds = new Set<string>(bundles.map((b) => b.sizeId).filter((x): x is string => !!x))
+  for (const at of sized.values()) for (const k of at.keys()) if (k) sizeIds.add(k)
+  const sizes = new Map((await db.size.findMany({ where: { id: { in: [...sizeIds] } }, select: { id: true, code: true, sequence: true } })).map((z) => [z.id, z]))
+
+  return bundles.map((b) => {
+    const parts = { A: new Map<string, number>(), B: new Map<string, number>() }
+    // Pieces not ready to pack, by step and kind of place: still being made, on the way, waiting for a decision…
+    const onFloor = new Map<string, { stepId: string; bucket: string; qty: number }>()
+    for (const r of held) {
+      if (r.bundleId !== b.id || r.qty <= 0 || ['PACKED', 'PACKED_B', 'SCRAPPED'].includes(r.bucket)) continue
+      const grade = packableAt(r, 'A', lastIds, handIds) ? 'A' : packableAt(r, 'B', lastIds, handIds) ? 'B' : null
+      if (!grade) {
+        const k = `${r.stepId}|${r.bucket}`
+        onFloor.set(k, { stepId: r.stepId, bucket: r.bucket, qty: (onFloor.get(k)?.qty ?? 0) + r.qty })
+        continue
+      }
+      // By the size the pieces are now, as readyToPack counts them (pieces with no size are not packed by size).
+      for (const [z, q] of sized.get(keyOf(r)) ?? []) {
+        if (!z || q <= 0) continue
+        parts[grade].set(z, (parts[grade].get(z) ?? 0) + q)
+      }
+    }
+    // Its own size first, then the others in the size run's order.
+    const ordered = (m: Map<string, number>) =>
+      [...m]
+        .filter(([, q]) => q > 0)
+        .sort(([x], [y]) => (x === b.sizeId ? -1 : y === b.sizeId ? 1 : (sizes.get(x)?.sequence ?? 0) - (sizes.get(y)?.sequence ?? 0)))
+        .map(([sizeId, qty]) => ({ sizeId, size: sizes.get(sizeId)?.code ?? null, qty }))
+    const A = ordered(parts.A)
+    const B = ordered(parts.B)
+    const main = A[0]?.sizeId ?? B[0]?.sizeId ?? b.sizeId
+    const most = [...onFloor.values()].sort((x, y) => y.qty - x.qty)[0]
+    const line = lineOf.get(b.moLineId)
+    return {
+      bundleId: b.id,
+      code: b.code,
+      bundleNo: b.bundleNo,
+      moLineId: b.moLineId,
+      colour: line?.color ?? '',
+      style: line?.style.code ?? '',
+      sizeId: main,
+      size: main ? (sizes.get(main)?.code ?? null) : null,
+      a: A.reduce((t, p) => t + p.qty, 0),
+      b: B.reduce((t, p) => t + p.qty, 0),
+      sizes: { A: A.map((p) => p.size ?? '').filter(Boolean), B: B.map((p) => p.size ?? '').filter(Boolean) },
+      parts: { A, B },
+      floor: [...onFloor.values()].reduce((t, p) => t + p.qty, 0),
+      floorAt: most ? (stepName.get(most.stepId) ?? null) : null,
+      floorBucket: most?.bucket ?? null,
+      packedIn: [...new Set(packs.filter((p) => p.bundleId === b.id).map((p) => cartonOf.get(p.event.fgReceiptId!)).filter((c): c is string => !!c))].sort(),
+      // Packed into stock with no carton (Put into stock without a carton, or Finished Goods In): its receipts.
+      packedLoose: [...new Set(packs.filter((p) => p.bundleId === b.id && !cartonOf.has(p.event.fgReceiptId!)).map((p) => looseReceipt.get(p.event.fgReceiptId!)).filter((c): c is string => !!c))].sort(),
+      cancelled: b.cuttingOrder?.status === 'CANCELLED',
+    }
+  })
+}
+export type PackableBundle = Awaited<ReturnType<typeof packableBundles>>[number]
+
+/**
  * Takes the pieces a finished-goods receipt books in off the floor: first
  * quality only from pieces the last step has passed, B-grade only from pieces
  * set aside as B-grade. The oldest bundles go first. Refused when the floor
@@ -1713,6 +1888,8 @@ export async function packForReceipt(
     date: Date
     capture?: ReturnType<typeof captureOf>
     bundleIds?: string[] | null
+    /** Pack cartons (24 Dec 2026): the pieces come from exactly these bundles, so many of each size; else as below. */
+    fromBundles?: Array<{ bundleId: string; sizeId: string | null; qty: number }> | null
   },
 ) {
   const mo = await openMo(tx, a.moId)
@@ -1736,7 +1913,36 @@ export async function packForReceipt(
   for (const [k, at] of await sizeBalancesOf(tx, bundles.map((b) => b.id))) for (const [size, q] of at) leftOfSize.set(`${k}|${size ?? ''}`, q)
 
   const moves: Move[] = []
-  for (const line of a.lines) {
+  if (a.fromBundles?.length) {
+    // Named bundles: so many pieces of each, done pieces first, then those in hand at a packing step. One grade.
+    if (new Set(a.lines.map((l) => l.grade)).size > 1) throw new AppError('Packed from named bundles, a receipt holds one grade.', 400, 'MIXED_GRADES')
+    const grade = a.lines[0]?.grade === 'B' ? 'B' : 'A'
+    const handIds = new Set(last.filter(sendsFromHand).map((s) => s.id))
+    const codeOf = new Map((await tx.productionBundle.findMany({ where: { id: { in: a.fromBundles.map((f) => f.bundleId) } }, select: { id: true, code: true } })).map((b) => [b.id, b.code]))
+    for (const f of a.fromBundles) {
+      const ofSize = (r: BalanceRow) => (f.sizeId ? (leftOfSize.get(`${keyOf(r)}|${f.sizeId}`) ?? 0) : (left.get(keyOf(r)) ?? 0))
+      const sources = held
+        .filter((r) => r.bundleId === f.bundleId && ofSize(r) > 0 && packableAt(r, grade, lastIds, handIds))
+        .sort((x, y) => (x.bucket === 'WIP' ? 1 : 0) - (y.bucket === 'WIP' ? 1 : 0))
+      let need = Math.round(f.qty)
+      for (const r of sources) {
+        if (need <= 0) break
+        const k = keyOf(r)
+        const take = Math.min(need, left.get(k) ?? 0, ofSize(r))
+        if (take <= 0) continue
+        left.set(k, (left.get(k) ?? 0) - take)
+        if (f.sizeId) leftOfSize.set(`${k}|${f.sizeId}`, ofSize(r) - take)
+        const sizeId = f.sizeId ?? undefined
+        moves.push({ stepId: r.stepId, bundleId: r.bundleId, bucket: r.bucket, qty: -take, sizeId }, { stepId: r.stepId, bundleId: r.bundleId, bucket: grade === 'B' ? 'PACKED_B' : 'PACKED', qty: take, sizeId })
+        need -= take
+      }
+      if (need > 0) {
+        const size = f.sizeId ? ` in ${sizeCodes.get(f.sizeId) ?? 'that size'}` : ''
+        throw new AppError(`Only ${Math.round(f.qty) - need} pcs of ${codeOf.get(f.bundleId) ?? 'that bundle'}${size} are ready to pack (grade ${grade}); ${Math.round(f.qty)} can't go in.`, 409, 'NOT_READY')
+      }
+    }
+  }
+  for (const line of a.fromBundles?.length ? [] : a.lines) {
     const item = itemById.get(line.itemId)
     const linesOfItem = moLines.filter(
       (m) => m.soLine?.itemId === line.itemId || (item?.styleId === m.styleId && (item?.color ?? '').trim().toLowerCase() === m.color.trim().toLowerCase()),
@@ -1753,13 +1959,7 @@ export async function packForReceipt(
     const handIds = new Set(last.filter(sendsFromHand).map((s) => s.id))
     const rank = (r: BalanceRow) => (r.bucket === 'WIP' ? 1 : 0)
     const sources: BalanceRow[] = held
-      .filter(
-        (r) =>
-          !r.vendorId &&
-          mine.has(r.bundleId) &&
-          ofSize(r) > 0 &&
-          (want === 'B_GRADE' ? r.bucket === 'B_GRADE' : (r.bucket === 'DONE' && lastIds.has(r.stepId)) || (r.bucket === 'WIP' && handIds.has(r.stepId))),
-      )
+      .filter((r) => mine.has(r.bundleId) && ofSize(r) > 0 && packableAt(r, want === 'B_GRADE' ? 'B' : 'A', lastIds, handIds))
       // Bundles scanned at FG In (docs/16 R20) are packed first: the pieces booked are theirs.
       .sort((x, y) => scannedFirst(x) - scannedFirst(y) || rank(x) - rank(y) || (bundleNo.get(x.bundleId) ?? 0) - (bundleNo.get(y.bundleId) ?? 0))
     let need = Math.round(line.qty)
