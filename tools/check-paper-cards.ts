@@ -96,7 +96,13 @@ async function main() {
     return
   }
   const stamp = Date.now().toString(36).toUpperCase()
-  const style = await prisma.style.findFirstOrThrow({ where: { sizeGroup: { sizes: { some: {} } } }, include: { sizeGroup: { include: { sizes: true } } } })
+  // A style of the brand the order is made under (one order carries one brand): our own LD Cotton Mills brands, the first
+  // by name as the brand below, oldest first so the pick does not hang on row order.
+  const style = await prisma.style.findFirstOrThrow({
+    where: { sizeGroup: { sizes: { some: {} } }, OR: [{ brandId: null }, { brand: { is: { isActive: true, type: 'LD_COTTON_MILLS', NOT: { name: { contains: 'vhagar', mode: 'insensitive' } } } } }] },
+    orderBy: [{ brand: { name: 'asc' } }, { createdAt: 'asc' }],
+    include: { sizeGroup: { include: { sizes: true } } },
+  })
   const sizes = [...style.sizeGroup!.sizes].sort((a, b) => a.sequence - b.sequence)
   if (sizes.length < 2) throw new Error('This check needs a style with two sizes.')
   const [SA, SB] = sizes

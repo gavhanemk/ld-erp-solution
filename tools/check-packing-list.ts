@@ -46,6 +46,8 @@ async function main() {
   const { createSalesOrderSchema, prepareOrder } = await import('../apps/api/src/routes/sales.routes')
   const challans = await import('../apps/api/src/routes/challan.routes')
   const floor = await import('../apps/api/src/services/floor.service')
+  // Stickers scanned before each send, as on the floor (Step 1 of the after-cutting work): this check is not about stickers.
+  const { dispatchScanned } = await import('./testStickers')
   const { createCutting, cuttingSchema } = await import('../apps/api/src/services/cutting.service')
   const { applyRouting } = await import('../apps/api/src/services/route.service')
   const { balancesOf } = await import('../apps/api/src/services/wip.service')
@@ -153,7 +155,7 @@ async function main() {
         const at = async (stepId: string, bucket: string) =>
           (await balancesOf(tx, mo.id)).filter((r) => r.stepId === stepId && r.bucket === bucket && !r.vendorId && r.qty > 0).map((r) => ({ bundleId: r.bundleId, qty: r.qty }))
         const send = async (fromStepId: string, ls: Array<{ bundleId: string; qty: number }>) => {
-          const { transfer } = await floor.dispatch(tx, mo.id, floor.dispatchSchema.parse({ fromStepId, lines: ls }), user.id)
+          const { transfer } = await dispatchScanned(tx, mo.id, floor.dispatchSchema.parse({ fromStepId, lines: ls }), user.id)
           if (transfer.status !== 'RECEIVED') {
             const tl = await tx.processTransferLine.findMany({ where: { transferId: transfer.id } })
             await floor.receive(tx, transfer.id, floor.receiveSchema.parse({ lines: tl.map((l) => ({ lineId: l.id, qty: l.dispatchedQty })) }), user.id)
