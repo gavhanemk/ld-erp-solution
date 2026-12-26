@@ -45,6 +45,116 @@ async function pure() {
   check('a department not on the routing: no stage', off.operationId === null, off)
 }
 
+type Tx = import('@prisma/client').Prisma.TransactionClient
+
+/** Each case in its own savepoint, so the next starts from MO0001 as it is. */
+async function scenario(tx: Tx, name: string, run: () => Promise<void>) {
+  await tx.$executeRawUnsafe(`SAVEPOINT sp_${name}`)
+  try {
+    await run()
+  } finally {
+    await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT sp_${name}`)
+  }
+}
+
+/** The ready figure (Task 3), on MO0001: Stitching's four items on MR-2627-0003 and Packing's two on MR-2627-0004, none issued. */
+async function readyChecks(tx: Tx, moId: string, bomId: string) {
+  const { materialReady, shortWords } = await import('../apps/api/src/services/materialReady.service')
+  const floor = await import('../apps/api/src/services/floor.service')
+  const user = await tx.user.findFirstOrThrow({ where: { email: 'test.admin@ldcm.test' }, select: { id: true } })
+  const stage = (r: Awaited<ReturnType<typeof materialReady>>, name: string) => r.stages.find((s) => s.name === name)!
+  const item = (p: { items: Array<{ code: string }> }, code: string) => p.items.find((i) => i.code === code) as Awaited<ReturnType<typeof materialReady>>['stages'][number]['inHouse']['items'][number] | undefined
+  const mr3 = await tx.materialRequisition.findFirstOrThrow({ where: { mrNumber: 'MR-2627-0003' }, include: { lines: { include: { item: true } } } })
+  const issueAll = async (except?: { code: string; qty: number }) => {
+    for (const l of mr3.lines) await tx.materialRequisitionLine.update({ where: { id: l.id }, data: { issuedQty: except && l.item.code === except.code ? except.qty : l.requestedQty } })
+  }
+
+  const now = await materialReady(tx, moId)
+  const sti = stage(now, 'Stitching')
+  check('MO0001 now: Stitching ready for 0 of 240 pcs, its 4 items short', sti.kind === 'CHECKED' && sti.inHouse.of === 240 && sti.inHouse.readyFor === 0 && sti.inHouse.short.length === 4, { of: sti.inHouse.of, readyFor: sti.inHouse.readyFor, short: sti.inHouse.short.map((i) => i.code) })
+  const b18 = item(sti.inHouse, 'BUT-001/18L-WT')
+  check('… Button 18L: 9 per piece, 2,160 needed, nothing issued, on MR-2627-0003', b18?.perPiece === 9 && b18.needed === 2160 && b18.issued === 0 && b18.mrNumbers.join() === 'MR-2627-0003', b18)
+  const pack = stage(now, 'Packing')
+  check('… Packing ready for 0 of 240: Poly bag and Supporter short', pack.inHouse.readyFor === 0 && pack.inHouse.short.map((i) => i.code).sort().join() === 'PAC-001,PAC-002', pack.inHouse.short.map((i) => i.code))
+  check('… Final QC (also the Packing department): no material needed — the items go to the department\'s last stage', stage(now, 'Final QC').kind === 'NONE', stage(now, 'Final QC').kind)
+  check('… Cutting: fabric by rolls, not counted', stage(now, 'Cutting').kind === 'BY_ROLLS')
+  check('… Fusing, Kaj Button, Washing, Finishing: no material needed', ['Fusing', 'Kaj Button', 'Washing', 'Finishing'].every((s) => stage(now, s).kind === 'NONE'))
+  check('… every BOM item has a stage on the route', now.noStage.length === 0, now.noStage)
+
+  await scenario(tx, 'full', async () => {
+    await issueAll()
+    const r = stage(await materialReady(tx, moId), 'Stitching')
+    check('MR-2627-0003 issued in full: Stitching ready for 240 of 240 pcs, nothing short', r.inHouse.readyFor === 240 && r.inHouse.short.length === 0, { readyFor: r.inHouse.readyFor, short: r.inHouse.short.map((i) => i.code) })
+  })
+  await scenario(tx, 'part', async () => {
+    await issueAll({ code: 'RAW-001', qty: 60 })
+    const r = stage(await materialReady(tx, moId), 'Stitching')
+    check('only 60 wash care issued: ready for 60 of 240 pcs', r.inHouse.readyFor === 60, r.inHouse.readyFor)
+    check('… "Wash care issued for 60 pcs only."', /^wash care issued for 60 pcs only\.$/i.test(shortWords(r.inHouse.short)), shortWords(r.inHouse.short))
+  })
+  await scenario(tx, 'colour', async () => {
+    await issueAll({ code: 'RAW-001', qty: 60 })
+    await tx.bOMLine.updateMany({ where: { bomId, componentItem: { code: 'RAW-001' } }, data: { colors: ['WHITE'] } })
+    const r = stage(await materialReady(tx, moId), 'Stitching')
+    const w = item(r.inHouse, 'RAW-001')
+    check('wash care for White only: needed for White\'s 120 pcs; 60 issued covers 60 of them; ready for 180 of 240', w?.forPieces === 120 && w.needed === 120 && w.covers === 60 && r.inHouse.readyFor === 180, { w, readyFor: r.inHouse.readyFor })
+  })
+  await scenario(tx, 'size', async () => {
+    const line = await tx.bOMLine.findFirstOrThrow({ where: { bomId, componentItem: { code: 'TRI-015' } }, select: { id: true } })
+    const s48 = await tx.size.findFirstOrThrow({ where: { code: '48', moLineSizes: { some: { moLine: { moId } } } } as never, select: { id: true } })
+    await tx.bOMLineSize.create({ data: { bomLineId: line.id, sizeId: s48.id, qtyPerUnit: 1, effectiveQty: 1 } })
+    const p = item(stage(await materialReady(tx, moId), 'Stitching').inHouse, 'TRI-015')
+    check('placket patti 1 m for size 48, 0.75 m for the rest: 185 m needed (220 × 0.75 + 20 × 1)', p?.needed === 185, p?.needed)
+  })
+  await scenario(tx, 'reversed', async () => {
+    await issueAll()
+    const card = await tx.processTransfer.findFirstOrThrow({ where: { transferNumber: 'FUS/2627-MO0001/01' }, include: { lines: true } })
+    const first = card.lines[0]
+    await floor.receive(tx, card.id, floor.receiveSchema.parse({ lines: [{ lineId: first.id, qty: first.dispatchedQty }] }), user.id, { mayApprove: true })
+    const sti2 = (await tx.mOStep.findFirstOrThrow({ where: { moId, name: 'Stitching' }, select: { id: true } })).id
+    const out = await floor.recordWork(tx, moId, sti2, floor.workSchema.parse({ lines: [{ bundleId: first.bundleId, done: 15 }] }), user.id)
+    const used = item(stage(await materialReady(tx, moId), 'Stitching').inHouse, 'BUT-001/18L-WT')?.used
+    await tx.wipEvent.update({ where: { id: out.event!.id }, data: { reversedAt: new Date() } })
+    const after = item(stage(await materialReady(tx, moId), 'Stitching').inHouse, 'BUT-001/18L-WT')?.used
+    check('15 pcs stitched use 135 buttons (9 each); that work undone, they use none', used === 135 && after === 0, { used, after })
+  })
+  await scenario(tx, 'brought', async () => {
+    await issueAll({ code: 'RAW-001', qty: 0 })
+    await tx.bOMLine.updateMany({ where: { bomId, componentItem: { code: 'RAW-001' } }, data: { mustIssue: false } })
+    const r = stage(await materialReady(tx, moId), 'Stitching')
+    check('wash care "brought by the contractor": listed, never short; Stitching ready for 240', !!item(r.inHouse, 'RAW-001') && !r.inHouse.short.length && r.inHouse.readyFor === 240, { readyFor: r.inHouse.readyFor, short: r.inHouse.short.map((i) => i.code) })
+  })
+  await scenario(tx, 'nostage', async () => {
+    await tx.bOMLine.updateMany({ where: { bomId, componentItem: { code: 'TRI-015' } }, data: { departmentId: null } })
+    const r = await materialReady(tx, moId)
+    check('placket patti with no department: under "no stage on this order\'s route", not at Stitching', r.noStage.some((i) => i.code === 'TRI-015') && !item(stage(r, 'Stitching').inHouse, 'TRI-015'), r.noStage)
+  })
+  await scenario(tx, 'outside', async () => {
+    // 1,000 buttons issued to Stitching; the card taken back and the 120 pcs sent to an outside unit with 600 of them.
+    const mo = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: moId }, include: { steps: true } })
+    const fusing = mo.steps.find((s) => s.name === 'Fusing')!
+    const stitching = mo.steps.find((s) => s.name === 'Stitching')!
+    const card = await tx.processTransfer.findFirstOrThrow({ where: { transferNumber: 'FUS/2627-MO0001/01' }, include: { lines: true } })
+    const lines = card.lines.map((l) => ({ bundleId: l.bundleId, qty: l.dispatchedQty }))
+    const moLineId = (await tx.productionBundle.findUniqueOrThrow({ where: { id: lines[0].bundleId } })).moLineId
+    const button = mr3.lines.find((l) => l.item.code === 'BUT-001/18L-WT')!
+    await tx.materialRequisitionLine.update({ where: { id: button.id }, data: { issuedQty: 1000 } })
+    await floor.cancelTransfer(tx, card.id, 'Going to an outside unit instead (check)', user.id)
+    const unit = await tx.supplier.findFirstOrThrow({ where: { isActive: true } as never, select: { id: true } })
+    await tx.supplier.update({ where: { id: unit.id }, data: { isJobWorker: true } })
+    await tx.mOStep.update({ where: { id: stitching.id }, data: { ratePerPiece: 12 } })
+    await tx.floorChallanValue.create({ data: { moLineId, fromStepId: fusing.id, valuePerPiece: 410, askedById: user.id, approvedById: user.id, approvedAt: new Date(), note: 'check' } as never })
+    await floor.dispatch(tx, moId, floor.dispatchSchema.parse({ fromStepId: fusing.id, toStepId: stitching.id, vendorId: unit.id, lines, trims: [{ mrLineId: button.id, qty: 600, suggested: 1080 }] }), user.id)
+    const r = stage(await materialReady(tx, moId), 'Stitching')
+    const inB = item(r.inHouse, 'BUT-001/18L-WT')
+    const u = r.units.find((x) => x.vendorId === unit.id)
+    const uB = u && item(u, 'BUT-001/18L-WT')
+    check('600 buttons given to the unit with its card: 400 left in-house (1,000 − 600), shown as given out', inB?.ready === 400 && inB.givenOut === 600, inB)
+    check('… and 600 with the unit, for its 120 pcs (covering 66 of them); never counted twice', u?.of === 120 && uB?.ready === 600 && uB.covers === 66 && (inB?.ready ?? 0) + (uB?.ready ?? 0) === 1000, { of: u?.of, uB })
+    check('… in-house now plans the 120 pcs not sent out', r.inHouse.of === 120, r.inHouse.of)
+  })
+}
+
 async function database() {
   const { prisma } = await import('../packages/database/src/index')
   const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`
@@ -64,14 +174,17 @@ async function database() {
         const wash = await tx.bOMLine.findFirstOrThrow({ where: { bomId, componentItem: { code: 'RAW-001' } }, select: { componentItemId: true, departmentId: true } })
         const fqc = await tx.operation.findFirstOrThrow({ where: { code: 'OP-FINQC' }, select: { id: true } })
         const { priced } = await priceBomLines(tx, [{ componentItemId: wash.componentItemId, departmentId: wash.departmentId, qtyPerUnit: 1, stageOperationId: fqc.id, mustIssue: false }])
-        const made = await tx.bOMLine.create({ data: { ...toLineCreate(priced[0]), bomId }, select: { stageOperationId: true, mustIssue: true } })
+        const made = await tx.bOMLine.create({ data: { ...toLineCreate(priced[0]), bomId }, select: { id: true, stageOperationId: true, mustIssue: true } })
         check('a BOM line saved with a stage and "must be issued" off keeps both', made.stageOperationId === fqc.id && made.mustIssue === false, made)
         const { priced: plain } = await priceBomLines(tx, [{ componentItemId: wash.componentItemId, departmentId: wash.departmentId, qtyPerUnit: 1 }])
-        const def = await tx.bOMLine.create({ data: { ...toLineCreate(plain[0]), bomId }, select: { stageOperationId: true, mustIssue: true } })
+        const def = await tx.bOMLine.create({ data: { ...toLineCreate(plain[0]), bomId }, select: { id: true, stageOperationId: true, mustIssue: true } })
         check('… a line saved without them: no stage chosen, must be issued (the default)', def.stageOperationId === null && def.mustIssue === true, def)
         const old = await tx.bOMLine.count({ where: { bomId, mustIssue: false } })
         check('… lines saved before this: all "must be issued"', old === 1, old)
+        // The two test lines out again (inside the rollback anyway), so the figures below are MO0001's own.
+        await tx.bOMLine.deleteMany({ where: { id: { in: [made.id, def.id] } } })
 
+        await readyChecks(tx, mo.id, bomId)
         throw ROLLBACK
       },
       { timeout: 300_000, maxWait: 30_000 },
