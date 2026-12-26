@@ -48,6 +48,7 @@ import {
   createPackages,
   editPackage,
   isReceivedLot,
+  looseByLot,
   mergePackages,
   scanWhere,
   cutOffForMove,
@@ -78,6 +79,7 @@ import { INWARD_SOURCES, autoStickers, labelGroup, planStickers, restickStickers
 import { balanceOf, lockedBalanceOf } from '../services/stock.service'
 import { lotsByItem } from '../services/customerGrn.service'
 import { onceFor } from '../lib/onceFor'
+import { issueFromPackage } from '../services/requisitionIssue.service'
 import { demandByItemOwner, findOptions, findPackages, findSchema } from '../services/packageFind.service'
 import { customerRollOfPackage } from '../services/customerRolls.service'
 import { fillJobCardBlanks } from '../services/jobCard.service'
@@ -236,18 +238,6 @@ const pkgInclude = {
 
 /** Everything the scan screen shows about one package, and what can be done with it. */
 /** A retired sticker scanned again: what took its place, so the right roll is picked up. */
-async function retiredMessage(tx: Prisma.TransactionClient, pkg: { id: string; code: string; status?: string }, unit: string, outcome: string) {
-  const now = await replacementsOf(tx, pkg.id)
-  const list = now.map((n) => `${n.code} (${n.qty} ${unit})`.replace(' )', ')')).join(', ')
-  if (pkg.status === 'MERGED') {
-    return now.length
-      ? `Sticker ${pkg.code} was retired when its package was put together with others. It is now ${list}: scan that sticker instead. ${outcome}`
-      : `Sticker ${pkg.code} was retired when its package was put together with others, and nothing of it is left in stock. ${outcome}`
-  }
-  return now.length
-    ? `Sticker ${pkg.code} was retired when part of its roll went out. What is left of it is now ${list}: scan that sticker instead. ${outcome}`
-    : `Sticker ${pkg.code} was retired when its roll was split, and nothing of it is left in stock. ${outcome}`
-}
 
 async function detail(id: string) {
   const pkg = await prisma.stockPackage.findUnique({
@@ -770,7 +760,14 @@ router.get('/to-label', requirePermission(MODULE, 'view'), async (req, res) => {
     })
   }
 
-  const looseRows = loose.map((r) => ({ ...r, qty: round3(r.qty), packType: defaultsOf(r.itemId).packType, perPack: defaultsOf(r.itemId).perPack }))
+  // One row a lot (26 Dec 2026): each sticker carries the lot its stock came in with, never a typed one.
+  const looseRows = []
+  for (const r of loose) {
+    const spot = { itemId: r.itemId, warehouseId: r.warehouseId, ownership: r.ownership as 'OWNED' | 'CUSTOMER_OWNED', ownerCustomerId: r.ownerCustomerId }
+    for (const part of await looseByLot(prisma, spot, round3(r.qty))) {
+      looseRows.push({ ...r, qty: part.qty, lotNo: part.lotNo, lotLocked: !!part.lotNo, packType: defaultsOf(r.itemId).packType, perPack: defaultsOf(r.itemId).perPack })
+    }
+  }
 
   const grns = [...new Map(lines.map((l) => [l.grnId, { id: l.grnId, grnNumber: l.grnNumber, grnDate: l.grnDate, supplier: l.supplier }])).values()]
   res.json({ success: true, data: { tracked: true, grns, lines, loose: looseRows } })
@@ -1546,108 +1543,9 @@ router.post('/:id/issue', allowedOnAnyOf(['inventory.requisitions'], 'edit', 'is
   let audit: { mr: unknown; handedOver: unknown } | null = null
   const result = await prisma.$transaction(
     async (tx) => onceFor(tx, data.requestId, 'PACKAGE_ISSUE', req.user?.id ?? null, async () => {
-      const pkg = await lockPackage(tx, req.params.id)
-      const unit = pkg.item.uom?.symbol ?? ''
-      if (pkg.status === 'EMPTY') {
-        // Already used up: say where it went, so nobody hunts for the roll.
-        const last = await tx.stockPackageMove.findFirst({ where: { packageId: pkg.id, type: 'ISSUED' }, orderBy: { createdAt: 'desc' } })
-        throw new AppError(
-          last
-            ? `Sticker ${pkg.code} was already issued on ${last.createdAt.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} to ${last.referenceNumber ?? 'a requisition'}${last.notes ? ` (${last.notes})` : ''}. No second issue was posted.`
-            : `Sticker ${pkg.code} is empty; nothing can be issued from it. No issue was posted.`,
-          409,
-          'ALREADY_ISSUED',
-        )
-      }
-      if (pkg.status === 'SPLIT' || pkg.status === 'MERGED') throw new AppError(await retiredMessage(tx, pkg, unit, 'Nothing was issued.'), 409, 'STICKER_RETIRED')
-      if (pkg.status !== 'IN_STOCK') throw new AppError(`${pkg.code} is withdrawn; nothing can be issued from it.`, 400, 'NOT_IN_STOCK')
-      // A machine is not used up: it moves to the department it works at.
-      if (pkg.item.type === 'FIXED_ASSET') {
-        throw new AppError(`${pkg.code} is a fixed asset (${pkg.item.code}). It is not issued: move it to the department it goes to, with Move.`, 400, 'FIXED_ASSET')
-      }
-      // A held roll stays on the rack until an approver releases it or it goes back to the customer.
-      if (pkg.grade === 'R') {
-        throw new AppError(`${pkg.code} is on hold: rejected at receipt${pkg.sourceRef ? ` on ${pkg.sourceRef}` : ''}. It cannot be issued until an approver releases it.`, 409, 'HELD')
-      }
-      if (pkg.grade === 'Q') throw new AppError(`${pkg.code} is To inspect: it came back from a job worker and waits for inspection. It cannot be issued until it is inspected.`, 409, 'TO_INSPECT')
-      if (data.qty > Number(pkg.qty) + 1e-9) throw new AppError(`${pkg.code} has only ${Number(pkg.qty)} ${unit} in it.`, 400, 'OVER_PACKAGE')
-      const line = await tx.materialRequisitionLine.findUnique({ where: { id: data.lineId }, select: { mrId: true, itemId: true, ownership: true, ownerCustomerId: true } })
-      if (!line || line.mrId !== data.mrId) throw new AppError('That line is not on this requisition.', 400, 'WRONG_LINE')
-      if (line.itemId !== pkg.itemId) throw new AppError(`That requisition line is not for ${pkg.item.name}.`, 400, 'WRONG_ITEM')
-      if (line.ownership !== pkg.ownership || (line.ownerCustomerId ?? null) !== (pkg.ownerCustomerId ?? null)) {
-        throw new AppError("That requisition wants a different owner's stock than this package holds.", 400, 'WRONG_OWNER')
-      }
-
-      // Whose roll it is (multi-brand phase 5): an MO's issue may take its own
-      // brand's rolls and central ones; another brand's earmark is not its to take.
-      const forMo = await tx.materialRequisition.findUnique({ where: { id: data.mrId }, select: { mo: { select: { brandId: true } } } })
-      const usable: Array<string | null> = line.ownership === 'OWNED' && forMo?.mo?.brandId ? [forMo.mo.brandId, null] : [null]
-      if (!usable.includes(pkg.brandId ?? null)) {
-        const whose = pkg.brandId ? (await tx.brand.findUnique({ where: { id: pkg.brandId }, select: { name: true } }))?.name : null
-        throw new AppError(`${pkg.code} is assigned to ${whose ?? 'another brand'}: it is not this requisition's to issue. Scan another roll, or move it between the brands first (approved).`, 409, 'OTHER_BRANDS_STOCK')
-      }
-
-      // FIFO: an older package of the same item in this store goes first,
-      // unless the store manager lets this one go, with a reason.
-      const fifo = await checkFifo(tx, pkg, req.user, data.fifoReason, unit, [], usable)
-
-      // The issue itself, with every rule the Issue screen has.
-      // The scanned package comes down below, by itself: no other sticker is touched.
-      const issued = await issueRequisition(tx, data.mrId, { lines: [{ lineId: data.lineId, issueQty: data.qty, warehouseId: pkg.warehouseId }] }, req.user, { stickers: 'caller', fromShare: pkg.brandId ?? null })
-
-      // A roll kept tracked after issue (docs/16 R2, R3): it goes on the floor
-      // to the receiver, whole or as a sticker of its own for the part issued.
-      const category = (await tx.item.findUnique({ where: { id: pkg.itemId }, select: { categoryId: true } }))?.categoryId
-      if ((await onFloorRules(tx))(category)) {
-        const mr = { id: issued.after.id, mrNumber: issued.after.mrNumber, moId: issued.after.moId ?? null }
-        const to = await receiverFor(tx, { moId: mr.moId, departmentId: issued.after.departmentId }, data.toContractorId)
-        const went = await issueToFloor(tx, pkg, data.qty, { mr, to, userId: req.user!.id, unit, scanned: true, fifo })
-        audit = { mr: issued.after, handedOver: issued.handedOver }
-        const stays = went.cutOff ? round3(Number(pkg.qty) - data.qty) : 0
-        return {
-          pkgId: pkg.id,
-          scannedId: pkg.id,
-          code: pkg.code,
-          mrId: issued.after.id,
-          mrNumber: issued.after.mrNumber,
-          left: stays,
-          issuedAs: went.code,
-          newSticker: went.cutOff ? { id: went.id, code: went.code, qty: went.qty } : null,
-          fifoReason: fifo.fifoReason,
-          onFloor: { handoverId: went.handoverId, to: went.to.name } as { handoverId: string; to: string } | null,
-          message: went.cutOff
-            ? `${data.qty} ${unit} of ${pkg.code} issued on ${issued.after.mrNumber} as ${went.code}, to ${went.to.name}: print its sticker. It is theirs once they count it in; ${stays} ${unit} stays on ${pkg.code}.`
-            : `${pkg.code} (${data.qty} ${unit}) issued on ${issued.after.mrNumber} to ${went.to.name}. It stays tracked on the floor and is theirs once they count it in.`,
-        }
-      }
-
-      // Part of a packet: it keeps its code and its sticker, and only what it
-      // holds goes down — 50, then 40, then 35. All of it: the packet is empty.
-      const ref = { referenceType: 'MATERIAL_REQUISITION', referenceId: data.mrId, referenceNumber: issued.after.mrNumber }
-      const { left } = await takeFromPackage(tx, pkg, data.qty, {
-        ...ref,
-        ...fifo,
-        notes: `To ${issued.after.department?.name ?? 'production'}`,
-        userId: req.user?.id ?? null,
-      })
-      audit = { mr: issued.after, handedOver: issued.handedOver }
-      return {
-        pkgId: pkg.id,
-        scannedId: pkg.id,
-        code: pkg.code,
-        mrId: issued.after.id,
-        mrNumber: issued.after.mrNumber,
-        left,
-        issuedAs: pkg.code,
-        // A part issued no longer makes a new sticker; kept for a repeat of an issue from before.
-        newSticker: null as { id: string; code: string; qty: number } | null,
-        fifoReason: fifo.fifoReason,
-        onFloor: null as { handoverId: string; to: string } | null,
-        message:
-          left > 0
-            ? `${data.qty} ${unit} issued from ${pkg.code} against ${issued.after.mrNumber}. ${left} ${unit} left on the same sticker.`
-            : `${data.qty} ${unit} issued from ${pkg.code} against ${issued.after.mrNumber}. The package is now empty.`,
-      }
+      const { audit: a, ...out } = await issueFromPackage(tx, req.params.id, data, req.user)
+      audit = a
+      return out
     }),
     { timeout: 60_000, maxWait: 20_000 },
   )
