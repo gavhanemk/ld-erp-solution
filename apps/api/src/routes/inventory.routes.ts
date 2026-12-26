@@ -82,6 +82,7 @@ import { CGRN_STATUS_LABEL, HELD, heldByLine, lotsByItem, postGrnStock, releaseH
 import { customerRollsOf, saveCustomerRollDetails } from '../services/customerRolls.service'
 import { rollDetailsSchema } from '../schemas/grn.schemas'
 import { fillJobCardBlanks } from '../services/jobCard.service'
+import { syncMaterialPending } from '../services/materialReady.service'
 import { assertGeneralStores } from '../lib/sampleStore'
 import { assertLineQtyFitsUnits, assertQtyFitsUnits, assertRequisitionFitsUnits, otherUnitsOf } from '../services/unitQuantity.service'
 import { orderBrand } from '../lib/orderBrand'
@@ -2965,6 +2966,8 @@ export async function issueRequisition(
   })
   // Material handed to an order: its job cards learn the fabric's lot.
   if (after.mo?.id) await fillJobCardBlanks(tx, after.mo.id)
+  // …and any work allowed ahead of it (Material pending) that it now covers is cleared.
+  if (after.mo?.id) await syncMaterialPending(tx, after.mo.id)
   return { after, handedOver, stillOwed, autoMoved }
 }
 

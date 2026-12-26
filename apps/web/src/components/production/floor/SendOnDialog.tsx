@@ -15,6 +15,7 @@ import { joinFor, moveFigures, SizeChangePanel, SizeMoveLines, SizeTable, useSiz
 import { ContractorField } from './FloorPicks'
 import { addedHowFor, useAddedHow, type UnavailableBundle } from './BundlePicker'
 import { EmployeeField } from './EmployeeField'
+import { SendMaterialWarning, useMaterial } from './StageMaterial'
 import { ProcessFieldsForm } from './ProcessFieldsForm'
 import { bundleRows, sendsFromHand } from './useFlow'
 import { newClientKey, pcs, type Flow } from './types'
@@ -118,6 +119,8 @@ export function SendOnDialog({
   const dest = dests?.[0] ?? null
   const toId = dest?.stepId ?? ''
   const to = toId ? (flow.steps.find((s) => s.id === toId) ?? null) : null
+  // The next stage's material (26 Dec 2026): a warning when this send brings more pieces than it covers.
+  const material = useMaterial(to ? flow.mo.id : null)
   const [outside, setOutside] = useState(false)
   // On our floor, the contractor the bundles are given to: the step's planned one unless changed (docs/16 §22.3).
   const [givenTo, setGivenTo] = useState('')
@@ -938,6 +941,9 @@ export function SendOnDialog({
           </div>
         )}
       </Section>
+      {to && !outside && (
+        <SendMaterialWarning st={material?.stages.find((m) => m.stepId === to.id)} already={(to.figures?.received ?? 0) + (to.figures?.inTransit ?? 0)} sending={total} />
+      )}
       {to && trims.length > 0 && (
         <Section icon={Boxes} title="Trims going with it">
           {(

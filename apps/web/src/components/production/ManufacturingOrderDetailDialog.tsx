@@ -28,6 +28,8 @@ import { MoJourney } from './MoJourney'
 import type { SizeOption } from '@/components/sales/SizeQtyGrid'
 import { Dot } from '@/components/purchase/VariantChips'
 import { bundleShort, fabricName, PROGRESS, type Flow, type SizeChangeEntry } from './floor/types'
+import { useMaterial } from './floor/StageMaterial'
+import { MaterialProcessDialog } from './MaterialProcessDialog'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { FLOOR_NOTE, LIVE_MO, moStage } from './status'
 import { directFor } from '@/components/production/moCustomer'
@@ -161,6 +163,11 @@ interface PlanRow {
   defaultStoreId: string | null
   /** The process the material is most likely for, to start the plan filled in. */
   defaultProcessId: string | null
+  /** The process chosen for it on this order (26 Dec 2026), and the BOM line's own department. */
+  processId?: string | null
+  bomDepartment?: { id: string; name: string } | null
+  /** The requisitions it was asked on; open = still something to issue. */
+  mrs?: Array<{ id: string; mrNumber: string; open: boolean }>
 }
 
 interface MaterialPlan {
@@ -232,6 +239,10 @@ export function ManufacturingOrderDetailDialog({
   const [mounted, setMounted] = useState(false)
   useEffect(() => setMounted(true), [])
   const [mo, setMo] = useState<MoDetail | null>(null)
+  // An item's process being changed on this order (26 Dec 2026): the window that says what moves.
+  const [processChange, setProcessChange] = useState<{ itemId: string; bomDepartmentId: string; operationId: string } | null>(null)
+  // Work allowed ahead of its material (26 Dec 2026): the header says "Material pending"; read again as the order is.
+  const material = useMaterial(mo?.steps?.length ? mo.id : null, mo)
   const [plan, setPlan] = useState<MaterialPlan | null>(null)
   const [ask, setAsk] = useState<Ask>({})
   const [requiredDate, setRequiredDate] = useState('')
@@ -656,6 +667,11 @@ export function ManufacturingOrderDetailDialog({
                   <span className={(PROGRESS[mo.progress ?? 'NOT_STARTED'] ?? PROGRESS.NOT_STARTED).cls}>{(PROGRESS[mo.progress ?? 'NOT_STARTED'] ?? PROGRESS.NOT_STARTED).label}</span>
                 ) : null}
                 {mo?.heldAt && <span className="badge-warning">On hold</span>}
+                {(material?.pendingOpen ?? 0) > 0 && (
+                  <span className="badge-warning" title="Work allowed ahead of its material: clears once the store issues it" data-mo-material-pending>
+                    Material pending
+                  </span>
+                )}
                 {(mo?.isJobWork || mo?.so?.isJobWork) && <span className="badge-purple">Job work</span>}
               </div>
               {mo && (
@@ -1152,7 +1168,8 @@ export function ManufacturingOrderDetailDialog({
                                                     <SmartSelect
                                                       className="form-input h-8 w-36 py-0 text-xs"
                                                       value={a?.processId ?? ''}
-                                                      onChange={(e) => setRow(r.key, { processId: e.target.value })}
+                                                      // Kept on the order (26 Dec 2026): a change opens the window that says what moves with it.
+                                                      onChange={(e) => e.target.value && e.target.value !== (a?.processId ?? '') && setProcessChange({ itemId: r.item.id, bomDepartmentId: r.bomDepartment?.id ?? r.department?.id ?? '', operationId: e.target.value })}
                                                       aria-label={`Process for ${r.item.code}`}
                                                     >
                                                       <option value="">Process…</option>
@@ -1164,6 +1181,12 @@ export function ManufacturingOrderDetailDialog({
                                                     </SmartSelect>
                                                   ) : (
                                                     r.department?.name ?? '—'
+                                                  )}
+                                                  {/* Its process not one of this order's stages: never checked at any stage. */}
+                                                  {material?.noStage.some((x) => x.itemId === r.item.id) && (
+                                                    <p className="warn-text mt-1 max-w-[16rem] text-[11px] leading-snug" data-no-stage>
+                                                      {r.department?.name ?? 'Its process'} is not a stage on this order: this material won&apos;t be checked at any stage.
+                                                    </p>
                                                   )}
                                                 </td>
                                                 <td className="text-right text-xs tabular-nums">
@@ -1202,8 +1225,8 @@ export function ManufacturingOrderDetailDialog({
                                                       ) : null}
                                                       {r.toRequest > 0 && <QtyProblem className="w-28 text-left" text={askProblem(r, a?.qty)} />}
                                                       {r.toRequest > 0 ? null : (
-                                                        // Nothing left to ask for: said, rather than an empty box that looks like one to fill.
-                                                        <span className="text-primary text-xs font-medium">All asked</span>
+                                                        // All asked: where the store stands with it (26 Dec 2026) — green only when all of it is issued.
+                                                        <IssueStatus r={r} />
                                                       )}
                                                     </td>
                                                     <td>
@@ -1371,6 +1394,17 @@ export function ManufacturingOrderDetailDialog({
           if (mo) void load(mo.id)
         }}
       />
+      {processChange && mo && (
+        <MaterialProcessDialog
+          moId={mo.id}
+          {...processChange}
+          onClose={() => setProcessChange(null)}
+          onSaved={(msg) => {
+            setProcessChange(null)
+            void refresh(msg)
+          }}
+        />
+      )}
       {cancellingCut && mo && (
         <ReasonDialog
           title={`Cancel ${cancellingCut.cutOrderNumber}?`}
@@ -1554,5 +1588,23 @@ function OrderSizesSection({ sizes }: { sizes: OrderSizes }) {
         </p>
       </div>
     </Section>
+  )
+}
+
+/** Where the store stands with a material asked for in full (26 Dec 2026, the owner); opens its requisition. */
+function IssueStatus({ r }: { r: PlanRow }) {
+  const q = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
+  const mr = r.mrs?.find((m) => m.open) ?? r.mrs?.[0]
+  const all = r.issued >= r.requested - 1e-9 && r.requested > 0
+  const text = all ? 'Issued' : r.issued > 1e-9 ? `Part issued: ${q(r.issued)} of ${q(r.requested)}` : 'Waiting for store'
+  const cls = all ? 'text-emerald-600' : 'warn-text'
+  return mr ? (
+    <a href={`/inventory/requisitions?open=${encodeURIComponent(mr.id)}`} className={`${cls} text-xs font-medium underline-offset-2 hover:underline`} title={`Open ${mr.mrNumber}`} data-issue-status>
+      {text}
+    </a>
+  ) : (
+    <span className={`${cls} text-xs font-medium`} data-issue-status>
+      {text}
+    </span>
   )
 }

@@ -7,7 +7,7 @@ export type Bucket = 'TRANSIT' | 'WIP' | 'DONE' | 'REWORK' | 'DAMAGED' | 'REJECT
 
 export interface StepFigures {
   stepId: string
-  state: 'NOT_STARTED' | 'IN_PROGRESS' | 'DONE' | 'SKIPPED'
+  state: 'NOT_STARTED' | 'ON_THE_WAY' | 'IN_PROGRESS' | 'DONE' | 'SKIPPED'
   flags: string[]
   received: number
   completed: number
@@ -580,3 +580,46 @@ export function fabricRecordLines(list: FabricRecord[]): Array<{ key: string; fa
 /** Who does a stage's work: its outside unit, its contractor, else its department (owner's review, 22 Dec 2026). */
 export const holderOf = (s: FlowStep) =>
   s.execution === 'OUTSOURCED' ? (s.workstation?.supplier?.name ?? 'Outside unit') : (s.contractor?.name ?? s.department.name)
+
+/** GET /production/orders/:id/material (26 Dec 2026): each stage's material, as materialReady.service works it out. */
+export interface MaterialItem {
+  itemId: string
+  code: string
+  name: string
+  unit: string | null
+  perPiece: number
+  needed: number
+  issued: number
+  returned: number
+  givenOut: number
+  /** Handed over from or to another department when its process changed (+ in, − out). */
+  handedOver: number
+  ready: number
+  used: number
+  covers: number
+  workedPieces: number
+  forPieces: number
+  mrNumbers: string[]
+  mustIssue: boolean
+}
+export interface MaterialPortion {
+  of: number
+  readyFor: number
+  items: MaterialItem[]
+  short: MaterialItem[]
+}
+export interface StageMaterial {
+  stepId: string
+  name: string
+  kind: 'BY_ROLLS' | 'NONE' | 'CHECKED'
+  inHouse: MaterialPortion
+  units: Array<MaterialPortion & { vendorId: string; vendorName: string }>
+  pending: Array<{ id: string; itemId: string; itemName: string; shortQty: number; pieces: number; reason: string; allowedBy: string | null; vendorId: string | null; createdAt: string }>
+}
+export interface MaterialReady {
+  moId: string
+  moNumber: string
+  stages: StageMaterial[]
+  noStage: Array<{ itemId: string; code: string; name: string; department: string | null }>
+  pendingOpen: number
+}

@@ -49,6 +49,10 @@ export type IncomingBomLine = {
   materialGroup?: string | null
   /** A colour's line on another colour's item, on purpose (a contrast). */
   contrast?: boolean
+  /** The stage that uses it; none = the department's only, else last, stage (bomStageFor). */
+  stageOperationId?: string | null
+  /** Must be issued before work is recorded at its stage; off for what the contractor brings himself. */
+  mustIssue?: boolean
 }
 
 /**
@@ -136,6 +140,8 @@ export async function priceBomLines(db: Db, lines: IncomingBomLine[]) {
       colors: line.colors ?? [],
       materialGroup: line.materialGroup?.trim() || null,
       contrast: line.contrast ?? false,
+      stageOperationId: line.stageOperationId || null,
+      mustIssue: line.mustIssue ?? true,
       sizes,
     }
   })

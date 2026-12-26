@@ -513,6 +513,10 @@ export const bomLineSchema = z.object({
   materialGroup: z.string().trim().max(40).optional().nullable(),
   /** A colour's line on another colour's item, on purpose: a contrast (white collar on a navy shirt). */
   contrast: z.boolean().optional(),
+  /** The stage that uses it (26 Dec 2026); none = the department's only, else last, stage on the routing. */
+  stageOperationId: z.string().min(1).optional().nullable(),
+  /** Must be issued before work is recorded at its stage; off for what the contractor brings himself. */
+  mustIssue: z.boolean().optional(),
 })
 
 /**

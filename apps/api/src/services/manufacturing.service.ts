@@ -537,7 +537,7 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
         issuedQty: true,
         returnedQty: true,
         styleId: true,
-        mr: { select: { departmentId: true, closedAt: true } },
+        mr: { select: { id: true, mrNumber: true, departmentId: true, closedAt: true } },
       },
     }),
     // Held on the racks for anything but this order's own requisitions: not free for it.
@@ -584,7 +584,17 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
     stylesOf.get(k)!.add(r.styleId)
   }
 
+  // The process chosen for an item on this order (26 Dec 2026): its row is drawn by that process's department.
+  const chosen = await db.moMaterialProcess.findMany({ where: { moId: mo.id }, select: { itemId: true, bomDepartmentId: true, operationId: true } })
+  const chosenOps = chosen.length
+    ? await db.operation.findMany({ where: { id: { in: chosen.map((c) => c.operationId) } }, select: { id: true, name: true, department: { select: { id: true, name: true } } } })
+    : []
+  const choiceOf = (r: { item: { id: string }; department: { id: string } | null }) => {
+    const c = chosen.find((x) => x.itemId === r.item.id && x.bomDepartmentId === (r.department?.id ?? ''))
+    return c ? (chosenOps.find((o) => o.id === c.operationId) ?? null) : null
+  }
   const data = [...rows.values()].map((r) => {
+    const choice = choiceOf(r)
     const stores = stock
       .filter((s) => s.itemId === r.item.id && s.ownership === r.ownership && (s.ownerCustomerId ?? null) === r.ownerCustomerId)
       // Free, by the one rule: less what is held for other work (our own stock only is ever held).
@@ -610,7 +620,7 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
         a.itemId === r.item.id &&
         a.ownership === r.ownership &&
         (a.ownerCustomerId ?? null) === r.ownerCustomerId &&
-        (single || a.mr.departmentId === (r.department?.id ?? null)) &&
+        (single || a.mr.departmentId === (r.department?.id ?? null) || (!!choice && a.mr.departmentId === choice.department.id)) &&
         (!sharedByStyle || a.styleId === r.styleId),
     )
     // A requisition closed part issued counts at what was issued; an open one at what was asked.
@@ -633,7 +643,15 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       item: r.item,
       ownership: r.ownership,
       ownerCustomerId: r.ownerCustomerId,
-      department: r.department,
+      // Drawn by the process chosen on this order, else the BOM's department (kept as bomDepartment).
+      department: choice?.department ?? r.department,
+      bomDepartment: r.department,
+      processId: choice?.id ?? null,
+      /** The requisitions it was asked on, to open from the screen. */
+      mrs: [...new Set(mine.map((a) => a.mr.id))].map((id) => {
+        const ls = mine.filter((a) => a.mr.id === id)
+        return { id, mrNumber: ls[0].mr.mrNumber, open: !ls[0].mr.closedAt && ls.some((a) => Number(a.requestedQty) > Number(a.issuedQty) + 1e-9) }
+      }),
       styleId: r.styleId,
       styleCode: r.styleCode,
       styleName: r.styleName,

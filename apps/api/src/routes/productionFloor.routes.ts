@@ -65,6 +65,7 @@ import { confirmSticker } from '../services/sticker/confirm.service'
 import { ackPhotoFolder, acknowledgeSchema, acknowledgeTransfer } from '../services/sticker/acknowledge.service'
 import { notifyProductionManagers } from '../services/sticker/flagPm.service'
 import { settleTrimsSchema, trimsFor, trimsOn } from '../services/sticker/challanTrims.service'
+import { materialReady } from '../services/materialReady.service'
 import { settleTrims } from '../services/sticker/trimSettle.service'
 import { MAX_FILE_BYTES, signedDownloadUrl, signedUploadUrl, statObject, storagePathFor } from '../lib/storage'
 import { NOT_YOUR_STEP } from '../services/sticker/scope'
@@ -261,6 +262,11 @@ router.post('/orders/:id/resume', requirePermission(MODULE, 'edit'), async (req:
 /** GET /orders/:id/flow — the route with each step's figures, the bundles, cards and job work. */
 router.get('/orders/:id/flow', requirePermission(MODULE, 'view'), async (req, res) => {
   res.json({ success: true, data: await flowSummary(prisma, req.params.id) })
+})
+
+// Each stage's material: ready for how many pieces, item by item, and what is pending (26 Dec 2026).
+router.get('/orders/:id/material', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ success: true, data: await materialReady(prisma, req.params.id) })
 })
 
 // ─── Transfer cards ───────────────────────────────────────────
@@ -886,7 +892,7 @@ router.patch('/transfers/:id/transport', requirePermission(MODULE, 'edit'), asyn
 
 router.post('/orders/:id/steps/:stepId/work', floorOrOwnStep(workStep), async (req: AuthRequest, res) => {
   const data = workSchema.parse(req.body)
-  const out = await prisma.$transaction((tx) => recordWork(tx, req.params.id, req.params.stepId, data, req.user!.id), T)
+  const out = await prisma.$transaction((tx) => recordWork(tx, req.params.id, req.params.stepId, data, req.user!.id, { mayApprove: mayApprove(req) }), T)
   if (out.duplicate) return res.json({ success: true, message: 'That was already saved.' })
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'WipEvent', entityId: out.event!.id, after: data })
   const t = (k: 'done' | 'damaged' | 'rejected' | 'rework' | 'bGrade' | 'short') => data.lines.reduce((s, l) => s + (l[k] ?? 0), 0)
@@ -898,7 +904,11 @@ router.post('/orders/:id/steps/:stepId/work', floorOrOwnStep(workStep), async (r
     t('bGrade') && `${pcs(t('bGrade'))} B-grade`,
     t('short') && `${pcs(t('short'))} short`,
   ].filter(Boolean)
-  res.status(201).json({ success: true, message: `Recorded: ${parts.join(', ')}.` })
+  const pending = 'materialPending' in out ? (out.materialPending ?? 0) : 0
+  res.status(201).json({
+    success: true,
+    message: `Recorded: ${parts.join(', ')}.${pending ? ` Material pending for ${pending} ${pending === 1 ? 'item' : 'items'} until the store issues it.` : ''}`,
+  })
 })
 
 router.post('/orders/:id/steps/:stepId/decide', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {

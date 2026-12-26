@@ -11,7 +11,8 @@ import { oldCutNote } from '../MoFlowStrip'
 import { StagesDialog } from '../StagesDialog'
 import { SheetView } from './SheetView'
 import { ColourSizeView } from './ColourSizeView'
-import { holderOf, isCheck, type Flow, type FlowStep, type StepFigures } from './types'
+import { MaterialCell, StageMaterialDialog, useMaterial } from './StageMaterial'
+import { holderOf, isCheck, type Flow, type FlowStep, type MaterialReady, type StageMaterial, type StepFigures } from './types'
 
 /**
  * An order's production, in two screens (19 Dec 2026, the owner):
@@ -41,6 +42,8 @@ interface Card {
 
 const STATE: Record<string, { label: string; cls: string }> = {
   NOT_STARTED: { label: 'Not started', cls: 'badge-neutral' },
+  // Sent there, none received yet.
+  ON_THE_WAY: { label: 'On the way', cls: 'badge-purple' },
   IN_PROGRESS: { label: 'In progress', cls: 'badge-info' },
   DONE: { label: 'Done', cls: 'badge-success' },
   SKIPPED: { label: 'Skipped', cls: 'badge-neutral' },
@@ -95,6 +98,9 @@ export function MoProductionPanel({
   const [view, setView] = useState<'whole' | 'matrix'>('whole')
   // Bumped when a sheet closes, so the colour × size grid reads its figures again.
   const [version, setVersion] = useState(0)
+  // Each stage's material (26 Dec 2026): read with the progress, again whenever a sheet closes.
+  const material = useMaterial(staged && tab === 'progress' ? mo.id : null, version)
+  const [materialOf, setMaterialOf] = useState<StageMaterial | null>(null)
   const loadCards = useCallback(async () => {
     try {
       const res = await api.get<{ data: Card[] }>(`/production/job-cards?moId=${mo.id}&show=all&limit=200`)
@@ -359,7 +365,7 @@ export function MoProductionPanel({
               <ColourSizeView moId={mo.id} steps={steps} version={version} mayRecord={mayRecord} onOpen={(jobCardId, stepId) => setSheet({ jobCardId, stepId })} />
             ) : (
               <>
-                <StageProgress steps={steps} onRecord={cards?.length ? record : undefined} mayRecord={mayRecord} />
+                <StageProgress steps={steps} onRecord={cards?.length ? record : undefined} mayRecord={mayRecord} material={material} onMaterial={setMaterialOf} />
                 {flow?.balance && flow.balance.cut + flow.balance.opening > 0 && <BalanceLine b={flow.balance} />}
               </>
             )}
@@ -373,6 +379,7 @@ export function MoProductionPanel({
         )}
       </Section>
 
+      {materialOf && <StageMaterialDialog st={materialOf} onClose={() => setMaterialOf(null)} />}
       {open?.kind === 'route' && flow && (
         <StagesDialog
           moId={flow.mo.id}
@@ -618,7 +625,20 @@ function BalanceLine({ b }: { b: NonNullable<Flow['balance']> }) {
   )
 }
 
-function StageProgress({ steps, onRecord, mayRecord }: { steps: FlowStep[]; onRecord?: (s: FlowStep) => void; mayRecord: boolean }) {
+function StageProgress({
+  steps,
+  onRecord,
+  mayRecord,
+  material,
+  onMaterial,
+}: {
+  steps: FlowStep[]
+  onRecord?: (s: FlowStep) => void
+  mayRecord: boolean
+  material?: MaterialReady | null
+  onMaterial?: (st: StageMaterial) => void
+}) {
+  const materialOf = (s: FlowStep) => material?.stages.find((m) => m.stepId === s.id)
   const recordButton = (s: FlowStep, wide = false) => {
     if (!onRecord || s.skippedAt) return null
     const work = mayRecord && workAt(s, s.figures)
@@ -665,6 +685,7 @@ function StageProgress({ steps, onRecord, mayRecord }: { steps: FlowStep[]; onRe
               <th className="px-3 py-2.5 text-right font-semibold">In hand</th>
               <th className="px-3 py-2.5 text-right font-semibold">Passed on</th>
               <th className="px-3 py-2.5 text-right font-semibold">Damaged</th>
+              {material && <th className="px-3 py-2.5 text-left font-semibold">Material</th>}
               <th className="px-3 py-2.5 text-left font-semibold">Status</th>
               {onRecord && <th className="px-3 py-2.5" aria-label="Record" />}
             </tr>
@@ -686,6 +707,11 @@ function StageProgress({ steps, onRecord, mayRecord }: { steps: FlowStep[]; onRe
                   {r.s.last && r.passed > 0 && <span className="text-muted-foreground text-xs"> packed</span>}
                 </td>
                 <td className={cn('px-3 py-2.5 text-right tabular-nums', r.waste > 0 ? 'text-red-500' : 'text-foreground')}>{n(r.waste)}</td>
+                {material && (
+                  <td className="px-3 py-2.5">
+                    <MaterialCell st={materialOf(r.s)} onOpen={(st) => onMaterial?.(st)} />
+                  </td>
+                )}
                 <td className="px-3 py-2.5">
                   <span className={r.state.cls}>{r.state.label}</span>
                 </td>
@@ -723,6 +749,11 @@ function StageProgress({ steps, onRecord, mayRecord }: { steps: FlowStep[]; onRe
                 </div>
               ))}
             </div>
+            {material && (
+              <div className="mt-2">
+                <MaterialCell st={materialOf(r.s)} onOpen={(st) => onMaterial?.(st)} />
+              </div>
+            )}
             {onRecord && !r.s.skippedAt && <div className="mt-2">{recordButton(r.s, true)}</div>}
           </li>
         ))}

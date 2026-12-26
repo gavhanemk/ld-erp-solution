@@ -4667,6 +4667,8 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
           colors: l.colors,
           materialGroup: l.materialGroup,
           contrast: l.contrast,
+          stageOperationId: l.stageOperationId,
+          mustIssue: l.mustIssue,
         }))
       : undefined)
 
@@ -5277,6 +5279,8 @@ router.post('/bom/:id/copy', requirePermission(MODULE, 'create'), async (req: Au
             colors: sameColours ? l.colors : [],
             materialGroup: l.materialGroup,
             contrast: sameColours ? l.contrast : false,
+            stageOperationId: l.stageOperationId,
+            mustIssue: l.mustIssue,
             ...(l.sizes.length > 0
               ? {
                   sizes: {

@@ -70,7 +70,7 @@ type TrackRouting = Prisma.RoutingGetPayload<{ select: typeof trackRoutingSelect
 export type Applies = 'STYLE' | 'ASSIGNED' | 'CATEGORY' | 'ANY'
 
 /** A step across all the style's orders: the floor's own word for each order, put together. */
-export type StepState = 'NOT_STARTED' | 'IN_PROGRESS' | 'DONE' | 'SKIPPED'
+export type StepState = 'NOT_STARTED' | 'ON_THE_WAY' | 'IN_PROGRESS' | 'DONE' | 'SKIPPED'
 export type StyleState = 'NO_ROUTING' | 'NOT_STARTED' | 'IN_PROGRESS' | 'DONE'
 
 /** The key a step is matched under: its process, and which time the process comes on the route. */
@@ -219,7 +219,10 @@ function stepAcross(key: string, floor: StyleFloor | undefined): { state: StepSt
         ? 'DONE'
         : live.every((s) => s === 'NOT_STARTED')
           ? 'NOT_STARTED'
-          : 'IN_PROGRESS'
+          : // Sent there on some orders, received on none yet: on the way.
+            live.every((s) => s === 'NOT_STARTED' || s === 'ON_THE_WAY')
+            ? 'ON_THE_WAY'
+            : 'IN_PROGRESS'
   return { state, completed }
 }
 

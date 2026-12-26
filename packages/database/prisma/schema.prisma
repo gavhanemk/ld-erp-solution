@@ -1845,6 +1845,11 @@ model BOMLine {
   /// contrast, such as a white collar on a navy shirt. Without it, a fabric
   /// of another colour on a colour's line is refused as a slip.
   contrast         Boolean     @default(false)
+  /// The stage that uses it (26 Dec 2026). Null: the department's only stage on the routing, else its last.
+  stageOperationId String?
+  stageOperation   Operation?  @relation("BomLineStage", fields: [stageOperationId], references: [id], onDelete: SetNull)
+  /// Must be issued before work is recorded at its stage. Off for what the contractor brings himself.
+  mustIssue        Boolean     @default(true)
 
   sizes BOMLineSize[]
 
@@ -2291,6 +2296,7 @@ model Operation {
   sampleStages      SampleStage[]
   jobWorkOrders     JobWorkOrder[] @relation("JobWorkOrderProcess")
   jobWorkRates      JobWorkRate[]  @relation("JobWorkRates")
+  bomLinesAtStage   BOMLine[]      @relation("BomLineStage")
 
   @@map("operations")
 }
@@ -5636,6 +5642,73 @@ model ManufacturingOrder {
   packagesHeldFor  StockPackage[]    @relation("PackagesHeldFor")
   packageHandovers PackageHandover[] @relation("PackageHandoversFor")
   washLots         WashLot[]         @relation("WashLots")
+  materialPending  MaterialPending[] @relation("MaterialPendingMO")
+  materialProcesses MoMaterialProcess[] @relation("MoMaterialProcesses")
+  materialHandovers MaterialHandover[] @relation("MaterialHandovers")
+}
+
+/// An item's process chosen on one order (26 Dec 2026): who draws it and the stage that uses it, for this order
+/// only — the BOM is not changed. Keyed by the BOM line's own department, so an item two departments use keeps both.
+model MoMaterialProcess {
+  id              String             @id @default(cuid())
+  moId            String
+  mo              ManufacturingOrder @relation("MoMaterialProcesses", fields: [moId], references: [id], onDelete: Cascade)
+  itemId          String
+  /// The BOM line's department; empty when the BOM named none.
+  bomDepartmentId String             @default("")
+  operationId     String
+  changedById     String
+  changedAt       DateTime           @default(now())
+
+  @@unique([moId, itemId, bomDepartmentId])
+  @@map("mo_material_processes")
+}
+
+/// Material already issued to one department handed over to another on the same order, when the item's process
+/// changes (26 Dec 2026). A floor record only: the store's issue already took it off stock.
+model MaterialHandover {
+  id               String             @id @default(cuid())
+  moId             String
+  mo               ManufacturingOrder @relation("MaterialHandovers", fields: [moId], references: [id], onDelete: Cascade)
+  itemId           String
+  fromDepartmentId String
+  toDepartmentId   String
+  qty              Decimal            @db.Decimal(12, 3)
+  reason           String
+  /// From Masters → Employees.
+  givenById        String?
+  receivedById     String?
+  createdById      String
+  createdAt        DateTime           @default(now())
+
+  @@index([moId])
+  @@map("material_handovers")
+}
+
+/// Work recorded at a stage beyond the material issued for it (26 Dec 2026): allowed by a production manager with a
+/// reason, or saved by itself on an outside unit's return. Open until the stage's material covers it again.
+model MaterialPending {
+  id          String              @id @default(cuid())
+  moId        String
+  mo          ManufacturingOrder  @relation("MaterialPendingMO", fields: [moId], references: [id], onDelete: Cascade)
+  stepId      String
+  step        MOStep              @relation("MaterialPendingStep", fields: [stepId], references: [id], onDelete: Cascade)
+  itemId      String
+  color       String?
+  sizeId      String?
+  shortQty    Decimal             @db.Decimal(12, 3)
+  pieces      Int
+  reason      String
+  /// Who allowed it; null when an outside unit's return made it.
+  allowedById String?
+  vendorId    String?
+  eventId     String?
+  createdAt   DateTime            @default(now())
+  clearedAt   DateTime?
+
+  @@index([moId, clearedAt])
+  @@index([stepId])
+  @@map("material_pending")
 }
 
 model MOLine {
@@ -6060,6 +6133,7 @@ model MOStep {
   sizeChanges     SizeChange[]
 
   challanValues FloorChallanValue[]
+  materialPending MaterialPending[] @relation("MaterialPendingStep")
   @@unique([moId, sequence])
   @@map("mo_steps")
 }

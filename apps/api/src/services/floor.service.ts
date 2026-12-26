@@ -19,6 +19,8 @@ import { givenTo } from './sticker/givenTo'
 import { confirmOnSend } from './sticker/confirm.service'
 import { attachTrims, checkTrims, trimLinesField } from './sticker/challanTrims.service'
 import { causedAtFor } from './sticker/causedAt'
+import { assertMaterialForWork, checkMaterialForWork, savePending } from './materialReady.service'
+import { notifyProductionManagers } from './sticker/flagPm.service'
 import { intoBundlesOf, movedInOf, bundleMovesOf } from './sizeChanges.service'
 import { bundleNoText, bundleTail } from '@ld-erp/shared'
 
@@ -1005,10 +1007,12 @@ export const workSchema = z.object({
   eventDate: z.coerce.date().optional(),
   notes: note,
   clientKey,
+  /** Work beyond the material issued for the stage, allowed by a production manager (26 Dec 2026): why. */
+  materialReason: z.string().trim().min(3, 'Say why the work goes ahead of the material').max(500).optional().nullable(),
 })
 
 /** Records work done at a step on pieces in hand there. */
-export async function recordWork(tx: Tx, moId: string, stepId: string, d: z.infer<typeof workSchema>, userId: string) {
+export async function recordWork(tx: Tx, moId: string, stepId: string, d: z.infer<typeof workSchema>, userId: string, opts: { mayApprove?: boolean } = {}) {
   const mo = await openMo(tx, moId)
   if (await seen(tx, d.clientKey)) return { duplicate: true }
   const step = stepOf(mo, stepId)
@@ -1042,6 +1046,15 @@ export async function recordWork(tx: Tx, moId: string, stepId: string, d: z.infe
     throw new AppError(lines.some((l) => l.short) ? 'Say what was wrong with the damaged or rejected pieces, or why pieces are short.' : 'Say what was wrong with the damaged or rejected pieces.', 400, 'NO_REASON')
   }
   const reworkStep = reworkStepFor(mo, step, d.reworkStepId, lines.some((l) => l.rework > 0))
+  // Material ready (26 Dec 2026, the owner): pieces worked here beyond the material issued for the stage are refused,
+  // or kept as Material pending when a production manager allows them with a reason. No stock moves.
+  const materialShort = await assertMaterialForWork(tx, {
+    moId,
+    stepId: step.id,
+    pieces: lines.map((l) => ({ bundleId: l.bundleId, qty: l.done + l.damaged + l.rejected + l.rework + l.bGrade })),
+    reason: d.materialReason,
+    mayApprove: !!opts.mayApprove,
+  })
   const moves = lines.flatMap((l): Move[] => [
     { stepId: step.id, bundleId: l.bundleId, bucket: 'WIP', qty: -(l.done + l.damaged + l.rejected + l.rework + l.bGrade + l.short) },
     { stepId: step.id, bundleId: l.bundleId, bucket: 'DONE', qty: l.done },
@@ -1068,8 +1081,9 @@ export async function recordWork(tx: Tx, moId: string, stepId: string, d: z.infe
     moves,
     shortMessage: (detail) => `${detail}, so that is more than is in hand there. Receive it first if it has just arrived.`,
   })
+  const materialPending = await savePending(tx, materialShort, { moId, stepId: step.id, eventId: event.id, reason: d.materialReason ?? '', allowedById: userId })
   await syncProgress(tx, moId)
-  return { event, duplicate: false }
+  return { event, duplicate: false, materialPending }
 }
 
 /** Rework is put right by this step's people or an earlier step's — never a later one. */
@@ -1443,6 +1457,14 @@ export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<ty
       'CHARGE_OVER',
     )
   }
+  // Material ready (26 Dec 2026): a return is never refused — the pieces are back — but beyond what the unit was given
+  // it is kept as Material pending by itself, and the production managers are told.
+  const materialShort = await checkMaterialForWork(tx, {
+    moId: mo.id,
+    stepId: step.id,
+    vendorId: j.vendorId,
+    pieces: lines.map((l) => ({ bundleId: l.bundleId, qty: l.accepted + l.rejected + l.damaged })),
+  })
   const fields = await processData(tx, step.id, 'return', d.data, { requireFilled: lines.some((l) => l.accepted > 0) })
   // The weight goes with the process's own fields, so the return's history shows it and a later bill reads it.
   const weight = kgPerPiece != null ? [{ key: WEIGHT_KEY, label: 'Weight back', unit: 'kg', value: d.weightKg! }] : []
@@ -1485,6 +1507,16 @@ export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<ty
     }
     await propose(tx, { terms, kind: p.kind, qty: p.qty, valuePerUnit: sent.value, wipEventId: event.id, itemId: piece.itemId, sizeId: piece.sizeId, reasonId: p.reasonId })
     proposed += p.qty
+  }
+  if (materialShort.length) {
+    const why = `Returned by ${j.vendor.name} above the material it was given`
+    await savePending(tx, materialShort, { moId: mo.id, stepId: step.id, eventId: event.id, reason: why, allowedById: null, vendorId: j.vendorId })
+    await notifyProductionManagers(tx, {
+      title: 'Material pending',
+      message: `${mo.moNumber} at ${step.name}: ${why} — ${materialShort.map((s) => s.item.name).join(', ')}.`,
+      href: `/production/orders?open=${mo.id}`,
+      type: 'MATERIAL_PENDING',
+    })
   }
   await syncChallans(tx, j.id)
   await syncProgress(tx, mo.id)
@@ -2681,9 +2713,12 @@ export function figuresFrom(steps: FigureStep[], planned: number, held: Array<Pi
         : 'SKIPPED'
       : figures.received === 0 && somethingHere === 0
         ? 'NOT_STARTED'
-        : somethingHere === 0 && figures.yetToCome === 0
-          ? 'DONE'
-          : 'IN_PROGRESS'
+        : // Sent here and none received yet (26 Dec 2026, the owner): on the way, not in progress.
+          figures.received === 0 && somethingHere === figures.inTransit
+          ? 'ON_THE_WAY'
+          : somethingHere === 0 && figures.yetToCome === 0
+            ? 'DONE'
+            : 'IN_PROGRESS'
     const flags = [
       figures.short > 0 ? 'DISCREPANCY' : null,
       now(s.id, 'REWORK', 'any') > 0 ? 'REWORK' : null,
