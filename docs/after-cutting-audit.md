@@ -439,3 +439,15 @@ Commits 252aa138f and 1758a5ed0 on `feat/after-cutting-flow`, local. Migration `
 | "Has the barcode session completed Step 7?" | Yes: Pack cartons is on main in PR #231 (live, switched off there until `PACK_CARTONS=on`). It packs named bundles with the floor's picker, scans stickers, reads "ready to pack" from the floor's entries and packs through `packForReceipt`, as §4.3 asked. #231 also carried this branch's Step 0, bundle picker and picker-quantity commits, and their migrations `20261224120000` and `20261224150000`, which are on live. Left for us: the bundle page's "Packed in CT-…" line, once main is merged into this branch |
 
 Checks: trims to an outside unit, server 10/10 and browser 8/8; Steps 1–9 again 22, 15, 15, 16, 14, 21, 18, 9; on `lderp_demo_ac`: production floor, production flow 31/31, wash lots 51/51, opening floor 156/156, floor reports 16/16, paper cards 82/82. Not run: `check-job-work-out` and `check-inventory-reports`, which need a running API on the shared `lderp_demo` (not migrated to this branch); the ITC-04 change only adds rows.
+
+## 15. Main merged in, and the bundle page's packing line (26 Dec 2026, test system only)
+
+Main (#229–#234) merged into `feat/after-cutting-flow` as 3ea815d9b, local. Where both sides changed a file, both are kept; every line main added since this branch's backup is in the result. The one real overlap, the sticker address in the floor routes, now uses main's shared helper.
+
+What main changed that this branch's screens now follow: in the bundle picker, a tap, typed pieces, a size or Pick all only show the bundle's sticker; the bundle goes in when it is scanned (the barcode session's change, 24 Dec). The floor's browser checks were updated to scan, and still check every quantity rule (pieces changed after a scan, over a bundle, the copy-sticker question).
+
+Step 7, our part: a bundle's page now lists what was packed under "Where its pieces are" — "10 pcs packed in CT-000123", "3 pcs packed as B-grade in CT-…", or "packed into stock" with its receipt when there was no carton — and the carton opens its own page. With nothing left on the floor, its status reads "Packed in CT-…" instead of "Finished on the floor". It reads the packing's own entries, as Pack cartons names a bundle's cartons; an undone carton is not named. Nothing in the packing itself was changed.
+
+Checks: `tools/check-bundle-packed.ts` 13/13 (on a throwaway copy of the barcode session's test database, rolled back) and its browser check 7/7; after the merge, the type checks; Steps 1–9 on the test copy; the floor checks on `lderp_demo_ac`; the barcode session's Pack cartons, packing list, garment code and buyer barcode checks on the throwaway copy; and the floor windows in the browser.
+
+Migrations still to run on live, in order, before this branch merges: `20261224170000`, `20261224180000`, `20261224190000`, `20261224200000`, `20261224210000`, `20261224220000` — all add only, and all applied cleanly on a copy matching live (249 migrations).

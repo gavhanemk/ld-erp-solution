@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { AlertTriangle, BadgeCheck, CircleDashed, Layers, MapPin, Scissors, Wrench } from 'lucide-react'
+import { AlertTriangle, BadgeCheck, CircleDashed, Layers, MapPin, Package, Scissors, Wrench } from 'lucide-react'
 import { shortBundleNo } from '@ld-erp/shared'
 import { mayReplaceCutRole } from '@ld-erp/shared'
 import { can, currentUser } from '@/lib/api'
@@ -22,9 +22,10 @@ export function BundleFacts({ b }: { b: BundlePage }) {
   const floorLink = (stepId: string, ask: Record<string, string>) => `/production/floor?${new URLSearchParams({ card: b.card!.jobCardId!, step: stepId, ...ask })}`
   const mayRepair = !!id && !!b.card?.jobCardId && can('production', 'edit')
   const mayReplace = !!id && !!b.card?.jobCardId && !!b.card.cuttingStepId && (can('production', 'approve') || mayReplaceCutRole((currentUser() as { role?: string } | null)?.role)) && (b.replacement?.left ?? 0) > 0
+  const packed = b.packed ?? []
   return (
     <section className="glass-card space-y-4 p-4" aria-label="The bundle">
-      {b.places.length > 0 && (
+      {(b.places.length > 0 || packed.length > 0) && (
         <div>
           <p className="text-muted-foreground mb-2 text-xs font-medium uppercase tracking-wide">Where its pieces are</p>
           <ul className="divide-border divide-y" data-bundle-places>
@@ -50,6 +51,29 @@ export function BundleFacts({ b }: { b: BundlePage }) {
                   ) : p.days != null ? (
                     <span className="text-muted-foreground">{p.days ? `${days(p.days)} here` : 'Since today'}</span>
                   ) : null}
+                </div>
+              </li>
+            ))}
+            {/* Packed (Step 7): the carton each part went into, opening the carton's own page. */}
+            {packed.map((p) => (
+              <li key={`${p.receipt}-${p.grade}`} className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-2" data-bundle-packed>
+                <div className="min-w-0">
+                  <p className="flex items-center gap-1.5 text-sm font-medium">
+                    <Package size={14} className="shrink-0 text-emerald-500" /> {p.qty} pcs packed{p.grade === 'B' ? ' as B-grade' : ''}{' '}
+                    {p.carton ? (
+                      <>
+                        in{' '}
+                        <Link href={`/s/${encodeURIComponent(p.carton)}`} className="teal-ink font-mono">
+                          {p.carton}
+                        </Link>
+                      </>
+                    ) : (
+                      'into stock'
+                    )}
+                  </p>
+                  <p className="text-muted-foreground text-xs">
+                    {p.receipt} · {day(p.on)}
+                  </p>
                 </div>
               </li>
             ))}

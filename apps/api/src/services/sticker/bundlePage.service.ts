@@ -53,6 +53,16 @@ export interface BundlePage {
   sticker: { how: ConfirmHow | null; words: string; at: Date | null; by: string | null; printCount: number; lastPrintedAt: Date | null }
   /** Re-bundled in a wash lot: the bundles its pieces went into. */
   rebundledInto: Array<{ code: string; lot: string }>
+  /** Packed (Step 7): the carton each part went into, or the receipt when it went into stock without one. */
+  packed: BundlePacked[]
+}
+
+export interface BundlePacked {
+  qty: number
+  grade: 'A' | 'B'
+  carton: string | null
+  receipt: string
+  on: Date
 }
 
 const n = (v: unknown) => Number(v ?? 0)
@@ -156,6 +166,24 @@ export async function bundlePage(db: Db, bundleId: string, now = new Date()): Pr
     ).values(),
   ]
 
+  // Packed (Step 7): read from the packing's own entries, as Pack cartons names a bundle's cartons; an undone carton
+  // has its entries reversed and its receipt cancelled, so it is not named.
+  const packs = await db.wipEntry.findMany({
+    where: { bundleId, bucket: { in: ['PACKED', 'PACKED_B'] }, qty: { gt: 0 }, event: { type: 'PACK', reversedAt: null, fgReceipt: { cancelledAt: null } } },
+    select: { qty: true, bucket: true, event: { select: { eventDate: true, fgReceipt: { select: { fgrNumber: true, fgCarton: { select: { code: true } } } } } } },
+    orderBy: { event: { eventDate: 'asc' } },
+  })
+  const packed = new Map<string, BundlePacked>()
+  for (const p of packs) {
+    const r = p.event.fgReceipt
+    if (!r) continue
+    const grade = p.bucket === 'PACKED_B' ? 'B' : 'A'
+    const k = `${r.fgrNumber}|${grade}`
+    const was = packed.get(k)
+    if (was) was.qty += n(p.qty)
+    else packed.set(k, { qty: n(p.qty), grade, carton: r.fgCarton?.code ?? null, receipt: r.fgrNumber, on: p.event.eventDate })
+  }
+
   const how = (b.confirmedHow as ConfirmHow | null) ?? null
   const by = b.confirmedById ? ((await db.user.findUnique({ where: { id: b.confirmedById }, select: { name: true } }))?.name ?? null) : null
   return {
@@ -178,6 +206,7 @@ export async function bundlePage(db: Db, bundleId: string, now = new Date()): Pr
       lastPrintedAt: b.lastPrintedAt,
     },
     rebundledInto,
+    packed: [...packed.values()],
   }
 }
 
@@ -210,6 +239,14 @@ export function namedHolder(
   }
   if (!ev.contractor) return null
   return `${ev.contractor.name}${ev.contractorSource === 'PICKED' || ev.contractorSource === 'SIGNED_IN' ? '' : ' (planned, not confirmed)'}`
+}
+
+/** The status line of a bundle with nothing left on the floor and pieces packed: its cartons, else its receipts. */
+export function packedWords(packed: BundlePacked[]): string | null {
+  const cartons = [...new Set(packed.map((p) => p.carton).filter((c): c is string => !!c))]
+  if (cartons.length) return `Packed in ${cartons.join(', ')}`
+  const receipts = [...new Set(packed.map((p) => p.receipt))]
+  return receipts.length ? `Packed into stock on ${receipts.join(', ')}` : null
 }
 
 /** The status line of a bundle whose pieces were all re-bundled in a wash lot (G18). */

@@ -6,7 +6,7 @@ import { PACKAGE_STATUS } from '../trace.service'
 import { PLACE, TERMINAL } from '../wip.service'
 import { resolveCode, type Resolved } from './resolve'
 import { holderNames } from './custody.service'
-import { bundlePage, rebundledWords, type BundlePage } from './bundlePage.service'
+import { bundlePage, packedWords, rebundledWords, type BundlePage } from './bundlePage.service'
 
 /*
  * The scan resolver's second half (R27): the record a code is, and what its
@@ -361,8 +361,8 @@ async function bundleOf(db: Db, code: string): Promise<Sticker | null> {
   const left = live.reduce((s, x) => s + n(x._sum.qty), 0)
   const cancelled = b.cuttingOrder.status === 'CANCELLED'
   const page = await bundlePage(db, b.id)
-  // Mixed in a wash lot, nothing of it left: which bundles it went into, not "Finished" (G18).
-  const into = !left ? rebundledWords(page.rebundledInto) : null
+  // Mixed in a wash lot, nothing of it left: which bundles it went into, not "Finished" (G18); packed: its cartons (Step 7).
+  const into = !left ? (rebundledWords(page.rebundledInto) ?? packedWords(page.packed)) : null
   return {
     bundle: page,
     kind: 'BUNDLE',
