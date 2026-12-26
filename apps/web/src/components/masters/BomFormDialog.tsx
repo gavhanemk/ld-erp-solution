@@ -49,7 +49,7 @@ import {
   Split,
   type LucideIcon,
 } from 'lucide-react'
-import { perPieceAverage } from '@ld-erp/shared'
+import { bomStageFor, bomStageOptions, perPieceAverage } from '@ld-erp/shared'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { cn, formatDate, formatRupees } from '@/lib/utils'
 import { fetchEveryPage } from '@/lib/export'
@@ -95,6 +95,10 @@ export interface BomLine {
   materialGroup?: string | null
   /** A colour's line on another colour's item, on purpose: a contrast (white collar on a navy shirt). */
   contrast?: boolean
+  /** The stage that uses it (26 Dec 2026); none = the department's only, else last, stage on the routing. */
+  stageOperationId?: string | null
+  /** Must be issued before work is recorded at its stage; off for what the contractor brings himself. */
+  mustIssue?: boolean
   /** With its design and colour (ShadeFields): several fabric items share a name. */
   componentItem?: ShadeFields & {
     id: string
@@ -289,6 +293,7 @@ interface RoutingOption {
     departmentId?: string
     department?: { id: string; name: string } | null
     operation?: { name: string } | null
+    operationId?: string
   }>
 }
 
@@ -431,6 +436,10 @@ interface EditLine {
   colors: string[]
   /** Another colour's item on this colour's line, on purpose: a contrast. Without it, another colour's fabric is refused. */
   contrast: boolean
+  /** The stage chosen for it; '' = the department's only, else last, stage on the routing (bomStageFor). */
+  stageOperationId: string
+  /** Must be issued before work at its stage; off for what the contractor brings himself. */
+  mustIssue: boolean
   /**
    * On screen only: a line Split by colour made for a colour whose variant of
    * the fabric does not exist yet. It waits, amber, for the variant to be made
@@ -465,6 +474,8 @@ const emptyLine = (): EditLine => ({
   carried: nothingCarried,
   colors: [],
   contrast: false,
+  stageOperationId: '',
+  mustIssue: true,
 })
 
 /** Colours compared the way the server does: trimmed, any case. */
@@ -516,6 +527,8 @@ function payloadOf(ls: EditLine[]) {
           // Its colours; none (a common line) is left out, as every line was before.
           ...(l.colors.length > 0 ? { colors: l.colors } : {}),
           ...(l.contrast ? { contrast: true } : {}),
+          ...(l.stageOperationId ? { stageOperationId: l.stageOperationId } : {}),
+          ...(l.mustIssue === false ? { mustIssue: false } : {}),
           materialGroup: String(gi + 1),
         })),
     )
@@ -573,6 +586,8 @@ function toEditLines(saved: BomLine[], colourOf?: (colors: string[]) => string[]
       },
       colors,
       contrast: l.contrast ?? false,
+      stageOperationId: l.stageOperationId ?? '',
+      mustIssue: l.mustIssue ?? true,
     }
     return average ? asAverageLine(line) : line
   })
@@ -2795,6 +2810,52 @@ function BomFormWindow({
     )
   }
 
+  /** The routing's steps, as stage choices (26 Dec 2026). */
+  const routeSteps = styleRoutings.find((r) => r.id === routingId)?.steps ?? []
+  const stageSteps = routeSteps.filter((s) => s.operationId && (s.department?.id ?? s.departmentId)).map((s) => ({ operationId: s.operationId!, departmentId: (s.department?.id ?? s.departmentId)!, sequence: s.sequence, name: s.operation?.name ?? 'Step' }))
+  /** The stage that uses the material, and whether it must be issued before work there: one for every line of it. */
+  const stageLine = (g: string, l: EditLine, name: string) => {
+    const options = bomStageOptions(stageSteps, l.departmentId)
+    const at = bomStageFor(options, l.stageOperationId)
+    const setAll = (patch: Partial<EditLine>) => setLines((cur) => cur.map((x) => (x.group === g ? { ...x, ...patch } : x)))
+    return (
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs" data-bom-stage={name}>
+        <span className="flex items-center gap-1.5">
+          <span className="text-muted-foreground">Stage</span>
+          {!l.departmentId ? (
+            <span className="text-muted-foreground">pick its process first</span>
+          ) : !routingId ? (
+            <span className="text-muted-foreground">pick the routing to see it</span>
+          ) : !options.length ? (
+            <span className="warn-text">its process is not on the routing</span>
+          ) : options.length === 1 ? (
+            <span className="text-foreground font-medium">{at.name}</span>
+          ) : (
+            <SmartSelect
+              className={cn(field, 'h-7 w-auto py-0 text-xs')}
+              value={at.chosen ? (at.operationId ?? '') : ''}
+              disabled={frozen}
+              aria-label={`${name} stage`}
+              onChange={(e) => setAll({ stageOperationId: e.target.value })}
+            >
+              <option value="">{`${options[options.length - 1].name} (the last of ${options.map((o) => o.name).join(', ')})`}</option>
+              {options.map((o) => (
+                <option key={o.operationId} value={o.operationId}>
+                  {o.name}
+                </option>
+              ))}
+            </SmartSelect>
+          )}
+        </span>
+        <label className="inline-flex items-center gap-1.5">
+          <input type="checkbox" checked={l.mustIssue} disabled={frozen} onChange={(e) => setAll({ mustIssue: e.target.checked })} aria-label={`${name} must be issued before work`} />
+          <span>Must be issued before work</span>
+        </label>
+        {!l.mustIssue && <span className="text-muted-foreground">Brought by the contractor</span>}
+      </div>
+    )
+  }
+
   /** An item put on a line: its category and process with it, and what the old item carried left behind. */
   const putItem = (l: EditLine, id: string, item = itemsById.get(id)) => {
     const at = placeOf(item)
@@ -3020,6 +3081,7 @@ function BomFormWindow({
           </div>
         </div>
         </div>
+        {stageLine(g, l, name)}
         {(() => {
           // A fabric of one colour for every colour: say so where it is typed.
           const c = itemColour(it)
@@ -3319,6 +3381,7 @@ function BomFormWindow({
             <div className="min-w-0 lg:col-span-3">{labelled('Process', processBox(g, first, name))}</div>
           </div>
         </div>
+        {stageLine(g, first, name)}
         {ls.length > 1 && ls.every((l) => l.componentItemId && l.componentItemId === ls[0].componentItemId) && !ls.some((l) => l.contrast) && !frozen && (
           <p className="rounded-md bg-secondary/70 px-2.5 py-1.5 text-xs text-muted-foreground">
             Every colour has the same item.{' '}

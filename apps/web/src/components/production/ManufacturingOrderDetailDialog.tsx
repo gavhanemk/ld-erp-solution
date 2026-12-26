@@ -28,6 +28,7 @@ import { MoJourney } from './MoJourney'
 import type { SizeOption } from '@/components/sales/SizeQtyGrid'
 import { Dot } from '@/components/purchase/VariantChips'
 import { bundleShort, fabricName, PROGRESS, type Flow, type SizeChangeEntry } from './floor/types'
+import { useMaterial } from './floor/StageMaterial'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { FLOOR_NOTE, LIVE_MO, moStage } from './status'
 import { directFor } from '@/components/production/moCustomer'
@@ -230,6 +231,8 @@ export function ManufacturingOrderDetailDialog({
   const [mounted, setMounted] = useState(false)
   useEffect(() => setMounted(true), [])
   const [mo, setMo] = useState<MoDetail | null>(null)
+  // Work allowed ahead of its material (26 Dec 2026): the header says "Material pending"; read again as the order is.
+  const material = useMaterial(mo?.steps?.length ? mo.id : null, mo)
   const [plan, setPlan] = useState<MaterialPlan | null>(null)
   const [ask, setAsk] = useState<Ask>({})
   const [requiredDate, setRequiredDate] = useState('')
@@ -654,6 +657,11 @@ export function ManufacturingOrderDetailDialog({
                   <span className={(PROGRESS[mo.progress ?? 'NOT_STARTED'] ?? PROGRESS.NOT_STARTED).cls}>{(PROGRESS[mo.progress ?? 'NOT_STARTED'] ?? PROGRESS.NOT_STARTED).label}</span>
                 ) : null}
                 {mo?.heldAt && <span className="badge-warning">On hold</span>}
+                {(material?.pendingOpen ?? 0) > 0 && (
+                  <span className="badge-warning" title="Work allowed ahead of its material: clears once the store issues it" data-mo-material-pending>
+                    Material pending
+                  </span>
+                )}
                 {(mo?.isJobWork || mo?.so?.isJobWork) && <span className="badge-purple">Job work</span>}
               </div>
               {mo && (

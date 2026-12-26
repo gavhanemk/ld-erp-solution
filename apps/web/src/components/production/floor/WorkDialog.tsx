@@ -79,6 +79,10 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
   const [saving, setSaving] = useState(false)
   const saveTry = useSaveAttempt()
   const [error, setError] = useState<string | null>(null)
+  // Refused for the stage's material (26 Dec 2026): whether this person may allow it, and the reason they give.
+  const [materialShort, setMaterialShort] = useState<{ mayAllow: boolean } | null>(null)
+  const [materialReason, setMaterialReason] = useState('')
+  const allowing = !!materialShort?.mayAllow && materialReason.trim().length >= 3
   const [clientKey] = useState(newClientKey)
   // Who did it (R37), the bundles scanned (R20–R23), and why each lot is damaged or failed (§4.4).
   const [contractorId, setContractorId] = useState('')
@@ -154,9 +158,11 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
         scanned: allScanned(lines, scanned),
         addedHow: addedHowFor(lines.map((l) => l.bundleId), added.how),
         capturedAt: capturedNow(),
+        materialReason: allowing ? materialReason.trim() : undefined,
       })
       onSaved(res.message ?? 'Recorded.')
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'MATERIAL_SHORT') setMaterialShort({ mayAllow: !!(err.data as { mayAllow?: boolean } | undefined)?.mayAllow })
       setError(err instanceof ApiError ? err.message : 'Could not record it.')
     } finally {
       setSaving(false)
@@ -175,7 +181,7 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
       width="max-w-5xl"
       primary={
         <button type="button" className="btn-primary" onClick={(e) => saveTry.run(e, blocker, () => void save())} disabled={saving}>
-          {saving ? <Loader2 size={15} className="animate-spin" /> : <Hammer size={15} />} Record{entered ? ` · ${pcs(entered)} pcs` : ''}
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Hammer size={15} />} {allowing ? 'Record with material pending' : `Record${entered ? ` · ${pcs(entered)} pcs` : ''}`}
         </button>
       }
       footer={
@@ -188,6 +194,23 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
       onClose={onClose}
       busy={saving}
     >
+      {/* Refused for the stage's material: a production manager may allow it, with a reason (26 Dec 2026). */}
+      {materialShort?.mayAllow && (
+        <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2" data-material-allow>
+          <label className="block">
+            <span className="form-label">Allow it anyway — reason</span>
+            <input
+              className="form-input"
+              value={materialReason}
+              maxLength={500}
+              placeholder="Why the work goes ahead of the material"
+              onChange={(e) => setMaterialReason(e.target.value)}
+              aria-label="Allow it anyway — reason"
+            />
+          </label>
+          <p className="text-muted-foreground mt-1 text-xs">Saved as Material pending; it clears by itself once the store issues the material.</p>
+        </div>
+      )}
       {/* Who did it, when, and a note — first, as the sending window has its own. */}
       <Section icon={check ? ClipboardList : Hammer} title={`${check ? 'Checked' : 'Worked'} at ${step.name}`}>
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">

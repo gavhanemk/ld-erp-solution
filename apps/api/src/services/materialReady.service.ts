@@ -352,8 +352,10 @@ export async function materialReady(db: Db, moId: string): Promise<MaterialReady
 }
 
 /** "Wash care issued for 60 pcs only." — the owner's words — for each short item; joined with " · ". */
-export function shortWords(items: Array<Pick<MaterialItem, 'name' | 'covers' | 'mrNumbers'>>) {
-  return items.map((i) => (i.mrNumbers.length ? `${i.name} issued for ${i.covers} pcs only.` : `${i.name}: not asked for on any requisition yet.`)).join(' · ')
+export function shortWords(items: Array<Pick<MaterialItem, 'name' | 'covers' | 'mrNumbers'> & { code?: string }>) {
+  // Two items of one name (two buttons) are told apart by their code.
+  const named = (i: (typeof items)[number]) => (i.code && items.filter((x) => x.name === i.name).length > 1 ? `${i.name} ${i.code}` : i.name)
+  return items.map((i) => (i.mrNumbers.length ? `${named(i)} issued for ${i.covers} pcs only.` : `${named(i)}: not asked for on any requisition yet.`)).join(' · ')
 }
 
 // ─── Recording work ────────────────────────────────────────────

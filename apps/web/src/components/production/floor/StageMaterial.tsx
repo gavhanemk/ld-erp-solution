@@ -16,8 +16,8 @@ import type { MaterialItem, MaterialReady, StageMaterial } from './types'
 const n = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 const pcs = (v: number) => `${n(v)} ${v === 1 ? 'pc' : 'pcs'}`
 
-/** The order's material, stage by stage; read again whenever `version` changes. */
-export function useMaterial(moId: string | null | undefined, version = 0) {
+/** The order's material, stage by stage; read again whenever `version` changes (a count, or the order as loaded). */
+export function useMaterial(moId: string | null | undefined, version: unknown = 0) {
   const [data, setData] = useState<MaterialReady | null>(null)
   useEffect(() => {
     if (!moId) return
@@ -68,6 +68,37 @@ export function MaterialCell({ st, onOpen }: { st: StageMaterial | undefined; on
         </span>
       )}
     </button>
+  )
+}
+
+/** An item's name, with its code when two items share a name (two buttons). */
+const nameIn = (items: MaterialItem[], i: MaterialItem) => (items.filter((x) => x.name === i.name).length > 1 ? `${i.name} ${i.code}` : i.name)
+
+/**
+ * The Send window's warning (the owner: sending to a stage with material missing is allowed, with a warning naming
+ * the missing items): the stage's material against the pieces there, on the way and in this send. Never stops it.
+ */
+export function SendMaterialWarning({ st, already, sending }: { st: StageMaterial | undefined; already: number; sending: number }) {
+  if (!st || st.kind !== 'CHECKED' || sending <= 0) return null
+  const p = st.inHouse
+  const bound = already + sending
+  if (p.readyFor >= bound) return null
+  const ready = Math.max(0, Math.min(sending, p.readyFor - already))
+  const missing = p.items
+    .filter((i) => i.mustIssue)
+    .map((i) => ({ i, pieces: Math.max(0, Math.min(bound, i.forPieces || bound) - i.covers) }))
+    .filter((x) => x.pieces > 0)
+  const mrs = requisitionsOf(missing.map((x) => x.i))
+  return (
+    <p className="warn-text flex items-start gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm" data-send-material>
+      <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+      <span>
+        {st.name}&apos;s material is ready for {n(ready)} of the {pcs(sending)} going there.{' '}
+        {mrs.length ? `Not issued yet on ${mrs.join(', ')}: ` : 'Not asked for yet: '}
+        {missing.map((x) => `${nameIn(p.items, x.i)} (${n(Math.round(x.i.perPiece * x.pieces * 1000) / 1000)}${x.i.unit ? ` ${x.i.unit}` : ''})`).join(', ')}. You can still send; the work cannot be
+        recorded until the material is issued.
+      </span>
+    </p>
   )
 }
 
