@@ -759,11 +759,14 @@
   .light .badge-purple  { @apply bg-purple-500/10 text-purple-700 border-purple-600/25; }
 
   /* Buttons */
+  /* The main button, solid (26 Dec 2026, the owner: the glow made it look "blurred like inactive"): the theme's own
+     teal — the darker one on the light theme, so white text reads on it — with no glow, and a focus ring only when
+     reached by the keyboard. */
   .btn-primary {
     @apply inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold
-           bg-teal-500 text-white hover:bg-teal-400
-           transition-all duration-200 shadow-glow-teal hover:shadow-glow-teal
-           focus:outline-none focus:ring-2 focus:ring-teal-500 focus:ring-offset-2 focus:ring-offset-background;
+           bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm
+           transition-colors duration-200
+           focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background;
   }
 
   .btn-secondary {
@@ -803,7 +806,7 @@
   }
 
   .btn-primary:disabled:hover {
-    @apply bg-teal-500 shadow-none;
+    @apply bg-primary shadow-none;
   }
 
   .btn-secondary:disabled:hover {

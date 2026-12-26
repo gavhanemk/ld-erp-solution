@@ -362,7 +362,7 @@ Here are some things I can do:
               className={cn(
                 'p-2 rounded-lg transition-all',
                 input.trim() && !isLoading
-                  ? 'bg-teal-500 text-white hover:bg-teal-400 shadow-glow-teal'
+                  ? 'bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm'
                   : 'bg-secondary text-muted-foreground cursor-not-allowed'
               )}
             >

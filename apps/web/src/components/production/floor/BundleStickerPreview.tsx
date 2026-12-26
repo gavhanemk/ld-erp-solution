@@ -127,7 +127,7 @@ export function BundleStickerPreview({
                 </button>
               )}
               {ask.onCamera && (
-                <button type="button" className={SOLID} onClick={ask.onCamera}>
+                <button type="button" className="btn-primary h-9" onClick={ask.onCamera}>
                   <Camera size={14} /> Use camera
                 </button>
               )}
@@ -160,12 +160,6 @@ export interface ManualAdd {
   verb?: 'Add' | 'Confirm'
 }
 
-/**
- * The window's main button, solid in the theme's teal (26 Dec 2026, the owner: the glowing button "looking blurred
- * like inactive"): no glow, the darker teal that reads on white, a plain focus ring.
- */
-const SOLID =
-  'inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2'
 /** A plain choice: a card-edged button. */
 const PLAIN =
   'inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-border bg-card px-3 text-sm font-medium text-foreground transition-colors hover:border-primary/60 hover:bg-primary/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40'
@@ -218,7 +212,7 @@ function ManualAddPanel({ code, manual, onSkip, onCamera }: { code: string; manu
               </button>
             )}
             {onCamera && (
-              <button type="button" className={SOLID} onClick={onCamera}>
+              <button type="button" className="btn-primary h-9" onClick={onCamera}>
                 <Camera size={14} /> Use camera
               </button>
             )}
@@ -272,7 +266,7 @@ function ManualAddPanel({ code, manual, onSkip, onCamera }: { code: string; manu
         <button type="button" className="btn-secondary h-9" onClick={() => setAsking(null)}>
           Back
         </button>
-        <button type="button" className={SOLID} onClick={go}>
+        <button type="button" className="btn-primary h-9" onClick={go}>
           <Hand size={14} /> {asking === 'all' ? `${verb} ${manual.remaining.length} bundles` : `${verb} ${bundleTail(code)}`}
         </button>
       </div>
