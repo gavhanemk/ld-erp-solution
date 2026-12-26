@@ -7,7 +7,7 @@ export type Bucket = 'TRANSIT' | 'WIP' | 'DONE' | 'REWORK' | 'DAMAGED' | 'REJECT
 
 export interface StepFigures {
   stepId: string
-  state: 'NOT_STARTED' | 'IN_PROGRESS' | 'DONE' | 'SKIPPED'
+  state: 'NOT_STARTED' | 'ON_THE_WAY' | 'IN_PROGRESS' | 'DONE' | 'SKIPPED'
   flags: string[]
   received: number
   completed: number

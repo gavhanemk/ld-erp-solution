@@ -2454,9 +2454,12 @@ export function figuresFrom(steps: FigureStep[], planned: number, held: Array<Pi
         : 'SKIPPED'
       : figures.received === 0 && somethingHere === 0
         ? 'NOT_STARTED'
-        : somethingHere === 0 && figures.yetToCome === 0
-          ? 'DONE'
-          : 'IN_PROGRESS'
+        : // Sent here and none received yet (26 Dec 2026, the owner): on the way, not in progress.
+          figures.received === 0 && somethingHere === figures.inTransit
+          ? 'ON_THE_WAY'
+          : somethingHere === 0 && figures.yetToCome === 0
+            ? 'DONE'
+            : 'IN_PROGRESS'
     const flags = [
       figures.short > 0 ? 'DISCREPANCY' : null,
       now(s.id, 'REWORK', 'any') > 0 ? 'REWORK' : null,

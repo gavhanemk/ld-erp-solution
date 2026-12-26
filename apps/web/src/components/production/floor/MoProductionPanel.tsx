@@ -41,6 +41,8 @@ interface Card {
 
 const STATE: Record<string, { label: string; cls: string }> = {
   NOT_STARTED: { label: 'Not started', cls: 'badge-neutral' },
+  // Sent there, none received yet.
+  ON_THE_WAY: { label: 'On the way', cls: 'badge-purple' },
   IN_PROGRESS: { label: 'In progress', cls: 'badge-info' },
   DONE: { label: 'Done', cls: 'badge-success' },
   SKIPPED: { label: 'Skipped', cls: 'badge-neutral' },

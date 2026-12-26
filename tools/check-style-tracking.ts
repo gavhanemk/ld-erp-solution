@@ -60,7 +60,7 @@ async function main() {
           const completed = perLine.reduce((n, m) => n + (m && m !== 'DONE' ? (m.get(s.key)?.completed ?? 0) : 0), 0)
           const live = states.filter((x) => x !== 'SKIPPED')
           // A step on none of the counted orders is left out on all of them (styleTrack.service stepAcross).
-          const state = !states.length ? (perLine.length ? 'SKIPPED' : 'NOT_STARTED') : !live.length ? 'SKIPPED' : live.every((x) => x === 'DONE') ? 'DONE' : live.every((x) => x === 'NOT_STARTED') ? 'NOT_STARTED' : 'IN_PROGRESS'
+          const state = !states.length ? (perLine.length ? 'SKIPPED' : 'NOT_STARTED') : !live.length ? 'SKIPPED' : live.every((x) => x === 'DONE') ? 'DONE' : live.every((x) => x === 'NOT_STARTED') ? 'NOT_STARTED' : live.every((x) => x === 'NOT_STARTED' || x === 'ON_THE_WAY') ? 'ON_THE_WAY' : 'IN_PROGRESS'
           return { state, completed }
         })
         check('every step\'s state is the floor\'s, across the style\'s orders', d.steps.every((s, i) => s.state === expected[i].state), d.steps.map((s) => `${s.name} ${s.state}`).join(', '))

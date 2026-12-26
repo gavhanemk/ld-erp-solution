@@ -15,7 +15,7 @@ import { holderOf, isCheck, type FlowStep, type StepFigures } from './types'
  */
 
 type Measure = 'done' | 'hand' | 'sent' | 'dmg' | 'bal'
-type Filter = 'all' | 'prog' | 'none' | 'done'
+type Filter = 'all' | 'way' | 'prog' | 'none' | 'done'
 type SizeFig = StepFigures & { planned: number }
 
 interface Line {
@@ -147,6 +147,8 @@ export function ColourSizeView({
     if (s.skippedAt) return 'skip'
     const fs = l.sizes.map((z) => fig(l, z.id, s.id)).filter(Boolean) as SizeFig[]
     if (fs.length && fs.every((f) => f.state === 'DONE' || f.completed >= f.planned)) return 'done'
+    // Sent there and none of it received yet: on the way, not in progress.
+    if (fs.some((f) => f.state === 'ON_THE_WAY') && fs.every((f) => f.state === 'ON_THE_WAY' || f.state === 'NOT_STARTED')) return 'way'
     if (fs.some((f) => f.state !== 'NOT_STARTED' || f.received + f.completed + f.inTransit > 0)) return 'prog'
     return 'none'
   }
@@ -176,7 +178,7 @@ export function ColourSizeView({
 
   const measures = measuresFor(step, steps)
   const label = measures.find((m) => m.key === measure)?.label ?? ''
-  const counts: Record<Filter, number> = { all: lines.length, prog: 0, none: 0, done: 0 }
+  const counts: Record<Filter, number> = { all: lines.length, way: 0, prog: 0, none: 0, done: 0 }
   for (const l of lines) {
     const st = stateOf(l, step)
     if (st !== 'skip') counts[st]++
@@ -196,6 +198,7 @@ export function ColourSizeView({
   const STATE: Record<Filter | 'skip', { label: string; cls: string }> = {
     all: { label: '', cls: '' },
     done: { label: 'Complete', cls: 'badge-success' },
+    way: { label: 'On the way', cls: 'badge-purple' },
     prog: { label: 'In progress', cls: 'badge-info' },
     none: { label: 'Not started', cls: 'badge-neutral' },
     skip: { label: 'Left out', cls: 'badge-neutral' },
@@ -285,6 +288,8 @@ export function ColourSizeView({
             const on = s.id === step.id
             // Pieces there now, or on their way; none and nothing done: it is still waiting for the stage before.
             const there = allFigs((f) => f.inHand + f.waiting + f.atVendor + f.inRework + f.inTransit, (x) => x.id === s.id)
+            // On the way there is not there yet: said apart.
+            const coming = allFigs((f) => f.inTransit, (x) => x.id === s.id)
             const before = [...steps.slice(0, i)].reverse().find((x) => !x.skippedAt)
             const waiting = !s.skippedAt && s.kind !== 'CUTTING' && done === 0 && there === 0 && before ? before.name : null
             return (
@@ -327,7 +332,8 @@ export function ColourSizeView({
                     <span className="text-muted-foreground flex justify-between gap-2 text-xs tabular-nums">
                       <span>
                         {n(done)} of {n(planned)}
-                        {there > 0 ? ` · ${n(there)} here` : ''}
+                        {there - coming > 0 ? ` · ${n(there - coming)} here` : ''}
+                        {coming > 0 ? ` · ${n(coming)} on the way` : ''}
                       </span>
                       <span className="text-foreground font-semibold">{p}%</span>
                     </span>
@@ -369,6 +375,7 @@ export function ColourSizeView({
             {(
               [
                 ['all', 'All'],
+                ['way', 'On the way'],
                 ['prog', 'In progress'],
                 ['none', 'Not started'],
                 ['done', 'Complete'],

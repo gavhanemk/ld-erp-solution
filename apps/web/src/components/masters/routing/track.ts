@@ -11,7 +11,7 @@ import type { Routing } from '@/components/masters/RoutingFormDialog'
  * 15 Oct 2026).
  */
 
-export type StepState = 'NOT_STARTED' | 'IN_PROGRESS' | 'DONE' | 'SKIPPED'
+export type StepState = 'NOT_STARTED' | 'ON_THE_WAY' | 'IN_PROGRESS' | 'DONE' | 'SKIPPED'
 export type StyleState = 'NO_ROUTING' | 'NOT_STARTED' | 'IN_PROGRESS' | 'DONE'
 export type Applies = 'STYLE' | 'ASSIGNED' | 'CATEGORY' | 'ANY'
 
@@ -95,6 +95,7 @@ export const STYLE_STATE: Record<StyleState, { label: string; badge: string; dot
 
 export const STEP_STATE: Record<StepState, { label: string; badge: string }> = {
   NOT_STARTED: { label: 'Not started', badge: 'badge-neutral' },
+  ON_THE_WAY: { label: 'On the way', badge: 'badge-purple' },
   IN_PROGRESS: { label: 'In progress', badge: 'badge-info' },
   DONE: { label: 'Done', badge: 'badge-success' },
   SKIPPED: { label: 'Left out', badge: 'badge-neutral' },
