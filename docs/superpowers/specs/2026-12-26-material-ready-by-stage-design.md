@@ -276,3 +276,16 @@ On MO0001's BOM the buttons belong to the Stitching department. If Kaj Button is
 - Where the ready figure is computed (one service, read by the order window, the Send and Record windows, the close checks and the report), and keeping it to a few queries per order.
 - The exact wording of the messages, keeping the owner's: "Material ready for X of Y pcs", "Wash care issued for 60 pcs only."
 - Tests: MO0001 before and after its Stitching issue; a part issue; an allowance and its clearing; an outside unit's cards and challans; a colour-only item; a size-wise item; closing refused; the report; nothing moved in stock.
+
+## 12. Changing an item's process on one order (owner, 26 Dec 2026 — approved)
+
+On MO → Materials required, "For process" becomes a saved choice for that order only (table `mo_material_processes`: order, item, the BOM line's department, the process). Material ready and the order's material plan follow it.
+
+Changing it, when something was already asked:
+- **Not yet issued** — the open part of the old department's requisition lines moves to the new department's requisition (an open one for the order if there is one, else a new one, approved as the old one was: my call — the quantity was approved once). The old line keeps what was issued. The total asked never changes. A line being bought (on an indent or PO) is not moved: change it there first (my call).
+- **Already issued** — handed over from the old department to the new one, recorded (table `material_handovers`): quantity, reason, given by and received by (Employees), user, date and time. Before saving the window says "Move 1,080 buttons from Stitching to Kaj Button"; the quantity can be lowered; what is not moved stays with the old department, to be returned to the store. No stock moves.
+- **Work already recorded at the old stage using it** — only a production manager may change it.
+- **Held by an outside contractor** (card trims or Job Work Out material not settled) — refused; return it first.
+- **"Also update the BOM for future orders"** (off by default) — the change goes into this BOM's draft if one exists (same style and colours), else a new draft version made from it. Running orders keep their own BOM version. The draft keeps each material on its own (one material's colour lines together), not MO0001's "all items under one material".
+
+The status beside each material: "Waiting for store" (orange) asked and nothing issued; "Part issued: 1,080 of 2,160" (orange); "Issued" (green) only when all is issued. It opens the requisition. A process not on the order's stages is warned about: "Kaj Button is not a stage on this order: this material won't be checked at any stage."
