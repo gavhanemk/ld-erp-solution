@@ -100,6 +100,22 @@ export function StyleColourPicker({
       onChange(list.filter((c) => c !== had))
     } else onChange(ordered([...list, v.name]))
   }
+  /** Several at once (Select all, Clear, a pasted list): one new list; a colour a finished-goods item is in stays. */
+  const setMany = (ids: string[], on: boolean) => {
+    setNote(null)
+    const vs = ids.map((id) => master.find((v) => v.id === id)).filter((v): v is Value => Boolean(v))
+    if (on) return onChange(ordered([...list, ...vs.filter((v) => !onStyle(v)).map((v) => v.name)]))
+    const kept: string[] = []
+    let next = list
+    for (const v of vs) {
+      const had = onStyle(v)
+      if (!had) continue
+      if (itemFor(had).length) kept.push(had)
+      else next = next.filter((c) => c !== had)
+    }
+    onChange(next)
+    if (kept.length) setNote(`${kept.join(', ')} ${kept.length === 1 ? 'stays' : 'stay'}: finished-goods items are in ${kept.length === 1 ? 'it' : 'them'}, and their items and stock depend on the colour.`)
+  }
   const dropOther = (c: string) => {
     setNote(null)
     const items = itemFor(c)
@@ -147,6 +163,7 @@ export function StyleColourPicker({
           const v = byId.get(id)
           if (v) toggle(v)
         }}
+        onSetMany={setMany}
         readOnly={false}
         mayAdd={mayAdd}
         onAdded={added}

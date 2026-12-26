@@ -6,6 +6,9 @@ import { AlertCircle, Ban, Check, ChevronDown, Loader2, Plus, RotateCcw, Search,
 import { FormFrame } from '@/components/ui/FormFrame'
 import { api, apiErrorMessage } from '@/lib/api'
 import { useEscape } from '@/lib/useEscape'
+import { usePhone } from '@/lib/usePhone'
+import { useValueUsage } from '@/lib/valueUsage'
+import { PickPanel, PickSheet } from '@/components/ui/PickPanel'
 import {
   cartesian,
   comboKey,
@@ -816,6 +819,7 @@ export function ValuePicker({
   hideLabel = false,
   owner = 'item',
   addValue,
+  onSetMany,
 }: {
   parameter: Parameter
   values: Value[]
@@ -824,6 +828,11 @@ export function ValuePicker({
   /** Shown picked and never unpicked here (an item kept as its own colour, 21 Dec 2026). */
   isFixed?: (id: string) => boolean
   onToggle: (id: string) => void
+  /**
+   * Several ticked or unticked at once (Select all, Clear, a pasted list), as one change. Without it they go
+   * through onToggle one after another, each with the form's state as it is by then.
+   */
+  onSetMany?: (ids: string[], on: boolean) => void
   readOnly: boolean
   mayAdd: boolean
   onAdded: (v: Value) => void
@@ -835,18 +844,52 @@ export function ValuePicker({
   owner?: 'item' | 'style'
 }) {
   const [open, setOpen] = useState(false)
-  const [query, setQuery] = useState('')
   const [adding, setAdding] = useState<string | null>(null)
   const box = useRef<HTMLDivElement>(null)
   // Escape with the list open closes the list only, wherever the focus is in it, never the form it sits in.
   useEscape(() => setOpen(false), open)
   const word = lower(parameter)
   const picked = values.filter((v) => isTicked(v.id))
-  const q = query.trim().toLowerCase()
-  const shown = values.filter((v) => !q || v.name.toLowerCase().includes(q) || v.code.toLowerCase().includes(q))
-  // The picked ones first, so they are easy to find and untick.
-  const ordered = [...shown.filter((v) => isTicked(v.id)), ...shown.filter((v) => !isTicked(v.id))]
-  const TAGS = 6
+  const phone = usePhone()
+  const usage = useValueUsage(parameter.id, open && values.length > 12)
+  const colours = /colou?r/i.test(parameter.code) || /colou?r/i.test(parameter.name)
+
+  // Several at once without onSetMany: one through onToggle per render, so each sees the form's fresh state.
+  const queue = useRef<Array<{ id: string; on: boolean }>>([])
+  const [step, setStep] = useState(0)
+  const setMany = (ids: string[], on: boolean) => {
+    if (onSetMany) return onSetMany(ids, on)
+    if (ids.length === 1) return void (isTicked(ids[0]) !== on && onToggle(ids[0]))
+    queue.current.push(...ids.map((id) => ({ id, on })))
+    setStep((s) => s + 1)
+  }
+  useEffect(() => {
+    while (queue.current.length) {
+      const next = queue.current.shift()!
+      if (isFixed?.(next.id) || isTicked(next.id) === next.on) continue
+      onToggle(next.id)
+      setStep((s) => s + 1)
+      return
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- stepped by `step`: each run reads the props as they are now
+  }, [step])
+  const panel = (
+    <PickPanel
+      word={word}
+      options={values.map((v) => ({ id: v.id, name: v.name, code: v.code, tag: isMade(v.id) ? 'made' : null, locked: !!isFixed?.(v.id) }))}
+      isTicked={isTicked}
+      onSet={setMany}
+      usage={usage}
+      dots={colours}
+      mayAdd={mayAdd && !readOnly}
+      onNew={(name) => {
+        setAdding(name)
+        setOpen(false)
+      }}
+      phone={phone}
+      onDone={() => setOpen(false)}
+    />
+  )
   const close = (e: React.KeyboardEvent) => {
     if (e.key !== 'Escape') return
     // Only the list closes, never the window it sits in.
@@ -878,7 +921,8 @@ export function ValuePicker({
         className={`form-input relative flex min-h-[2.625rem] flex-wrap items-center gap-1.5 py-1.5 pr-9 ${readOnly ? 'cursor-default' : 'cursor-pointer'}`}
       >
         {picked.length === 0 && <span className="text-muted-foreground">Pick {word}s…</span>}
-        {picked.slice(0, TAGS).map((v) => (
+        {/* Every one picked, wrapping (26 Dec 2026): not 6 and "+N more". */}
+        {picked.map((v) => (
           <span key={v.id} className="border-primary/30 bg-primary/10 text-foreground inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs">
             {v.name}
             {!readOnly && !isFixed?.(v.id) && (
@@ -897,7 +941,6 @@ export function ValuePicker({
             )}
           </span>
         ))}
-        {picked.length > TAGS && <span className="text-muted-foreground text-xs">+{picked.length - TAGS} more</span>}
         <ChevronDown size={15} className="text-muted-foreground pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
       </div>
       </Popover.Anchor>
@@ -905,74 +948,28 @@ export function ValuePicker({
       {/* In a layer above the page, as a dropdown is (8 Dec 2026, the owner: the
         list was cut off inside the order's item table). It opens upwards
         when there is no room below, and is as wide as the box. */}
-      <Popover.Portal>
-        <Popover.Content
-          align="start"
-          sideOffset={4}
-          collisionPadding={8}
-          // A click on the box itself is its own toggle, not a click away.
-          onInteractOutside={(e) => {
-            if (box.current?.contains(e.target as Node)) e.preventDefault()
-          }}
-          onEscapeKeyDown={(e) => e.preventDefault()}
-          className="bg-popover border-border z-[1000] flex max-h-[min(24rem,var(--radix-popover-content-available-height))] w-[var(--radix-popover-trigger-width)] min-w-[16rem] flex-col overflow-hidden rounded-lg border shadow-xl"
-        >
-          <div className="border-border flex items-center gap-2 border-b px-2.5 py-2">
-            <Search size={13} className="text-muted-foreground" />
-            <input
-              autoFocus
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={close}
-              placeholder={`Search ${values.length} ${word}s…`}
-              aria-label={`Search ${word}s`}
-              className="text-foreground placeholder:text-muted-foreground flex-1 bg-transparent text-sm focus:outline-none"
-            />
-          </div>
-          <ul role="listbox" aria-multiselectable="true" aria-label={`${parameter.name}s`} className="min-h-0 flex-1 overflow-y-auto p-1">
-            {ordered.map((v) => {
-              const on = isTicked(v.id)
-              const made = isMade(v.id)
-              return (
-                <li key={v.id}>
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={on}
-                    onClick={() => !isFixed?.(v.id) && onToggle(v.id)}
-                    title={isFixed?.(v.id) ? `${v.name} stays as it is` : made ? (on ? `Untick to switch ${v.name}'s variants off when you save` : `Tick to switch ${v.name}'s variants back on when you save`) : undefined}
-                    className="hover:bg-secondary flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm"
-                  >
-                    <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${on ? 'border-primary bg-primary text-primary-foreground' : 'border-border'}`}>
-                      {on && <Check size={11} />}
-                    </span>
-                    <span className="text-foreground min-w-0 flex-1 truncate">{v.name}</span>
-                    {made && <span className="text-muted-foreground text-[10px]">made</span>}
-                    <span className="text-muted-foreground font-mono text-[10px]">{v.code}</span>
-                  </button>
-                </li>
-              )
-            })}
-            {ordered.length === 0 && <li className="text-muted-foreground px-2 py-3 text-center text-xs">No {word} matches “{query}”.</li>}
-          </ul>
-          <div className="border-border flex items-center justify-between gap-2 border-t px-2.5 py-1.5">
-            <span className="text-muted-foreground text-[11px]">{picked.length} picked</span>
-            {mayAdd && !readOnly && (
-              <button
-                type="button"
-                className="text-primary flex items-center gap-1 text-xs font-medium hover:underline"
-                onClick={() => {
-                  setAdding(query.trim())
-                  setOpen(false)
-                }}
-              >
-                <Plus size={12} /> New {word}
-                {query.trim() ? ` “${query.trim()}”` : ''}
-              </button>
-            )}
-          </div>
-        </Popover.Content>
-      </Popover.Portal>
+      {open && phone ? (
+        <PickSheet title={`${parameter.name}s`} onDone={() => setOpen(false)}>
+          {panel}
+        </PickSheet>
+      ) : (
+        <Popover.Portal>
+          <Popover.Content
+            align="start"
+            sideOffset={4}
+            collisionPadding={8}
+            // A click on the box itself is its own toggle, not a click away.
+            onInteractOutside={(e) => {
+              if (box.current?.contains(e.target as Node)) e.preventDefault()
+            }}
+            onEscapeKeyDown={(e) => e.preventDefault()}
+            onKeyDown={close}
+            className="bg-popover border-border z-[1000] flex max-h-[min(26rem,var(--radix-popover-content-available-height))] w-[max(var(--radix-popover-trigger-width),22rem)] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-lg border shadow-xl"
+          >
+            {panel}
+          </Popover.Content>
+        </Popover.Portal>
+      )}
 
       {adding !== null && (
         <div className="mt-2">
@@ -982,7 +979,6 @@ export function ValuePicker({
             onAdded={(v) => {
               onAdded(v)
               setAdding(null)
-              setQuery('')
             }}
             onCancel={() => setAdding(null)}
             note="Added to Masters → Parameters, and picked here."
