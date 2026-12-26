@@ -1008,6 +1008,29 @@ router.post('/parameters/:id/values', requirePermission(MODULE, 'create'), async
 const valueClash = (parameterId: string, field: 'name' | 'code', value: string, exceptId?: string) =>
   parameterValueClash(prisma, parameterId, field, value, exceptId)
 
+/*
+ * How much each value of a parameter is used (26 Dec 2026, the owner: colour picking made quicker): the items
+ * that carry it, and for colours the styles that list it too. The pickers put the most used at the top. Read only.
+ */
+router.get('/parameter-values/usage', readStyleForm, async (req, res) => {
+  const parameterId = typeof req.query.parameterId === 'string' ? req.query.parameterId : ''
+  if (!parameterId) throw new AppError('Say which parameter.', 400, 'NO_PARAMETER')
+  const byItems = await prisma.itemParameterValue.groupBy({ by: ['valueId'], where: { parameterId }, _count: { _all: true } })
+  const used: Record<string, number> = Object.fromEntries(byItems.map((r) => [r.valueId, r._count._all]))
+  const colours = await colourMaster()
+  if (colours.parameterId === parameterId) {
+    const flat = (s: string) => s.toLowerCase().replace(/\s+/g, '')
+    const idOf = new Map(colours.values.map((v) => [flat(v.name), v.id]))
+    for (const s of await prisma.style.findMany({ select: { colors: true } })) {
+      for (const c of new Set(s.colors.map(flat))) {
+        const id = idOf.get(c)
+        if (id) used[id] = (used[id] ?? 0) + 1
+      }
+    }
+  }
+  res.json({ success: true, data: used })
+})
+
 router.use(
   '/parameter-values',
   crudRouter({
