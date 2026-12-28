@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Columns3, RotateCcw } from 'lucide-react'
+import { Columns3, RotateCcw, X } from 'lucide-react'
 import { useEscape } from '@/lib/useEscape'
 
 /**
@@ -49,15 +49,25 @@ export function ColumnsButton({
 
   // Escape shuts the menu only, while it is open.
   useEscape(() => setOpen(false), open)
+  // Open until its × (28 Dec 2026, the owner: it shut by itself on a scroll or a click outside). The page scrolling
+  // or the window resizing moves it with its button; its own list scrolling leaves it be.
   useEffect(() => {
     if (!open) return
-    const shut = () => setOpen(false)
-    window.addEventListener('resize', shut)
-    window.addEventListener('scroll', shut, true)
-    return () => {
-      window.removeEventListener('resize', shut)
-      window.removeEventListener('scroll', shut, true)
+    let frame = 0
+    const follow = () => {
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0
+        place()
+      })
     }
+    window.addEventListener('resize', follow)
+    window.addEventListener('scroll', follow, true)
+    return () => {
+      window.removeEventListener('resize', follow)
+      window.removeEventListener('scroll', follow, true)
+      if (frame) cancelAnimationFrame(frame)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   return (
@@ -88,22 +98,33 @@ export function ColumnsButton({
         pos &&
         createPortal(
           <>
-            <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} aria-hidden />
             <div
               role="menu"
               aria-label="Choose columns"
-              className="border-border bg-card fixed z-50 max-h-[70vh] w-56 overflow-y-auto rounded-xl border py-1 shadow-xl"
+              className="border-border bg-card fixed z-50 max-h-[70vh] w-60 overflow-y-auto rounded-xl border pb-1 shadow-xl"
               style={{ top: pos.top, right: pos.right }}
+              data-columns-menu
             >
-              <div className="text-muted-foreground border-border flex items-center justify-between border-b px-3 py-2 text-xs font-semibold uppercase tracking-wider">
+              <div className="text-muted-foreground border-border bg-card sticky top-0 z-10 flex items-center justify-between gap-2 border-b px-3 py-2 text-xs font-semibold uppercase tracking-wider">
                 Columns
-                <button
-                  type="button"
-                  className="text-primary hover:text-primary/80 inline-flex items-center gap-1 font-normal normal-case tracking-normal"
-                  onClick={onReset}
-                >
-                  <RotateCcw size={11} /> Reset
-                </button>
+                <span className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    className="text-primary hover:text-primary/80 inline-flex items-center gap-1 px-1 font-normal normal-case tracking-normal"
+                    onClick={onReset}
+                  >
+                    <RotateCcw size={11} /> Reset
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost text-muted-foreground hover:text-foreground h-7 w-7 justify-center p-0"
+                    onClick={() => setOpen(false)}
+                    aria-label="Close columns"
+                    title="Close"
+                  >
+                    <X size={15} />
+                  </button>
+                </span>
               </div>
               {columns.map((c) => (
                 <label

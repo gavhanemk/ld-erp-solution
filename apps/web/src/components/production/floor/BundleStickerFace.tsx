@@ -86,7 +86,8 @@ export function StickerFace({ b, data, layout }: { b: StickerPayload['bundles'][
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: '1.5mm' }}>
         <div style={{ flex: 'none' }}>
-          <QrCode text={stickerLink(data.linkAddress, b.code)} size={big ? '15mm' : '10mm'} />
+          {/* Two squares of white round it, the box a little larger so the code itself keeps its size (28 Dec 2026). */}
+          <QrCode text={stickerLink(data.linkAddress, b.code)} size={big ? '16mm' : '10.7mm'} margin={2} />
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
           <Barcode text={b.code} height={big ? '11mm' : '7mm'} />
