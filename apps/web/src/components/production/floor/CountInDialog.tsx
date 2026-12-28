@@ -108,7 +108,7 @@ export function CountInDialog({
   // Who received for the step (R37), the bundles scanned (R20–R23), and why pieces are damaged or short (§4.4).
   // On our floor it starts with the contractor the bundles were given to, else the one at the stage they came from;
   // changed here if somebody else took them (28 Dec 2026, the owner).
-  const [contractorId, setContractorId] = useState(transfer.vendor ? '' : (transfer.contractor?.id ?? transfer.wipEvents?.[0]?.contractor?.id ?? ''))
+  const [contractorId, setContractorId] = useState(transfer.vendor ? '' : (transfer.contractor?.id ?? transfer.wipEvents?.find((e) => e.type === 'DISPATCH')?.contractor?.id ?? ''))
   const [scanned, setScanned] = useState<Set<string>>(new Set())
   // How each bundle was added — scanned, picked on the screen, typed — saved with it (24 Dec 2026).
   const added = useAddedHow()

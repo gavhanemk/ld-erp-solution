@@ -70,7 +70,7 @@ import { settleTrims } from '../services/sticker/trimSettle.service'
 import { MAX_FILE_BYTES, signedDownloadUrl, signedUploadUrl, statObject, storagePathFor } from '../lib/storage'
 import { NOT_YOUR_STEP } from '../services/sticker/scope'
 import { stickerAddress } from '../services/sticker/site'
-import { SENT_BY } from '../services/sticker/floorCapture'
+import { CARD_CONTRACTORS } from '../services/sticker/floorCapture'
 import type { NextFunction, Response } from 'express'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
 
@@ -279,8 +279,8 @@ const transferInclude = {
   vendor: { select: { id: true, name: true, gstin: true, address: true, city: true, state: true, stateCode: true } },
   /** On our floor: who the bundles were given to (docs/16 §22.3). */
   contractor: { select: { id: true, code: true, name: true } },
-  /** The contractor at the stage they came from: the receive starts with them when nobody was given them (28 Dec 2026). */
-  wipEvents: SENT_BY,
+  /** The contractors named when sent and when received: the receive and the next send start with them (28 Dec 2026). */
+  wipEvents: CARD_CONTRACTORS,
   jobWorkOrder: { select: { id: true, orderNumber: true, rate: true, rateBasis: true, stitchesPerPiece: true } },
   jobCard: {
     select: {

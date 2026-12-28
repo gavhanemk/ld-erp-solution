@@ -36,11 +36,12 @@ export const captureFields = {
 /** What to select of a floor event to say who did it (spread into a select). */
 export const CONTRACTOR_SELECT = { contractor: { select: { code: true, name: true } }, contractorSource: true } as const
 
-/** Of a transfer card: its send, for the contractor at the stage it came from (28 Dec 2026). */
-export const SENT_BY = {
-  where: { type: 'DISPATCH', reversedAt: null, contractorId: { not: null } },
-  take: 1,
-  select: { contractor: { select: { id: true, name: true } } },
+/** Of a transfer card: its send and its receipts, newest first, for the contractor named at each end (28 Dec 2026). */
+export const CARD_CONTRACTORS = {
+  where: { type: { in: ['DISPATCH', 'RECEIVE'] }, reversedAt: null, contractorId: { not: null } },
+  orderBy: { createdAt: 'desc' },
+  take: 10,
+  select: { type: true, contractor: { select: { id: true, name: true } } },
 } satisfies Prisma.ProcessTransfer$wipEventsArgs
 
 /** Contractor sources that somebody confirmed: their own login, a supervisor's pick, a card they signed (docs/16 §22). */

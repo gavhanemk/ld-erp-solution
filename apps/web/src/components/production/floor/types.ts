@@ -162,8 +162,8 @@ export interface FlowTransfer {
   vendor: { id: string; name: string } | null
   /** On our floor: who the bundles were given to when sent (docs/16 §22.3). */
   contractor?: { id: string; code: string; name: string } | null
-  /** Its send: the contractor at the stage it came from, if one was named (28 Dec 2026). */
-  wipEvents?: Array<{ contractor: { id: string; name: string } | null }>
+  /** Its send and receipts, newest first: the contractor named at each end (28 Dec 2026). */
+  wipEvents?: Array<{ type: 'DISPATCH' | 'RECEIVE'; contractor: { id: string; name: string } | null }>
   jobWorkOrder: { id: string; orderNumber: string } | null
   lines: TransferLine[]
 }

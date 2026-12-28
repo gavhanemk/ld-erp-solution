@@ -109,8 +109,13 @@ export function SendOnDialog({
   onSaved: (message: string, transferId: string) => void
 }) {
   const from = flow.steps.find((s) => s.id === fromStepId)!
-  // Who sends (R37) and the bundles scanned onto the card (R20–R23).
-  const [contractorId, setContractorId] = useState('')
+  // Who sends (R37) and the bundles scanned onto the card (R20–R23). It starts with who took the bundles in here — the
+  // contractor named on the newest card received at this stage, else the one it was given to — else the stage's
+  // routing contractor; changed here if somebody else did the work (28 Dec 2026, the owner).
+  const cameIn = flow.transfers.find((t) => t.toStep.id === from.id && !t.vendor && t.status !== 'CANCELLED' && t.status !== 'DISPATCHED')
+  const [contractorId, setContractorId] = useState(
+    cameIn?.wipEvents?.find((e) => e.type === 'RECEIVE')?.contractor?.id ?? cameIn?.contractor?.id ?? from.contractor?.id ?? '',
+  )
   const [scanned, setScanned] = useState<Set<string>>(new Set())
   // How each bundle was added — scanned, picked on the screen, typed — saved with it (24 Dec 2026).
   const added = useAddedHow()
