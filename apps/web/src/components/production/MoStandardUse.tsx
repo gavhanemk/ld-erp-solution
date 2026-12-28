@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { Loader2, Ruler } from 'lucide-react'
+import { Layers, Loader2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
@@ -9,11 +9,11 @@ import { Dot } from '@/components/purchase/VariantChips'
 import { categoryIcon, itemShade, type ShadeFields } from '@/lib/items'
 
 /**
- * Standard use by colour (colour-wise BOM, 21 Dec 2026; redesigned 26 Dec
+ * BOM by colour (colour-wise BOM, 21 Dec 2026; redesigned 26 and 28 Dec
  * 2026): what each colour of an MO should use by its own BOM lines — the
  * common ones and its own — at the quantity a piece, for the pieces planned
- * and the pieces cut so far. Read only, to set beside what the store issued
- * and the floor cut.
+ * and the pieces cut so far. One tab a colour, one table for the colour
+ * picked. Read only, to set beside what the store issued and the floor cut.
  */
 
 interface Material extends ShadeFields {
@@ -68,104 +68,141 @@ function groupByCategory(materials: Material[]): Array<{ name: string; materials
   return order.map((name) => ({ name, materials: by.get(name)! }))
 }
 
-function ColourCard({ c }: { c: ColourUse }) {
-  const groups = useMemo(() => groupByCategory(c.materials), [c.materials])
+/** The colour's cut and wastage, beside the section's title. */
+function Figures({ c }: { c: ColourUse }) {
   const cutPct = c.planned > 0 ? Math.min(100, Math.round((c.cut / c.planned) * 100)) : 0
   const overWastage = c.plannedWastagePercent != null && c.actualWastagePercent != null && c.actualWastagePercent > c.plannedWastagePercent + 0.5
-
   return (
-    <div className="border-border overflow-hidden rounded-xl border" data-colour-use={c.colour}>
-      <div className="bg-secondary/40 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-border px-4 py-3">
-        <div className="flex items-center gap-2.5">
-          <Dot name={c.colour} />
-          <div>
-            <p className="text-foreground text-sm font-semibold leading-tight">{c.colour}</p>
-            <p className="text-muted-foreground text-xs">
-              {c.style}
-              {c.bomVersion ? ` · BOM v${c.bomVersion}` : ' · no BOM yet'}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-6">
-          <div className="min-w-[150px]">
-            <div className="flex items-baseline justify-between gap-3 text-xs">
-              <span className="text-muted-foreground">Cut</span>
-              <span className="text-foreground font-medium tabular-nums">
-                {c.cut.toLocaleString('en-IN')} <span className="text-muted-foreground font-normal">of {c.planned.toLocaleString('en-IN')}</span>
-              </span>
-            </div>
-            <div className="bg-secondary mt-1.5 h-1.5 w-36 overflow-hidden rounded-full">
-              <div className="bg-primary h-full rounded-full transition-[width]" style={{ width: `${cutPct}%` }} />
-            </div>
-          </div>
-
-          {c.plannedWastagePercent != null && (
-            <div
-              className="flex items-center gap-1.5"
-              title="This colour's fabric: the BOM's own wastage%, against what cutting has actually wasted so far"
-            >
-              <span className="text-muted-foreground text-xs">Wastage</span>
-              <span className="badge-neutral">{pct(c.plannedWastagePercent)} planned</span>
-              {c.actualWastagePercent != null && (
-                <span className={overWastage ? 'badge-warning' : 'badge-success'}>{pct(c.actualWastagePercent)} actual</span>
-              )}
-            </div>
-          )}
-        </div>
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-2" data-colour-figures>
+      <div className="flex items-center gap-2 text-xs">
+        <span className="text-muted-foreground">Cut</span>
+        <span className="text-foreground font-semibold tabular-nums">
+          {c.cut.toLocaleString('en-IN')} <span className="text-muted-foreground font-normal">of {c.planned.toLocaleString('en-IN')}</span>
+        </span>
+        <span className="bg-secondary h-1.5 w-20 overflow-hidden rounded-full" aria-hidden>
+          <span className="bg-primary block h-full rounded-full transition-[width]" style={{ width: `${cutPct}%` }} />
+        </span>
       </div>
-
-      {c.materials.length === 0 ? (
-        <p className="text-muted-foreground px-4 py-3 text-xs">No approved BOM on this colour yet, so there is nothing to work out.</p>
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="data-table w-full min-w-[640px]">
-            <thead>
-              <tr>
-                <th>Material</th>
-                <th style={{ textAlign: 'right' }}>A piece</th>
-                <th style={{ textAlign: 'right' }}>For {c.planned.toLocaleString('en-IN')} planned</th>
-                <th style={{ textAlign: 'right' }}>For {c.cut.toLocaleString('en-IN')} cut</th>
-              </tr>
-            </thead>
-            {groups.map((g) => {
-              const Icon = categoryIcon(g.name)
-              return (
-                <tbody key={g.name} className="border-border border-t-2">
-                  <tr className="bg-secondary/30">
-                    <td colSpan={4} className="px-3 py-1.5">
-                      <span className="text-muted-foreground inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wide uppercase">
-                        <Icon size={12} aria-hidden /> {g.name}
-                        <span className="font-normal normal-case">· {g.materials.length}</span>
-                      </span>
-                    </td>
-                  </tr>
-                  {g.materials.map((m) => (
-                    <tr key={m.itemId}>
-                      <td>
-                        <span className="font-mono text-xs">{m.code}</span> <span className="text-xs">{m.name}</span>
-                        {m.own && (
-                          <span className="bg-primary/10 text-primary ml-1.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold">{c.colour}&apos;s own</span>
-                        )}
-                        {itemShade(m) && <span className="text-muted-foreground block text-[11px]">{itemShade(m)}</span>}
-                      </td>
-                      <td className="text-right text-xs tabular-nums">
-                        {each(m.perPiece)} {m.uom}
-                      </td>
-                      <td className="text-right text-xs tabular-nums">
-                        {amount(m.planned, m.places)} {m.uom}
-                      </td>
-                      <td className={cn('text-right text-xs tabular-nums', !c.cut && 'text-muted-foreground')}>
-                        {c.cut ? `${amount(m.cut, m.places)} ${m.uom ?? ''}` : '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              )
-            })}
-          </table>
+      {c.plannedWastagePercent != null && (
+        <div className="flex items-center gap-1.5" title="This colour's fabric: the BOM's wastage, against what cutting has wasted so far">
+          <span className="text-muted-foreground text-xs">Wastage</span>
+          <span className="badge-neutral">{pct(c.plannedWastagePercent)} planned</span>
+          {c.actualWastagePercent != null && <span className={overWastage ? 'badge-warning' : 'badge-success'}>{pct(c.actualWastagePercent)} actual</span>}
         </div>
       )}
+    </div>
+  )
+}
+
+/** One table for the colour picked: its materials under their groups, a piece, for the pieces planned and cut. */
+function ColourTable({ c }: { c: ColourUse }) {
+  const groups = useMemo(() => groupByCategory(c.materials), [c.materials])
+  const own = c.materials.filter((m) => m.own).length
+  if (c.materials.length === 0) {
+    return (
+      <p className="border-border text-muted-foreground rounded-lg border border-dashed px-4 py-6 text-center text-sm">
+        {c.colour} has no approved BOM yet, so there is nothing to show.
+      </p>
+    )
+  }
+  return (
+    <div className="border-border overflow-hidden rounded-lg border" data-colour-use={c.colour}>
+      <div className="hidden overflow-x-auto md:block">
+        <table className="w-full min-w-[640px] text-sm">
+          <thead className="bg-secondary text-muted-foreground text-xs uppercase tracking-wide">
+            <tr>
+              <th className="px-4 py-2.5 text-left font-semibold">Material</th>
+              <th className="w-36 px-4 py-2.5 text-right font-semibold">A piece</th>
+              <th className="w-44 px-4 py-2.5 text-right font-semibold">For {c.planned.toLocaleString('en-IN')} planned</th>
+              <th className="w-44 px-4 py-2.5 text-right font-semibold">For {c.cut.toLocaleString('en-IN')} cut</th>
+            </tr>
+          </thead>
+          {groups.map((g) => {
+            const Icon = categoryIcon(g.name)
+            return (
+              <tbody key={g.name}>
+                <tr className="border-border bg-secondary/40 border-t">
+                  <td colSpan={4} className="px-4 py-1.5">
+                    <span className="text-muted-foreground inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide">
+                      <Icon size={12} aria-hidden /> {g.name}
+                    </span>
+                  </td>
+                </tr>
+                {g.materials.map((m) => (
+                  <tr key={m.itemId} className="border-border hover:bg-secondary/20 border-t">
+                    <td className="px-4 py-2.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="text-foreground font-mono text-xs font-semibold">{m.code}</span>
+                        <span className="text-foreground text-sm">{m.name}</span>
+                        {m.own && <span className="bg-primary/10 text-primary rounded-full px-2 py-0.5 text-[10px] font-semibold">{c.colour} only</span>}
+                      </div>
+                      {itemShade(m) && <div className="text-muted-foreground mt-0.5 text-xs">{itemShade(m)}</div>}
+                    </td>
+                    <td className="px-4 py-2.5 text-right">
+                      <span className="bg-primary/5 text-foreground inline-block rounded-md px-2 py-0.5 text-sm font-medium tabular-nums">
+                        {each(m.perPiece)} {m.uom}
+                      </span>
+                    </td>
+                    <td className="text-foreground px-4 py-2.5 text-right tabular-nums">
+                      {amount(m.planned, m.places)} {m.uom}
+                    </td>
+                    <td className={cn('px-4 py-2.5 text-right tabular-nums', c.cut ? 'text-foreground' : 'text-muted-foreground')}>
+                      {c.cut ? `${amount(m.cut, m.places)} ${m.uom ?? ''}` : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            )
+          })}
+        </table>
+      </div>
+      {/* On a phone: a card a material, its three figures under it. */}
+      <div className="md:hidden">
+        {groups.map((g) => {
+          const Icon = categoryIcon(g.name)
+          return (
+            <div key={g.name}>
+              <p className="border-border bg-secondary/40 text-muted-foreground flex items-center gap-1.5 border-t px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide first:border-t-0">
+                <Icon size={12} aria-hidden /> {g.name}
+              </p>
+              {g.materials.map((m) => (
+                <div key={m.itemId} className="border-border border-t px-3 py-2.5">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span className="text-foreground font-mono text-xs font-semibold">{m.code}</span>
+                    <span className="text-foreground text-sm">{m.name}</span>
+                    {m.own && <span className="bg-primary/10 text-primary rounded-full px-2 py-0.5 text-[10px] font-semibold">{c.colour} only</span>}
+                  </div>
+                  {itemShade(m) && <div className="text-muted-foreground mt-0.5 text-xs">{itemShade(m)}</div>}
+                  <div className="mt-2 grid grid-cols-3 gap-2 text-center">
+                    {(
+                      [
+                        ['A piece', `${each(m.perPiece)} ${m.uom ?? ''}`],
+                        [`${c.planned.toLocaleString('en-IN')} planned`, `${amount(m.planned, m.places)} ${m.uom ?? ''}`],
+                        [`${c.cut.toLocaleString('en-IN')} cut`, c.cut ? `${amount(m.cut, m.places)} ${m.uom ?? ''}` : '—'],
+                      ] as const
+                    ).map(([label, value]) => (
+                      <div key={label} className="bg-secondary/50 rounded-md px-1 py-1.5">
+                        <div className="text-foreground text-sm font-semibold tabular-nums">{value}</div>
+                        <div className="text-muted-foreground text-[11px]">{label}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
+        })}
+      </div>
+      <div className="border-border bg-secondary/30 text-muted-foreground flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-xs">
+        <span>
+          {c.materials.length} {c.materials.length === 1 ? 'material' : 'materials'}
+          {own > 0 ? ` · ${own} for ${c.colour} only, the rest common to every colour` : ' · all common to every colour'}
+        </span>
+        <span>
+          {c.style}
+          {c.bomVersion ? ` · BOM v${c.bomVersion}` : ' · no BOM yet'}
+        </span>
+      </div>
     </div>
   )
 }
@@ -173,6 +210,7 @@ function ColourCard({ c }: { c: ColourUse }) {
 export function MoStandardUse({ moId }: { moId: string }) {
   const [rows, setRows] = useState<ColourUse[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [picked, setPicked] = useState<string | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -180,30 +218,56 @@ export function MoStandardUse({ moId }: { moId: string }) {
     setError(null)
     api
       .get<{ data: ColourUse[] }>(`/production/orders/${moId}/standard-use`)
-      .then((res) => alive && setRows(res.data))
+      .then((res) => {
+        if (!alive) return
+        setRows(res.data)
+        setPicked((was) => (res.data.some((c) => c.lineId === was) ? was : (res.data[0]?.lineId ?? null)))
+      })
       .catch((err) => alive && setError(err instanceof ApiError ? err.message : 'Could not work out the standard use.'))
     return () => {
       alive = false
     }
   }, [moId])
 
+  const c = rows?.find((r) => r.lineId === picked) ?? rows?.[0] ?? null
+
   return (
-    <Section icon={Ruler} title="Standard use by colour">
-      <p className="text-muted-foreground mb-3 text-xs">
-        What each colour&apos;s BOM says it uses: its quantity a piece, for the pieces planned and for the pieces cut so far, size by size where the BOM gives
-        a size its own quantity. A colour&apos;s own material is marked; the rest is common to every colour.
-      </p>
+    <Section icon={Layers} title="BOM by colour" actions={c ? <Figures c={c} /> : undefined}>
       {error ? (
         <p className="warn-text text-sm">{error}</p>
       ) : !rows ? (
         <p className="text-muted-foreground flex items-center gap-2 text-sm">
           <Loader2 size={14} className="animate-spin" /> Working it out…
         </p>
+      ) : rows.length === 0 ? (
+        <p className="text-muted-foreground text-sm">No colours on this order.</p>
       ) : (
-        <div className="space-y-4">
-          {rows.map((c) => (
-            <ColourCard key={c.lineId} c={c} />
-          ))}
+        <div className="space-y-3">
+          {/* One tab a colour, side by side; the table below is the colour picked. */}
+          <div className="flex flex-wrap gap-2" role="tablist" aria-label="Colours">
+            {rows.map((r) => {
+              const on = r.lineId === c?.lineId
+              return (
+                <button
+                  key={r.lineId}
+                  type="button"
+                  role="tab"
+                  aria-selected={on}
+                  onClick={() => setPicked(r.lineId)}
+                  className={cn(
+                    'flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm transition-colors',
+                    on ? 'border-primary bg-primary/10 text-primary font-semibold shadow-sm' : 'border-border bg-card text-foreground hover:border-primary/40',
+                  )}
+                  data-colour-tab={r.colour}
+                >
+                  <Dot name={r.colour} />
+                  {r.colour}
+                  <span className={cn('text-xs tabular-nums', on ? 'text-primary/80' : 'text-muted-foreground')}>{r.planned.toLocaleString('en-IN')}</span>
+                </button>
+              )
+            })}
+          </div>
+          {c && <ColourTable c={c} />}
         </div>
       )}
     </Section>

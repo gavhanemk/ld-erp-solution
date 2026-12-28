@@ -988,7 +988,7 @@ export function ManufacturingOrderDetailDialog({
                         ['required', 'Materials required'],
                         ['requisitions', 'Requisition status'],
                         // Each colour's materials at its BOM's quantities (21 Dec 2026).
-                        ['colour', 'Standard use by colour'],
+                        ['colour', 'BOM by colour'],
                       ] as const
                     ).map(([key, label]) => (
                       <button
