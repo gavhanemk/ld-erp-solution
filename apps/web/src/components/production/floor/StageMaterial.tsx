@@ -1,10 +1,11 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Package } from 'lucide-react'
+import { AlertTriangle, Boxes, CheckCircle2, ClipboardList, ExternalLink, Package } from 'lucide-react'
 import { api, can } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
 import type { MaterialItem, MaterialReady, StageMaterial } from './types'
 
 /*
@@ -167,138 +168,263 @@ export function MaterialGate({
   )
 }
 
+/** An item's own word: issued in full, part issued, not issued, or brought by the contractor. */
+function itemStatus(i: MaterialItem): { label: string; cls: string } {
+  if (!i.mustIssue) return { label: 'Contractor brings', cls: 'badge-neutral' }
+  if (i.covers >= i.forPieces && i.used <= i.ready + 1e-6) return { label: 'Issued', cls: 'badge-success' }
+  if (i.issued + (i.handedOver ?? 0) > 1e-9) return { label: 'Part issued', cls: 'badge-warning' }
+  return { label: 'Not issued', cls: 'badge-danger' }
+}
+
+/** A quantity with its unit beside it, the unit quieter. */
+function Qty({ v, unit, tone }: { v: number; unit: string | null; tone?: string }) {
+  return (
+    <span className={tone}>
+      {n(v)}
+      {unit && (
+        <span className="text-muted-foreground text-xs font-normal">
+          {' '}
+          {unit}
+        </span>
+      )}
+    </span>
+  )
+}
+
+/** The stage's items, in the purchase windows' table look (28 Dec 2026, the owner). */
 function ItemTable({ items, outside }: { items: MaterialItem[]; outside: boolean }) {
   // Returned, given out and handed over only when something was (most orders have none).
   const returned = !outside && items.some((i) => i.returned > 1e-9)
   const givenOut = !outside && items.some((i) => i.givenOut > 1e-9)
   const handed = !outside && items.some((i) => Math.abs(i.handedOver ?? 0) > 1e-9)
+  const extra = [returned, givenOut, handed].filter(Boolean).length
+  const issuedInFull = items.filter((i) => itemStatus(i).label === 'Issued').length
+  const leastCover = items.filter((i) => i.mustIssue).reduce((m, i) => Math.min(m, i.covers), Infinity)
   return (
-    <div className="border-border overflow-x-auto rounded-lg border">
-      <table className="w-full min-w-[560px] text-sm">
-        <thead className="bg-secondary text-muted-foreground text-xs uppercase tracking-wide">
+    <>
+    <div className="border-border hidden overflow-x-auto rounded-lg border md:block">
+      <table className="sheet-table w-full table-fixed text-sm tabular-nums" style={{ minWidth: 680 + extra * 90 }}>
+        <colgroup>
+          <col />
+          <col className="w-[11%]" />
+          <col className="w-[13%]" />
+          <col className="w-[12%]" />
+          {returned && <col className="w-[10%]" />}
+          {givenOut && <col className="w-[10%]" />}
+          {handed && <col className="w-[10%]" />}
+          <col className="w-[13%]" />
+          <col className="w-[12%]" />
+          <col className="w-[15%]" />
+        </colgroup>
+        <thead className="bg-secondary/60 text-muted-foreground text-[11px] uppercase tracking-wide">
           <tr>
-            <th className="px-4 py-2.5 text-left font-semibold">Item</th>
-            <th className="px-4 py-2.5 text-right font-semibold">Per piece</th>
-            <th className="px-4 py-2.5 text-right font-semibold">Needed</th>
-            <th className="px-4 py-2.5 text-right font-semibold">{outside ? 'Given' : 'Issued'}</th>
-            {returned && <th className="px-4 py-2.5 text-right font-semibold">Returned</th>}
-            {givenOut && <th className="px-4 py-2.5 text-right font-semibold">Given out</th>}
-            {handed && <th className="px-4 py-2.5 text-right font-semibold">Handed over</th>}
-            <th className="px-4 py-2.5 text-right font-semibold">To issue</th>
-            <th className="px-4 py-2.5 text-right font-semibold">Enough for</th>
+            <th className="px-3 py-2.5 text-left font-semibold">Item</th>
+            <th className="px-3 py-2.5 text-right font-semibold">Per piece</th>
+            <th className="px-3 py-2.5 text-right font-semibold">Needed</th>
+            <th className="px-3 py-2.5 text-right font-semibold">{outside ? 'Given' : 'Issued'}</th>
+            {returned && <th className="px-3 py-2.5 text-right font-semibold">Returned</th>}
+            {givenOut && <th className="px-3 py-2.5 text-right font-semibold">Given out</th>}
+            {handed && <th className="px-3 py-2.5 text-right font-semibold">Handed over</th>}
+            <th className="px-3 py-2.5 text-right font-semibold">To issue</th>
+            <th className="px-3 py-2.5 text-right font-semibold">Enough for</th>
+            <th className="px-3 py-2.5 text-left font-semibold">Status</th>
           </tr>
         </thead>
         <tbody>
           {items.map((i) => {
-            const u = i.unit ? ` ${i.unit}` : ''
-            const short = i.mustIssue && (i.covers < i.forPieces || i.used > i.ready + 1e-6)
             const toIssue = i.mustIssue ? Math.max(0, i.needed - i.ready) : 0
+            const st = itemStatus(i)
+            const short = i.mustIssue && i.covers < i.forPieces
             return (
               <tr key={i.itemId} className="border-border hover:bg-secondary/20 border-t" data-material-item={i.code}>
-                <td className="px-4 py-2.5">
-                  <div className="text-foreground font-medium">{i.name}</div>
-                  <div className="text-muted-foreground text-xs">
-                    {i.code}
-                    {!i.mustIssue && ' · brought by the contractor'}
-                  </div>
+                <td className="px-3 py-2.5">
+                  <div className="text-foreground truncate font-semibold">{i.name}</div>
+                  <div className="text-muted-foreground truncate font-mono text-[11px]">{i.code}</div>
                 </td>
-                <td className="px-4 py-2.5 text-right tabular-nums">
-                  {n(i.perPiece)}
-                  {u}
+                <td className="px-3 py-2.5 text-right">
+                  <Qty v={i.perPiece} unit={i.unit} />
                 </td>
-                <td className="px-4 py-2.5 text-right tabular-nums">
-                  {n(i.needed)}
-                  {u}
+                <td className="text-foreground px-3 py-2.5 text-right font-medium">
+                  <Qty v={i.needed} unit={i.unit} />
                 </td>
-                <td className="px-4 py-2.5 text-right tabular-nums">
-                  {n(outside ? i.ready : i.issued)}
-                  {u}
+                <td className="px-3 py-2.5 text-right">
+                  <Qty v={outside ? i.ready : i.issued} unit={i.unit} />
                 </td>
-                {returned && <td className="px-4 py-2.5 text-right tabular-nums">{n(i.returned)}</td>}
-                {givenOut && <td className="px-4 py-2.5 text-right tabular-nums">{n(i.givenOut)}</td>}
-                {handed && <td className="px-4 py-2.5 text-right tabular-nums">{i.handedOver > 0 ? `+${n(i.handedOver)}` : n(i.handedOver)}</td>}
-                <td className={cn('px-4 py-2.5 text-right tabular-nums', toIssue > 1e-9 ? 'warn-text font-medium' : 'text-muted-foreground')}>
-                  {i.mustIssue ? (toIssue > 1e-9 ? `${n(Math.round(toIssue * 1000) / 1000)}${u}` : '—') : '—'}
+                {returned && <td className="px-3 py-2.5 text-right">{n(i.returned)}</td>}
+                {givenOut && <td className="px-3 py-2.5 text-right">{n(i.givenOut)}</td>}
+                {handed && <td className="px-3 py-2.5 text-right">{i.handedOver > 0 ? `+${n(i.handedOver)}` : n(i.handedOver)}</td>}
+                <td className="px-3 py-2.5 text-right font-medium">
+                  {toIssue > 1e-9 ? <Qty v={Math.round(toIssue * 1000) / 1000} unit={i.unit} tone="warn-text" /> : <span className="text-muted-foreground">—</span>}
                 </td>
-                <td className={cn('px-4 py-2.5 text-right font-semibold tabular-nums', short ? 'warn-text' : 'text-emerald-600')}>{i.mustIssue ? pcs(i.covers) : '—'}</td>
+                <td className={cn('px-3 py-2.5 text-right font-semibold', short ? 'warn-text' : 'text-emerald-600')}>{i.mustIssue ? pcs(i.covers) : '—'}</td>
+                <td className="px-3 py-2.5">
+                  <span className={`badge ${st.cls} whitespace-nowrap`}>{st.label}</span>
+                </td>
               </tr>
             )
           })}
         </tbody>
+        <tfoot>
+          <tr className="border-border bg-secondary/40 border-t">
+            <td className="text-foreground px-3 py-2 font-semibold" colSpan={4 + extra}>
+              {items.length} {items.length === 1 ? 'item' : 'items'}
+              <span className="text-muted-foreground font-normal"> · {issuedInFull} issued in full</span>
+            </td>
+            <td className="text-muted-foreground px-3 py-2 text-right text-xs">Stage ready for</td>
+            <td className="text-foreground px-3 py-2 text-right font-semibold">{Number.isFinite(leastCover) ? pcs(leastCover) : '—'}</td>
+            <td />
+          </tr>
+        </tfoot>
       </table>
     </div>
+    {/* On a phone: a card an item, its figures under it. */}
+    <ul className="space-y-2 md:hidden">
+      {items.map((i) => {
+        const toIssue = i.mustIssue ? Math.max(0, i.needed - i.ready) : 0
+        const st = itemStatus(i)
+        return (
+          <li key={i.itemId} className="border-border rounded-lg border p-3" data-material-card={i.code}>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-foreground truncate font-semibold">{i.name}</div>
+                <div className="text-muted-foreground font-mono text-[11px] break-words">
+                  {i.code} · {n(i.perPiece)}
+                  {i.unit ? ` ${i.unit}` : ''} a piece
+                </div>
+              </div>
+              <span className={`badge ${st.cls} shrink-0 whitespace-nowrap`}>{st.label}</span>
+            </div>
+            <div className="mt-2 grid grid-cols-4 gap-1.5 text-center text-sm tabular-nums">
+              {(
+                [
+                  ['Needed', i.needed, ''],
+                  [outside ? 'Given' : 'Issued', outside ? i.ready : i.issued, ''],
+                  ['To issue', toIssue, toIssue > 1e-9 ? 'warn-text' : 'text-muted-foreground'],
+                ] as const
+              ).map(([label, v, tone]) => (
+                <div key={label} className="bg-secondary/50 rounded-md px-1 py-1.5">
+                  <div className={cn('font-semibold', tone)}>{n(Math.round(v * 1000) / 1000)}</div>
+                  <div className="text-muted-foreground text-[10px]">{label}</div>
+                </div>
+              ))}
+              <div className="bg-secondary/50 rounded-md px-1 py-1.5">
+                <div className={cn('font-semibold', i.mustIssue && i.covers < i.forPieces ? 'warn-text' : 'text-emerald-600')}>{i.mustIssue ? n(i.covers) : '—'}</div>
+                <div className="text-muted-foreground text-[10px]">Enough for</div>
+              </div>
+            </div>
+          </li>
+        )
+      })}
+    </ul>
+    </>
   )
 }
 
-/** One figure on the window's strip. */
-function Figure({ label, value, tone }: { label: string; value: string; tone?: 'ok' | 'warn' }) {
+/** One fact in the summary: a quiet label over its value. */
+function Fact({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="border-border bg-card min-w-0 rounded-lg border px-3.5 py-2.5">
-      <p className="text-muted-foreground truncate text-[11px] font-medium uppercase tracking-wide">{label}</p>
-      <p className={cn('mt-0.5 truncate text-base font-semibold tabular-nums', tone === 'ok' ? 'text-emerald-600' : tone === 'warn' ? 'warn-text' : 'text-foreground')}>{value}</p>
+    <div className="min-w-0">
+      <p className="text-muted-foreground text-[11px] font-medium uppercase tracking-wide">{label}</p>
+      <div className="text-foreground mt-1 truncate text-base font-semibold tabular-nums">{children}</div>
     </div>
   )
 }
 
-/** The stage's material, item by item (rebuilt 28 Dec 2026): a strip of figures, the items, and one plain sentence. */
+/**
+ * The stage's material, item by item (rebuilt 28 Dec 2026, the owner: "structured professional elegant … as our
+ * other modules"): a summary, the items with a status each, one plain note, and the requisition a click away.
+ */
 export function StageMaterialDialog({ st, onClose }: { st: StageMaterial; onClose: () => void }) {
   const p = st.inHouse
   const mrs = requisitionsOf(p.items)
   const shortMrs = requisitionsOf(p.short)
   const status = statusOf(p)
   const full = status === 'Issued'
+  const cls = full ? 'badge-success' : status === 'Part issued' ? 'badge-warning' : 'badge-danger'
   return (
     <FormFrame
       icon={Package}
-      title={`${st.name} — material`}
-      subtitle={`For ${pcs(p.of)} · ${mrs.length ? mrs.join(', ') : 'no requisition raised yet'}`}
-      width="max-w-4xl"
+      title={`Material · ${st.name}`}
+      subtitle={`For ${pcs(p.of)}${mrs.length ? ` · ${mrs.join(', ')}` : ' · no requisition raised yet'}`}
+      width="max-w-5xl"
+      sheet
       primaryInHeader={false}
       primary={
         <button type="button" className="btn-primary" onClick={onClose}>
           Done
         </button>
       }
+      footer={
+        shortMrs[0] ? (
+          <a href={`/inventory/requisitions?q=${encodeURIComponent(shortMrs[0])}`} target="_blank" rel="noreferrer" className="btn-secondary">
+            <ExternalLink size={15} /> Open {shortMrs[0]}
+          </a>
+        ) : undefined
+      }
+      footerNote={full ? 'Everything is issued' : shortMrs.length ? 'The store issues it from Material Requisitions' : 'Raise a requisition from the order’s Materials'}
       onClose={onClose}
     >
-      <div className="space-y-4" data-stage-material-list>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <Figure label="Pieces" value={n(p.of)} />
-          <Figure label="Material ready for" value={pcs(p.readyFor)} tone={full ? 'ok' : 'warn'} />
-          <Figure label="Status" value={status} tone={full ? 'ok' : 'warn'} />
-          <Figure label="Requisition" value={mrs.length ? mrs.join(', ') : '—'} />
-        </div>
-        <ItemTable items={p.items} outside={false} />
-        <p className={cn('flex items-start gap-1.5 text-sm', full ? 'text-emerald-600' : 'warn-text')}>
-          {full ? <CheckCircle2 size={15} className="mt-0.5 shrink-0" /> : <AlertTriangle size={15} className="mt-0.5 shrink-0" />}
-          <span>
-            {full
-              ? `All of ${st.name}'s material is issued for ${pcs(p.of)}.`
-              : `${st.name} can record work for ${n(p.readyFor)} of ${pcs(p.of)}. ${
-                  shortMrs.length ? `The store has not issued ${shortMrs.join(', ')} in full yet.` : 'No requisition is raised for the rest yet.'
-                }`}
-          </span>
-        </p>
+      <div data-stage-material-list>
+        <Section icon={ClipboardList} title="Summary">
+          <div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
+            <Fact label="Pieces at this stage">{n(p.of)}</Fact>
+            <Fact label="Material ready for">
+              <span className={full ? 'text-emerald-600' : 'warn-text'}>{pcs(p.readyFor)}</span>
+            </Fact>
+            <Fact label="Status">
+              <span className={`badge ${cls}`}>{status}</span>
+            </Fact>
+            <Fact label="Requisition">
+              <span className="font-mono text-sm">{mrs.length ? mrs.join(', ') : '—'}</span>
+            </Fact>
+          </div>
+        </Section>
+
+        <Section icon={Boxes} title="Items">
+          <ItemTable items={p.items} outside={false} />
+          <div
+            className={cn(
+              'mt-3 flex items-start gap-2 rounded-lg border px-3 py-2.5 text-sm',
+              full ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700' : 'border-amber-500/40 bg-amber-500/10 warn-text',
+            )}
+          >
+            {full ? <CheckCircle2 size={16} className="mt-0.5 shrink-0" /> : <AlertTriangle size={16} className="mt-0.5 shrink-0" />}
+            <span>
+              {full ? (
+                <>All of {st.name}&apos;s material is issued for {pcs(p.of)}.</>
+              ) : (
+                <>
+                  <strong>
+                    {st.name} can record work for {n(p.readyFor)} of {pcs(p.of)}.
+                  </strong>{' '}
+                  {shortMrs.length ? `The store has not issued ${shortMrs.join(', ')} in full yet.` : 'No requisition is raised for the rest yet.'}
+                </>
+              )}
+            </span>
+          </div>
+        </Section>
+
         {st.units.map((u) => (
-          <div key={u.vendorId} className="space-y-2">
-            <p className="text-foreground text-sm font-semibold">
-              With {u.vendorName}: enough for {n(u.readyFor)} of {pcs(u.of)} sent there
+          <Section key={u.vendorId} icon={Boxes} title={`With ${u.vendorName}`}>
+            <p className="text-muted-foreground mb-2 text-xs">
+              Enough for {n(u.readyFor)} of {pcs(u.of)} sent there.
             </p>
             <ItemTable items={u.items} outside />
-          </div>
+          </Section>
         ))}
+
         {st.pending.length > 0 && (
-          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm" data-material-pending-list>
-            <p className="warn-text font-semibold">Worked without material</p>
-            <ul className="mt-1 space-y-0.5">
+          <Section icon={AlertTriangle} title="Worked without material">
+            <ul className="space-y-1 text-sm" data-material-pending-list>
               {st.pending.map((x) => (
                 <li key={x.id}>
-                  {x.itemName}: {n(x.shortQty)} short, for {pcs(x.pieces)} — {x.allowedBy ? `allowed by ${x.allowedBy}: "${x.reason}"` : x.reason}
+                  <span className="text-foreground font-medium">{x.itemName}</span>: {n(x.shortQty)} short, for {pcs(x.pieces)} —{' '}
+                  {x.allowedBy ? `allowed by ${x.allowedBy}: "${x.reason}"` : x.reason}
                 </li>
               ))}
             </ul>
             <p className="text-muted-foreground mt-1 text-xs">Clears by itself once the store issues the material.</p>
-          </div>
+          </Section>
         )}
       </div>
     </FormFrame>
