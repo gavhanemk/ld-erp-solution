@@ -18,11 +18,9 @@ import {
   Package,
   Printer,
   RefreshCw,
-  Search,
 } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
-import { SuggestInput, type Suggestion } from '@/components/ui/SuggestInput'
 import { ColumnsButton } from '@/components/tables/ColumnsButton'
 import { ScrollBothEnds } from '@/components/tables/ScrollBothEnds'
 import { useEscape } from '@/lib/useEscape'
@@ -303,8 +301,10 @@ export default function StyleCostingPage() {
   const [typed, setTyped] = useState({ so: '', mo: '' })
   const [data, setData] = useState<CostingRegister | null>(null)
   const [choices, setChoices] = useState<{ customers: Array<[string, string]>; colours: string[] }>({ customers: [], colours: [] })
-  // The SO and MO numbers the register holds under the other filters, offered as the boxes are typed in (28 Dec 2026).
-  const [numbers, setNumbers] = useState<{ sos: Suggestion[]; mos: Suggestion[] }>({ sos: [], mos: [] })
+  // The SO and MO numbers the register holds under the other filters: the two pickers' lists, searched as typed, like
+  // Style and Customer (28 Dec 2026, the owner).
+  type NumberChoice = { value: string; label: string }
+  const [numbers, setNumbers] = useState<{ sos: NumberChoice[]; mos: NumberChoice[] }>({ sos: [], mos: [] })
   const [loading, setLoading] = useState(false)
   // How the report is worked out: a window, one click away however long the table grows.
   const [showHelp, setShowHelp] = useState(false)
@@ -406,17 +406,16 @@ export default function StyleCostingPage() {
     try {
       const r = await api.get<{ data: CostingRegister }>(`/production/style-costing/register${qs ? `?${qs}` : ''}`)
       setData(r.data)
-      // The numbers offered: taken while no SO or MO number narrows the register, so the list follows the other filters.
-      if (!typed.so && !typed.mo) {
-        const sos = new Map<string, string>()
-        const mos = new Map<string, string>()
-        for (const row of r.data.rows) {
-          if (row.soNumber && !sos.has(row.soNumber)) sos.set(row.soNumber, row.customer)
-          if (!mos.has(row.moNumber)) mos.set(row.moNumber, [row.styleCode, row.soNumber, row.customer].filter(Boolean).join(' · '))
-        }
-        const list = (m: Map<string, string>) => [...m.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([value, label]) => ({ value, label }))
-        setNumbers({ sos: list(sos), mos: list(mos) })
+      // The numbers offered follow the other filters: the SOs taken while no SO is picked, the MOs while no MO is —
+      // so an SO picked narrows the MOs to its own.
+      const sos = new Map<string, string>()
+      const mos = new Map<string, string>()
+      for (const row of r.data.rows) {
+        if (row.soNumber && !sos.has(row.soNumber)) sos.set(row.soNumber, row.customer)
+        if (!mos.has(row.moNumber)) mos.set(row.moNumber, [row.styleCode, row.soNumber, row.customer].filter(Boolean).join(' · '))
       }
+      const list = (m: Map<string, string>) => [...m.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([value, label]) => ({ value, label }))
+      setNumbers((n) => ({ sos: typed.so ? n.sos : list(sos), mos: typed.mo ? n.mos : list(mos) }))
       // The pickers offer what the register holds, taken while no customer or colour narrows it.
       if (!customerId && !colour) {
         const customers = new Map<string, string>()
@@ -641,20 +640,27 @@ export default function StyleCostingPage() {
               ))}
             </SmartSelect>
           </label>
-          <label className="block w-full sm:w-auto sm:flex-[1_1_6.5rem]">
+          <label className="block w-full sm:w-auto sm:flex-[1.1_1_9rem]">
             <span className="form-label">SO No.</span>
-            {/* Type a part of it: the orders that match drop down, with their customer (28 Dec 2026, the owner). */}
-            <span className="relative block">
-              <Search size={14} className="text-muted-foreground pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2" />
-              <SuggestInput className="form-input h-9 w-full pl-8" placeholder="SO no." value={soQuery} onValueChange={setSoQuery} suggestions={numbers.sos} aria-label="SO number" />
-            </span>
+            <SmartSelect className="form-input h-9" value={soQuery} onChange={(e) => setSoQuery(e.target.value)} aria-label="SO number">
+              <option value="">All SOs</option>
+              {numbers.sos.map((o) => (
+                <option key={o.value} value={o.value} data-sub={o.label}>
+                  {o.value}
+                </option>
+              ))}
+            </SmartSelect>
           </label>
-          <label className="block w-full sm:w-auto sm:flex-[1_1_6.5rem]">
+          <label className="block w-full sm:w-auto sm:flex-[1.1_1_9rem]">
             <span className="form-label">MO No.</span>
-            <span className="relative block">
-              <Search size={14} className="text-muted-foreground pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2" />
-              <SuggestInput className="form-input h-9 w-full pl-8" placeholder="MO no." value={moQuery} onValueChange={setMoQuery} suggestions={numbers.mos} aria-label="MO number" />
-            </span>
+            <SmartSelect className="form-input h-9" value={moQuery} onChange={(e) => setMoQuery(e.target.value)} aria-label="MO number">
+              <option value="">All MOs</option>
+              {numbers.mos.map((o) => (
+                <option key={o.value} value={o.value} data-sub={o.label}>
+                  {o.value}
+                </option>
+              ))}
+            </SmartSelect>
           </label>
           <label className="block w-full sm:w-auto sm:flex-[1_1_8.75rem]">
             <span className="form-label">From</span>
