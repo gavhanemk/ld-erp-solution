@@ -1007,6 +1007,8 @@ export const createItemCategorySchema = z.object({
   // "Keep tracking after issue" (docs/16 R2): a package stays alive on the floor
   // after a requisition issue, roll by roll, until it is laid, returned or wasted.
   trackOnFloor: z.boolean().optional(),
+  // How its stock is handed over on a requisition: typed (stickers taken oldest first) or each sticker scanned.
+  issueMode: z.enum(['QUANTITY', 'SCAN']).optional(),
   packType: z.enum(['BOX', 'ROLL', 'CARTON', 'BAG', 'BUNDLE', 'PACKET', 'OTHER']).optional().nullable(),
   // That package as picked from Units of Measure ("Lump"); packType is worked out from it on save.
   packUnit: z.preprocess((v) => (v === '' ? null : v), z.string().trim().max(50).optional().nullable()),
