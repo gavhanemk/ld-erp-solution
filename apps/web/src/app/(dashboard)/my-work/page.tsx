@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { AlertTriangle, CheckCircle2, Clock, Hammer, HardHat, Loader2, PackageCheck, RefreshCw, Truck } from 'lucide-react'
+import { AlertTriangle, Briefcase, CheckCircle2, ChevronDown, Clock, Hammer, HardHat, History, Loader2, PackageCheck, RefreshCw, Truck } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
-import { newRequestId } from '@/lib/utils'
+import { cn, newRequestId } from '@/lib/utils'
 import { codeFromScan, stickerPage } from '@/lib/stickerLink'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
@@ -66,12 +66,28 @@ interface Bundle {
   transferNumber: string | null
   lineId: string | null
 }
+/** One thing they did on the floor: received, worked, sent on, packed… */
+interface Done {
+  id: string
+  type: string
+  at: string
+  recordedAt?: string
+  step: string | null
+  order: string
+  moId?: string
+  transferNumber?: string | null
+  pieces: number
+  scanned: boolean
+  planned?: boolean
+}
 interface Work {
   contractor: { id: string; code: string; name: string } | null
   oldAfterDays: number
   coming: { rolls: Roll[]; bundles: Bundle[] }
   withMe: { rolls: Roll[]; bundles: Bundle[] }
-  doneToday: Array<{ id: string; type: string; at: string; step: string | null; order: string; pieces: number; scanned: boolean; planned?: boolean }>
+  doneToday: Done[]
+  /** The last 30 days, newest first (28 Dec 2026). */
+  done?: Done[]
   own: boolean
 }
 
@@ -91,6 +107,13 @@ const EVENT_WORDS: Record<string, string> = {
   SIZE_CHANGE: 'Size changed',
 }
 const when = (d: string) => new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
+/** "Work done at Stitching", "Received at Stitching", "Sent to Kaj Button": a sent event names the stage it went to. */
+const workWords = (e: Done) => {
+  const w = EVENT_WORDS[e.type] ?? e.type
+  if (!e.step) return w
+  return e.type === 'DISPATCH' ? `Sent to ${e.step}` : `${w} at ${e.step}`
+}
+const day = (d: string) => new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
 const time = (d: string) => new Date(d).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })
 const qty = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 const held = (days: number | null) => (days === null ? '' : days === 0 ? 'today' : days === 1 ? '1 day' : `${days} days`)
@@ -149,39 +172,54 @@ export default function MyWorkPage() {
   const empty = work && !work.coming.rolls.length && !work.coming.bundles.length && !work.withMe.rolls.length && !work.withMe.bundles.length
 
   return (
-    <div className="mx-auto max-w-3xl space-y-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="bg-primary/10 text-primary flex h-10 w-10 items-center justify-center rounded-full">
-          <HardHat size={20} />
+    <div className="space-y-4">
+      {/* ── Title ── */}
+      <div className="flex items-center gap-4">
+        <span className="bg-primary/10 text-primary border-primary/20 flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border sm:h-14 sm:w-14">
+          <Briefcase size={24} />
         </span>
         <div className="min-w-0 flex-1">
-          <h1 className="text-foreground text-xl font-semibold">My Work</h1>
-          <p className="text-muted-foreground truncate text-sm">{work?.contractor ? `${work.contractor.code} ${work.contractor.name}` : 'What is coming, what is with you, what was done today'}</p>
+          <h1 className="text-foreground text-xl font-semibold tracking-tight sm:text-2xl">My Work</h1>
+          <p className="text-muted-foreground text-sm sm:truncate">What is coming to you, what you hold, and the work you have done</p>
         </div>
-        <button type="button" className="btn-ghost min-h-[44px]" onClick={() => void load()} disabled={loading} title="Load again">
-          {loading ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
+        <button type="button" className="btn-ghost min-h-[44px]" onClick={() => void load()} disabled={loading} title="Load again" aria-label="Load again">
+          {loading ? <Loader2 size={18} className="animate-spin" /> : <RefreshCw size={18} />}
         </button>
       </div>
 
-      {/* The production floor looks at a contractor's work for them (R37). */}
-      {(pick || (work && !work.own)) && (
-        <div className="max-w-sm">
-          <label className="form-label">Contractor</label>
-          <SmartSelect className="form-input min-h-[44px]" value={contractorId} onChange={(e) => setContractorId(e.target.value)} aria-label="Contractor">
-            <option value="">Pick the contractor…</option>
-            {(pick ?? []).map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.code} {c.name}
-              </option>
-            ))}
-            {!pick && work?.contractor && <option value={work.contractor.id}>{`${work.contractor.code} ${work.contractor.name}`}</option>}
-          </SmartSelect>
-          {pick && !pick.length && <p className="text-muted-foreground mt-1 text-sm">No contractors in the Contractors master yet.</p>}
+      {/* ── Whose work, and the scan box ── */}
+      <section className="glass-card flex flex-col gap-4 p-4 sm:p-5 md:flex-row md:items-center">
+        <div className="flex min-w-0 items-center gap-4 md:w-[46%]">
+          <span className="bg-primary/10 text-primary flex h-12 w-12 shrink-0 items-center justify-center rounded-full sm:h-14 sm:w-14">
+            <HardHat size={24} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-foreground mb-1 text-base font-semibold">Contractor</p>
+            {/* The production floor looks at a contractor's work for them (R37); a contractor's own login is theirs. */}
+            {pick || (work && !work.own) ? (
+              <>
+                <SmartSelect className="form-input min-h-[44px]" value={contractorId} onChange={(e) => setContractorId(e.target.value)} aria-label="Contractor">
+                  <option value="">Pick the contractor…</option>
+                  {(pick ?? []).map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.code} {c.name}
+                    </option>
+                  ))}
+                  {!pick && work?.contractor && <option value={work.contractor.id}>{`${work.contractor.code} ${work.contractor.name}`}</option>}
+                </SmartSelect>
+                {pick && !pick.length && <p className="text-muted-foreground mt-1 text-sm">No contractors in the Contractors master yet.</p>}
+              </>
+            ) : (
+              <p className="text-foreground truncate text-sm">{work?.contractor ? `${work.contractor.code} ${work.contractor.name}` : '—'}</p>
+            )}
+          </div>
         </div>
-      )}
-
-      {/* The camera button on a phone (docs/16 §6, §8.1); a scanner or typing anywhere. */}
-      <Scanner compact onCode={onScan} autoFocus={false} placeholder="Scan or type a sticker" ariaLabel="Scan a sticker" submitLabel="Open" />
+        <span className="bg-border hidden h-14 w-px shrink-0 md:block" aria-hidden />
+        {/* The camera button on a phone (docs/16 §6, §8.1); a scanner or typing anywhere. */}
+        <div className="min-w-0 flex-1">
+          <Scanner compact onCode={onScan} autoFocus={false} placeholder="Scan or type a sticker" ariaLabel="Scan a sticker" submitLabel="Open" />
+        </div>
+      </section>
 
       {error && (
         <p className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-500/5 p-3 text-sm text-red-400">
@@ -199,14 +237,9 @@ export default function MyWorkPage() {
 
       {work && (
         <>
-          <Section icon={Truck} title="Coming to me" count={work.coming.rolls.length + work.coming.bundles.length}>
+          <Panel icon={Truck} title="Coming to me" subtitle="Rolls and bundles on their way to you — count them in" count={work.coming.rolls.length + work.coming.bundles.length}>
             {work.coming.rolls.map((r) => (
-              <CountInRoll
-                key={r.id}
-                r={r}
-                onDone={saved}
-                onError={setError}
-              />
+              <CountInRoll key={r.id} r={r} onDone={saved} onError={setError} />
             ))}
             {work.coming.bundles.map((b) =>
               b.lineId ? (
@@ -216,9 +249,9 @@ export default function MyWorkPage() {
               ),
             )}
             {!work.coming.rolls.length && !work.coming.bundles.length && <Nothing text="Nothing on its way to you." />}
-          </Section>
+          </Panel>
 
-          <Section icon={PackageCheck} title="With me" count={work.withMe.rolls.length + work.withMe.bundles.length}>
+          <Panel icon={PackageCheck} title="With me" subtitle="What you hold now — record the work on it" count={work.withMe.rolls.length + work.withMe.bundles.length}>
             {work.withMe.rolls.map((r) => (
               <Card key={r.id} href={stickerPage(r.code)} old={r.old}>
                 <div className="flex items-baseline justify-between gap-2">
@@ -235,7 +268,7 @@ export default function MyWorkPage() {
                 </p>
               </Card>
             ))}
-            {work.withMe.bundles.map((b) =>
+            {[...work.withMe.bundles].sort((x, y) => (x.order?.moNumber ?? '').localeCompare(y.order?.moNumber ?? '') || x.code.localeCompare(y.code, undefined, { numeric: true })).map((b) =>
               b.bucket === 'WIP' && b.order ? (
                 <WorkBundle key={`${b.code}-${b.stepId}`} b={b} scanned={scannedCode === b.code} contractorId={forContractor} loss={loss} onDone={saved} onError={setError} />
               ) : (
@@ -243,25 +276,29 @@ export default function MyWorkPage() {
               ),
             )}
             {!work.withMe.rolls.length && !work.withMe.bundles.length && <Nothing text="You hold nothing now." />}
-          </Section>
+          </Panel>
 
-          <Section icon={Clock} title="Done today" count={work.doneToday.length}>
+          <Panel icon={Clock} title="Done today" subtitle="What you recorded today" count={work.doneToday.length} list>
             {work.doneToday.map((e) => (
-              <div key={e.id} className="border-border flex items-baseline justify-between gap-2 border-b py-2 text-sm last:border-b-0">
-                <span className="text-foreground">
-                  {EVENT_WORDS[e.type] ?? e.type} {e.step ? `at ${e.step}` : ''} · <span className="text-muted-foreground">{e.order}</span>
-                  {e.planned && <span className="badge-warning ml-1" title="Put down to you as the planned contractor for that step; nobody named you">planned, not confirmed</span>}
+              <div key={e.id} className="border-border flex items-baseline justify-between gap-3 border-b py-2.5 text-sm last:border-b-0">
+                <span className="text-foreground min-w-0">
+                  <span className="font-medium">{workWords(e)}</span> · <span className="text-muted-foreground">{e.order}</span>
+                  {e.planned && <span className="badge-warning ml-1.5" title="Put down to you as the planned contractor for that step; nobody named you">planned, not confirmed</span>}
                 </span>
-                <span className="text-muted-foreground whitespace-nowrap text-xs">
-                  {e.pieces ? `${e.pieces} pcs · ` : ''}
-                  {time(e.at)}
+                <span className="text-muted-foreground whitespace-nowrap text-xs tabular-nums">
+                  {e.pieces ? `${qty(e.pieces)} pcs · ` : ''}
+                  {time(e.recordedAt ?? e.at)}
                 </span>
               </div>
             ))}
             {!work.doneToday.length && <Nothing text="Nothing recorded for you today yet." />}
-          </Section>
-          {empty && <p className="text-muted-foreground text-center text-sm">When rolls or bundles are given to you, they show here.</p>}
-          <p className="text-muted-foreground text-center text-xs">Marked old: with you longer than {work.oldAfterDays} days.</p>
+          </Panel>
+
+          <CompletedWork done={work.done ?? work.doneToday} />
+
+          <p className="text-muted-foreground text-center text-xs">
+            {empty ? 'When rolls or bundles are given to you, they show here. ' : ''}Marked old: with you longer than {work.oldAfterDays} days.
+          </p>
         </>
       )}
       {loading && !work && !pick && (
@@ -273,14 +310,148 @@ export default function MyWorkPage() {
   )
 }
 
-function Section({ icon: Icon, title, count, children }: { icon: typeof Truck; title: string; count: number; children: React.ReactNode }) {
+/**
+ * One of the three: its icon, title and what it holds, the count, and its list opened under it (open by itself while
+ * it holds something). `list` lays its items one under another, not as cards side by side.
+ */
+function Panel({
+  icon: Icon,
+  title,
+  subtitle,
+  count,
+  list = false,
+  children,
+}: {
+  icon: typeof Truck
+  title: string
+  subtitle: string
+  count: number
+  list?: boolean
+  children: React.ReactNode
+}) {
+  const [open, setOpen] = useState(count > 0)
+  useEffect(() => setOpen(count > 0), [count])
   return (
-    <section className="glass-card space-y-2 p-4">
-      <h2 className="text-foreground flex items-center gap-2 text-base font-semibold">
-        <Icon size={17} className="text-primary" /> {title}
-        {count > 0 && <span className="badge-info">{count}</span>}
-      </h2>
-      {children}
+    <section className="glass-card overflow-hidden" data-my-panel={title}>
+      <button type="button" className="hover:bg-secondary/20 flex w-full items-center gap-4 px-4 py-4 text-left transition-colors sm:px-5" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <span className="bg-primary/10 text-primary flex h-11 w-11 shrink-0 items-center justify-center rounded-full sm:h-12 sm:w-12">
+          <Icon size={22} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="text-foreground block text-base font-semibold sm:text-lg">{title}</span>
+          <span className="text-muted-foreground block text-sm sm:truncate">{subtitle}</span>
+        </span>
+        <span className={cn('rounded-full px-4 py-1.5 text-lg font-semibold tabular-nums', count > 0 ? 'bg-primary/10 text-primary' : 'bg-secondary text-muted-foreground')}>{count}</span>
+        <ChevronDown size={18} className={cn('text-muted-foreground shrink-0 transition-transform', open && 'rotate-180')} />
+      </button>
+      {open && <div className={cn('border-border border-t px-4 py-3 sm:px-5', list ? '' : 'grid gap-3 lg:grid-cols-2')}>{children}</div>}
+    </section>
+  )
+}
+
+/** Completed work (28 Dec 2026, the owner): every thing they did on the floor, newest first, for tracking. */
+function CompletedWork({ done }: { done: Done[] }) {
+  const [range, setRange] = useState<'today' | '7' | '30'>('30')
+  const from = new Date()
+  from.setHours(0, 0, 0, 0)
+  if (range !== 'today') from.setDate(from.getDate() - (Number(range) - 1))
+  const rows = done.filter((e) => new Date(e.at) >= from)
+  const pieces = rows.reduce((t, e) => t + (e.type === 'PROCESS' ? e.pieces : 0), 0)
+  return (
+    <section className="glass-card overflow-hidden" data-completed-work>
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-5">
+        <div className="flex items-center gap-2.5">
+          <History size={18} className="text-primary" />
+          <div>
+            <h2 className="text-foreground text-base font-semibold">Completed work</h2>
+            <p className="text-muted-foreground text-xs">
+              {rows.length} {rows.length === 1 ? 'entry' : 'entries'}
+              {pieces ? ` · ${qty(pieces)} pcs worked` : ''}
+            </p>
+          </div>
+        </div>
+        <div className="border-border bg-secondary inline-flex rounded-lg border p-0.5" role="tablist" aria-label="Period">
+          {(
+            [
+              ['today', 'Today'],
+              ['7', '7 days'],
+              ['30', '30 days'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={range === key}
+              onClick={() => setRange(key)}
+              className={cn('rounded-md px-3 py-1 text-xs', range === key ? 'bg-card text-foreground font-semibold shadow-sm' : 'text-muted-foreground hover:text-foreground')}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {!rows.length ? (
+        <p className="border-border text-muted-foreground border-t px-5 py-6 text-center text-sm">Nothing recorded for you in this period.</p>
+      ) : (
+        <>
+          <div className="border-border hidden overflow-x-auto border-t md:block">
+            <table className="w-full text-sm">
+              <thead className="bg-secondary text-muted-foreground text-xs uppercase tracking-wide">
+                <tr>
+                  <th className="px-5 py-2.5 text-left font-semibold">Date &amp; time</th>
+                  <th className="px-5 py-2.5 text-left font-semibold">Work</th>
+                  <th className="px-5 py-2.5 text-left font-semibold">Order</th>
+                  <th className="px-5 py-2.5 text-left font-semibold">Card</th>
+                  <th className="px-5 py-2.5 text-right font-semibold">Pieces</th>
+                  <th className="px-5 py-2.5 text-left font-semibold">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((e) => (
+                  <tr key={e.id} className="border-border hover:bg-secondary/20 border-t">
+                    <td className="text-muted-foreground whitespace-nowrap px-5 py-2.5 tabular-nums">
+                      {day(e.at)}, {time(e.recordedAt ?? e.at)}
+                    </td>
+                    <td className="text-foreground px-5 py-2.5 font-medium">
+                      {workWords(e)}
+                      {e.planned && <span className="badge-warning ml-1.5" title="Put down to you as the planned contractor for that step; nobody named you">planned, not confirmed</span>}
+                    </td>
+                    <td className="text-foreground px-5 py-2.5 font-mono text-xs">{e.order}</td>
+                    <td className="text-muted-foreground px-5 py-2.5 font-mono text-xs">{e.transferNumber ?? '—'}</td>
+                    <td className="text-foreground px-5 py-2.5 text-right tabular-nums">{e.pieces ? qty(e.pieces) : '—'}</td>
+                    <td className="px-5 py-2.5">
+                      <span className="inline-flex items-center gap-1.5 text-sm">
+                        <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden /> Completed
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {/* On a phone: one line an entry. */}
+          <ul className="divide-border border-border divide-y border-t md:hidden">
+            {rows.map((e) => (
+              <li key={e.id} className="px-4 py-2.5">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-foreground text-sm font-medium">{workWords(e)}</span>
+                  <span className="text-foreground text-sm tabular-nums">{e.pieces ? `${qty(e.pieces)} pcs` : ''}</span>
+                </div>
+                <div className="text-muted-foreground mt-0.5 flex flex-wrap items-center gap-x-2 text-xs">
+                  <span>
+                    {day(e.at)}, {time(e.recordedAt ?? e.at)}
+                  </span>
+                  <span>· {e.order}</span>
+                  <span className="inline-flex items-center gap-1">
+                    · <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden /> Completed
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </section>
   )
 }

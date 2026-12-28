@@ -14,6 +14,8 @@ import { fieldsAt, readTemplate } from './captureFields'
 type Db = Prisma.TransactionClient | PrismaClient
 
 const DAY = 24 * 60 * 60 * 1000
+/** The events that put pieces in somebody's hand at a step: who took them in holds them (floor.service's holders). */
+const HELD_BY = ['RECEIVE', 'EXCESS', 'OPENING', 'SETTLE'] as Prisma.EnumWipEventTypeFilter['in']
 const daysSince = (d: Date | null | undefined) => (d ? Math.max(0, Math.floor((Date.now() - d.getTime()) / DAY)) : null)
 /** Midnight today in the mill's time (IST), as a moment. */
 function startOfTodayIst() {
@@ -46,8 +48,8 @@ export async function myWork(db: Db, contractorId: string) {
     ...heldRolls.flatMap((p) => (p.openHandover ? [{ kind: p.openHandover.toKind, id: p.openHandover.toId }] : [])),
   ])
 
-  // Bundles: pieces at, or on their way to, the steps this contractor is named on.
-  const places = (
+  // Bundles: pieces at, or on their way to, the steps this contractor is named on…
+  const named = (
     await db.wipEntry.groupBy({
       by: ['bundleId', 'stepId', 'bucket'],
       where: { step: { contractorId }, bucket: { notIn: TERMINAL } },
@@ -55,10 +57,49 @@ export async function myWork(db: Db, contractorId: string) {
       _max: { createdAt: true },
     })
   ).filter((r) => (r._sum.qty ?? 0) > 0)
+  // …and pieces they took in themselves at any step, where the last hand they went into there was theirs (28 Dec 2026).
+  const theirs = await db.wipEntry.findMany({
+    where: { qty: { gt: 0 }, bucket: 'WIP', vendorId: null, event: { contractorId, reversedAt: null, type: { in: HELD_BY } } },
+    select: { bundleId: true, stepId: true },
+    distinct: ['bundleId', 'stepId'],
+    take: 2000,
+  })
+  const keyOf = (r: { bundleId: string; stepId: string | null }) => `${r.bundleId}|${r.stepId}`
+  let tookIn: typeof named = []
+  if (theirs.length) {
+    const last = await db.wipEntry.findMany({
+      where: {
+        bundleId: { in: [...new Set(theirs.map((r) => r.bundleId))] },
+        stepId: { in: [...new Set(theirs.map((r) => r.stepId).filter((x): x is string => !!x))] },
+        qty: { gt: 0 },
+        bucket: 'WIP',
+        vendorId: null,
+        event: { reversedAt: null, type: { in: HELD_BY } },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { bundleId: true, stepId: true, event: { select: { contractorId: true } } },
+    })
+    const holder = new Map<string, string | null>()
+    for (const r of last) if (!holder.has(keyOf(r))) holder.set(keyOf(r), r.event.contractorId)
+    const mine = new Set(theirs.map(keyOf).filter((k) => holder.get(k) === contractorId))
+    if (mine.size) {
+      tookIn = (
+        await db.wipEntry.groupBy({
+          by: ['bundleId', 'stepId', 'bucket'],
+          where: { bundleId: { in: [...new Set(theirs.map((r) => r.bundleId))] }, vendorId: null, bucket: { notIn: TERMINAL } },
+          _sum: { qty: true },
+          _max: { createdAt: true },
+        })
+      ).filter((r) => (r._sum.qty ?? 0) > 0 && r.bucket !== 'TRANSIT' && mine.has(keyOf(r)))
+    }
+  }
+  const seenPlace = new Set(named.map((r) => `${keyOf(r)}|${r.bucket}`))
+  const places = [...named, ...tookIn.filter((r) => !seenPlace.has(`${keyOf(r)}|${r.bucket}`))]
   // Bundles on their way to them: the open transfer lines to those steps, each counted in on its own (S5).
   const comingLines = (
     await db.processTransferLine.findMany({
-      where: { transfer: { status: { in: ['DISPATCHED', 'PARTLY_RECEIVED'] }, vendorId: null, toStep: { contractorId } } },
+      // To a step they are named on, or given to them by name when sent (28 Dec 2026).
+      where: { transfer: { status: { in: ['DISPATCHED', 'PARTLY_RECEIVED'] }, vendorId: null, OR: [{ toStep: { contractorId } }, { contractorId }] } },
       select: {
         id: true,
         bundleId: true,
@@ -127,12 +168,39 @@ export async function myWork(db: Db, contractorId: string) {
     }
   }
 
-  // Done today: their own floor events (R23).
+  // Their own floor events (R23): today's, and the last 30 days' as their completed work (28 Dec 2026, the owner).
+  const today = startOfTodayIst()
   const events = await db.wipEvent.findMany({
-    where: { contractorId, eventDate: { gte: startOfTodayIst() }, reversedAt: null, type: { not: 'REVERSAL' } },
-    select: { id: true, type: true, eventDate: true, scanned: true, contractorSource: true, step: { select: { name: true } }, mo: { select: { moNumber: true } }, entries: { select: { qty: true } } },
-    orderBy: { eventDate: 'desc' },
-    take: 100,
+    where: { contractorId, eventDate: { gte: new Date(today.getTime() - 29 * DAY) }, reversedAt: null, type: { not: 'REVERSAL' } },
+    select: {
+      id: true,
+      type: true,
+      eventDate: true,
+      createdAt: true,
+      scanned: true,
+      contractorSource: true,
+      step: { select: { name: true } },
+      mo: { select: { id: true, moNumber: true } },
+      transfer: { select: { transferNumber: true } },
+      entries: { select: { qty: true } },
+    },
+    orderBy: [{ eventDate: 'desc' }, { createdAt: 'desc' }],
+    take: 300,
+  })
+
+  const eventRow = (e: (typeof events)[number]) => ({
+    id: e.id,
+    type: e.type,
+    at: e.eventDate,
+    recordedAt: e.createdAt,
+    step: e.step?.name ?? null,
+    order: e.mo.moNumber,
+    moId: e.mo.id,
+    transferNumber: e.transfer?.transferNumber ?? null,
+    pieces: e.entries.filter((x) => x.qty > 0).reduce((s, x) => s + x.qty, 0),
+    scanned: e.scanned,
+    // The step's planned contractor with nobody named: not confirmed by anybody (docs/16 R23).
+    planned: e.contractorSource === 'PLANNED',
   })
 
   const rollRow = (p: (typeof heldRolls)[number], coming: boolean) => {
@@ -167,16 +235,8 @@ export async function myWork(db: Db, contractorId: string) {
       rolls: heldRolls.map((p) => rollRow(p, false)),
       bundles: places.filter((r) => r.bucket !== 'TRANSIT').map(bundleRow),
     },
-    doneToday: events.map((e) => ({
-      id: e.id,
-      type: e.type,
-      at: e.eventDate,
-      step: e.step?.name ?? null,
-      order: e.mo.moNumber,
-      pieces: e.entries.filter((x) => x.qty > 0).reduce((s, x) => s + x.qty, 0),
-      scanned: e.scanned,
-      // The step's planned contractor with nobody named: not confirmed by anybody (docs/16 R23).
-      planned: e.contractorSource === 'PLANNED',
-    })),
+    doneToday: events.filter((e) => e.eventDate >= today).map(eventRow),
+    /** The last 30 days, newest first: what they did, for tracking (28 Dec 2026). */
+    done: events.map(eventRow),
   }
 }
