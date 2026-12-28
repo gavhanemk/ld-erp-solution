@@ -1,14 +1,14 @@
 'use client'
 
 import { Fragment, useEffect, useState } from 'react'
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Loader2, Plus, Tags, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Loader2, Plus, ScanLine, Tags, X } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { itemShade } from '@/lib/items'
 import { StepInput } from '@/components/ui/StepInput'
 import { Scanner } from '@/components/packages/Scanner'
 import { FifoOverride } from '@/components/packages/FifoOverride'
 import { r3, type PlanRow } from './processPlan'
-import type { IssueCart } from './issueCart'
+import type { IssueCart, IssueWay } from './issueCart'
 
 /** Stock of a line's item in one store with no sticker yet (GET …/fulfil `stickers.loose`). */
 export interface LooseStock {
@@ -39,6 +39,8 @@ interface Receivers {
 }
 
 const fmt = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
+/** The ways an item can go, in the owner's words (28 Dec 2026). */
+const WAY_LABEL: Record<IssueWay, string> = { qty: 'Quantity', sticker: 'Scan sticker', multi: 'Multiple scan' }
 /** A sticker's own number, its item's code left off when it starts with it: "2627-00642" for BUT-001/14L-BR-2627-00642. */
 const ownNumber = (code: string, itemCode: string) => (code.startsWith(`${itemCode}-`) ? `No. ${code.slice(itemCode.length + 1)}` : code)
 const day = (d: string | null) => (d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' }) : null)
@@ -83,6 +85,8 @@ export function IssueLines({
   cart,
   bySticker,
   byQuantity,
+  wayOf,
+  waysOf,
   loose,
   canIssue,
   blockedWhy,
@@ -95,6 +99,10 @@ export function IssueLines({
   bySticker: Set<string>
   /** Lines issued by quantity whose item has stickers: typed, the stickers taken oldest first. */
   byQuantity: Set<string>
+  /** How each item goes in this window: its own way, chosen on its row. */
+  wayOf: (r: PlanRow) => IssueWay
+  /** The ways an item can go: fabric and tagged items never by a typed quantity; an item with no sticker only by one. */
+  waysOf: (r: PlanRow) => IssueWay[]
   loose: LooseStock[]
   /** False: nothing here can be issued by this person, or yet; `blockedWhy` says why. */
   canIssue: boolean
@@ -107,6 +115,10 @@ export function IssueLines({
   const [rack, setRack] = useState<Record<string, RackSticker[] | 'loading'>>({})
   const [filling, setFilling] = useState<string | null>(null)
   const [receivers, setReceivers] = useState<Receivers | null>(null)
+  /** The line being scanned by Multiple scan: its scan box open under it. */
+  const [scanFor, setScanFor] = useState<string | null>(null)
+  /** Changed to give the Multiple scan box the cursor back, after a sticker was taken off. */
+  const [focusKey, setFocusKey] = useState(0)
   const needReceivers = cart.picks.some((p) => p.onFloor)
 
   useEffect(() => {
@@ -144,13 +156,48 @@ export function IssueLines({
 
   const small = 'text-[11px] text-muted-foreground'
 
-  /** A line issued by a typed quantity, with something still owed and in store: what the ticks are on. */
-  const tickable = (r: PlanRow) => canIssue && !bySticker.has(r.l.id) && r.owed > 0 && r.free > 0
-  const most = (r: PlanRow) => r3(Math.min(r.owed, r.free))
-  const isTicked = (r: PlanRow) => Number(cart.typed[r.l.id] || 0) > 0
-  /** Ticked: what is still needed and in store; unticked: nothing. */
-  const tick = (r: PlanRow, on: boolean) => cart.setTyped(r.l.id, on ? String(most(r)) : '')
+  /**
+   * A line with something still owed and in store: what the ticks are on. A tick
+   * only selects it (28 Dec 2026, the owner: "Select All means select all materials,
+   * NOT issue all materials"); each goes its own way, and only at Review & Issue.
+   */
+  const tickable = (r: PlanRow) => canIssue && r.owed > 0 && r.free > 0
+  const isTicked = (r: PlanRow) => !!cart.selected[r.l.id]
+  const tick = (r: PlanRow, on: boolean) => cart.select([r.l.id], on)
   const tickRows = rows.filter(tickable)
+  /** The line Multiple scan is open on, while it still goes that way. */
+  const scanning = rows.find((r) => r.l.id === scanFor && canIssue && r.owed > 0 && wayOf(r) === 'multi') ?? null
+  const chooseWay = (r: PlanRow, w: IssueWay) => {
+    cart.setWay(r.l.id, w)
+    if (w === 'multi') {
+      setScanFor(r.l.id)
+      if (openLine === r.l.id) setOpenLine(null)
+    } else if (scanFor === r.l.id) setScanFor(null)
+  }
+  /** How the item goes, chosen on its row: shown only where it has more than one way. */
+  const waySwitch = (r: PlanRow) => {
+    const ways = waysOf(r)
+    if (!canIssue || r.owed <= 0 || r.free <= 0 || ways.length < 2) return null
+    const now = wayOf(r)
+    return (
+      <div className="mb-1.5">
+        <div role="group" aria-label={`How ${r.l.item.name} is issued`} className="inline-flex rounded-md border border-border bg-secondary p-0.5">
+          {ways.map((w) => (
+            <button
+              key={w}
+              type="button"
+              aria-pressed={now === w}
+              aria-label={`${r.l.item.name}: ${WAY_LABEL[w]}`}
+              className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${now === w ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+              onClick={() => chooseWay(r, w)}
+            >
+              {WAY_LABEL[w]}
+            </button>
+          ))}
+        </div>
+      </div>
+    )
+  }
   const allTicked = tickRows.length > 0 && tickRows.every(isTicked)
   const tickBox = (r: PlanRow) =>
     tickable(r) ? (
@@ -158,30 +205,55 @@ export function IssueLines({
     ) : null
   const btn = 'btn-secondary h-8 px-2.5 text-xs'
 
-  /** What is on the list for a line: its stickers (each with its quantity), or its typed quantity. */
+  /** What is on the list for a line, its own way: a typed quantity, its stickers (each with its quantity), or what Multiple scan added up. */
   const onListCell = (r: PlanRow) => {
     if (r.owed <= 0) return <span className={small}>—</span>
-    if (!bySticker.has(r.l.id)) {
+    const w = wayOf(r)
+    const mine = cart.picks.filter((p) => p.lineId === r.l.id)
+    const entered = w === 'qty' ? Number(cart.typed[r.l.id] || 0) > 0 : mine.length > 0
+    // Entered but unticked: kept, and said to be left out, so nothing goes unseen.
+    const leftOut = entered && tickable(r) && !isTicked(r) ? <div className="warn-text mt-1 text-[11px]">Not ticked: left out of this issue</div> : null
+    if (w === 'qty') {
       const most = r3(Math.min(r.owed, r.free))
       return (
-        <StepInput
-          decimals={r.places > 0}
-          className="form-input h-8 w-28 text-right tabular-nums"
-          value={cart.typed[r.l.id] ?? ''}
-          max={most}
-          placeholder="0"
-          disabled={!canIssue || r.free <= 0}
-          onValueChange={(v) => cart.setTyped(r.l.id, v)}
-          aria-label={`${r.l.item.name} quantity to issue`}
-        />
+        <div>
+          {waySwitch(r)}
+          <StepInput
+            decimals={r.places > 0}
+            className="form-input h-8 w-28 text-right tabular-nums"
+            value={cart.typed[r.l.id] ?? ''}
+            max={most}
+            placeholder="0"
+            disabled={!canIssue || r.free <= 0}
+            onValueChange={(v) => cart.setTyped(r.l.id, v)}
+            aria-label={`${r.l.item.name} quantity to issue`}
+          />
+          {leftOut}
+        </div>
       )
     }
-    const mine = cart.picks.filter((p) => p.lineId === r.l.id)
-    if (!mine.length) return <span className={small}>Nothing yet</span>
     const total = cart.onList(r.l.id)
+    if (w === 'multi')
+      return (
+        <div>
+          {waySwitch(r)}
+          <div className={mine.length ? 'text-sm font-semibold tabular-nums text-foreground' : small}>
+            {mine.length ? `${mine.length === 1 ? '1 sticker' : `${mine.length} stickers`} = ${fmt(total)} ${r.unit}` : 'Nothing scanned yet'}
+          </div>
+          {leftOut}
+        </div>
+      )
+    if (!mine.length)
+      return (
+        <div>
+          {waySwitch(r)}
+          <span className={small}>Nothing yet</span>
+        </div>
+      )
     const floor = mine.some((p) => p.onFloor)
     return (
       <div className="space-y-1">
+        {waySwitch(r)}
         {mine.map((p) => (
           <div key={p.packageId} className="flex items-center gap-1.5">
             <span className="min-w-0 truncate font-mono text-[11px] text-foreground" title={`${p.code} holds ${fmt(p.max)} ${p.unit}`}>
@@ -220,6 +292,7 @@ export function IssueLines({
             </select>
           </label>
         )}
+        {leftOut}
       </div>
     )
   }
@@ -252,7 +325,24 @@ export function IssueLines({
       </button>
     )
     const theirsShort = short > 0 && r.theirs && <span className="warn-text text-[11px]">Short {fmt(short)} {r.unit}: the customer sends it</span>
-    if (!bySticker.has(r.l.id)) {
+    const w = wayOf(r)
+    if (w === 'multi') {
+      const open = scanning?.l.id === r.l.id
+      return (
+        <div className="flex flex-col items-start gap-1.5">
+          {r3(r.owed - cart.onList(r.l.id)) <= 1e-9 && (
+            <span className="badge-success inline-flex items-center gap-1">
+              <CheckCircle2 size={12} /> On the list
+            </span>
+          )}
+          <button type="button" className={btn} onClick={() => setScanFor(open ? null : r.l.id)} aria-expanded={open}>
+            <ScanLine size={13} /> {open ? 'Close scanner' : 'Scan stickers'}
+          </button>
+          {buy || theirsShort}
+        </div>
+      )
+    }
+    if (w === 'qty') {
       const n = r.stores.reduce((t, s) => t + (s.free > 0 ? s.packN : 0), 0)
       return (
         <div className="space-y-1">
@@ -350,6 +440,94 @@ export function IssueLines({
     )
   }
 
+  /** What the last scan said: on the list, refused and why, or a newer sticker waiting on the store manager's reason. */
+  const sayBlock = () =>
+    cart.say?.tone === 'fifo' && cart.say.code ? (
+      // A newer sticker than one on the rack: the older goes first, unless the store manager lets this one go, with a reason.
+      <FifoOverride message={cart.say.text} busy={cart.busy} onAllow={(reason) => void cart.scan(cart.say!.code!, reason)} />
+    ) : cart.say ? (
+      <div role="status" className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-sm ${cart.say.tone === 'ok' ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-destructive/30 bg-destructive/5'}`}>
+        {cart.say.tone === 'ok' ? <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-emerald-600" /> : <AlertTriangle size={16} className="mt-0.5 shrink-0 text-destructive" />}
+        <p className="min-w-0 flex-1 text-foreground">{cart.say.text}</p>
+        <button type="button" className="btn-ghost p-1 text-muted-foreground" onClick={() => cart.setSay(null)} aria-label="Dismiss">
+          <X size={13} />
+        </button>
+      </div>
+    ) : null
+
+  /**
+   * Multiple scan, under its line (28 Dec 2026, the owner): one scan box that keeps
+   * the cursor, each sticker added as it is scanned, the total and what is still
+   * to scan kept up live, and a wrong one taken off before Review & Issue.
+   */
+  const scanPanel = (r: PlanRow) => {
+    const mine = cart.picks.filter((p) => p.lineId === r.l.id)
+    const total = cart.onList(r.l.id)
+    const left = r3(Math.max(0, r.owed - total))
+    return (
+      <div className="rounded-lg border border-primary/30 bg-card">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+          <p className="text-xs font-semibold text-foreground">
+            Multiple scan · {r.l.item.name} <span className="font-normal text-muted-foreground">· scan its stickers one after another</span>
+          </p>
+          <span data-scan-progress className={`text-xs font-semibold tabular-nums ${left <= 1e-9 ? 'text-emerald-600' : 'text-foreground'}`}>
+            {fmt(total)} of {fmt(r.owed)} {r.unit} scanned · {left <= 1e-9 ? 'all scanned' : `${fmt(left)} ${r.unit} to go`}
+          </span>
+        </div>
+        <div className="space-y-2 p-3">
+          <Scanner
+            compact
+            onCode={(c) => void cart.scan(c)}
+            busy={cart.busy}
+            focusKey={focusKey}
+            placeholder={`Scan a ${r.l.item.name} sticker`}
+            submitLabel="Add"
+            cameraLabel="Scan sticker"
+            ariaLabel={`Scan ${r.l.item.name} stickers`}
+          />
+          {sayBlock()}
+          {mine.length > 0 && (
+            <ul className="divide-y divide-border rounded-md border border-border">
+              {mine.map((p, i) => (
+                <li key={p.packageId} className="flex items-center gap-2 px-2.5 py-1.5 text-xs">
+                  <span className="w-5 text-right tabular-nums text-muted-foreground">{i + 1}</span>
+                  <span className="min-w-0 flex-1 truncate font-mono text-foreground">{p.code}</span>
+                  <StepInput
+                    decimals
+                    className="form-input h-7 w-20 px-1.5 text-right text-xs tabular-nums"
+                    value={p.qty}
+                    max={p.max}
+                    onValueChange={(v) => cart.setPickQty(p.packageId, v)}
+                    aria-label={`How much of ${p.code}`}
+                  />
+                  <span className={small}>{p.unit}</span>
+                  <button
+                    type="button"
+                    className="btn-ghost p-1 text-muted-foreground hover:text-destructive"
+                    onClick={() => {
+                      cart.remove(p.packageId)
+                      setFocusKey((k) => k + 1)
+                    }}
+                    aria-label={`Take ${p.code} off the list`}
+                    title="Take it off the list"
+                  >
+                    <X size={13} />
+                  </button>
+                </li>
+              ))}
+              <li className="flex items-center justify-between px-2.5 py-1.5 text-xs font-semibold text-foreground">
+                <span>Total · {mine.length === 1 ? '1 sticker' : `${mine.length} stickers`}</span>
+                <span className="tabular-nums">
+                  {fmt(total)} {r.unit}
+                </span>
+              </li>
+            </ul>
+          )}
+        </div>
+      </div>
+    )
+  }
+
   const nameCell = (r: PlanRow, i: number) => (
     <div className="min-w-0">
       <div className="font-medium text-foreground">
@@ -364,23 +542,11 @@ export function IssueLines({
 
   return (
     <div className="space-y-3">
-      {canIssue && rows.some((r) => r.owed > 0 && bySticker.has(r.l.id)) && (
+      {/* One scan box at a time: this one, unless Multiple scan has its own open under a line. */}
+      {canIssue && !scanning && rows.some((r) => r.owed > 0 && waysOf(r).some((w) => w !== 'qty')) && (
         <div className="space-y-2">
           <Scanner compact onCode={(c) => void cart.scan(c)} busy={cart.busy} placeholder="Scan a sticker, or type the code under its bars" submitLabel="Add" cameraLabel="Scan sticker" ariaLabel="Sticker code" />
-          {cart.say?.tone === 'fifo' && cart.say.code ? (
-            // A newer sticker than one on the rack: the older goes first, unless the store manager lets this one go, with a reason.
-            <FifoOverride message={cart.say.text} busy={cart.busy} onAllow={(reason) => void cart.scan(cart.say!.code!, reason)} />
-          ) : (
-            cart.say && (
-              <div role="status" className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-sm ${cart.say.tone === 'ok' ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-destructive/30 bg-destructive/5'}`}>
-                {cart.say.tone === 'ok' ? <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-emerald-600" /> : <AlertTriangle size={16} className="mt-0.5 shrink-0 text-destructive" />}
-                <p className="min-w-0 flex-1 text-foreground">{cart.say.text}</p>
-                <button type="button" className="btn-ghost p-1 text-muted-foreground" onClick={() => cart.setSay(null)} aria-label="Dismiss">
-                  <X size={13} />
-                </button>
-              </div>
-            )
-          )}
+          {sayBlock()}
         </div>
       )}
 
@@ -398,7 +564,7 @@ export function IssueLines({
                     ref={(el) => {
                       if (el) el.indeterminate = !allTicked && tickRows.some(isTicked)
                     }}
-                    onChange={() => tickRows.forEach((r) => tick(r, !allTicked))}
+                    onChange={() => cart.select(tickRows.map((r) => r.l.id), !allTicked)}
                     aria-label="Select all"
                     title="Select all"
                   />
@@ -410,7 +576,7 @@ export function IssueLines({
                 ['Issued', 'w-24 text-right'],
                 ['To issue now', 'w-64'],
                 ['In store', 'w-36'],
-                ['Next', 'w-56'],
+                ['Next', 'w-52'],
               ].map(([label, cls]) => (
                 <th key={label} className={`${cls} border-b border-border px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground ${cls.includes('right') ? '' : 'text-left'}`}>
                   {label}
@@ -437,6 +603,13 @@ export function IssueLines({
                   <tr className={i % 2 ? 'zebra-row' : 'bg-card'}>
                     <td colSpan={7} className="px-3 pb-3 pt-0">
                       {stickersPanel(r)}
+                    </td>
+                  </tr>
+                )}
+                {scanning?.l.id === r.l.id && (
+                  <tr className={i % 2 ? 'zebra-row' : 'bg-card'}>
+                    <td colSpan={7} className="px-3 pb-3 pt-0">
+                      {scanPanel(r)}
                     </td>
                   </tr>
                 )}
@@ -474,6 +647,7 @@ export function IssueLines({
             </div>
             {actionCell(r)}
             {openLine === r.l.id && stickersPanel(r)}
+            {scanning?.l.id === r.l.id && scanPanel(r)}
           </div>
         ))}
       </div>

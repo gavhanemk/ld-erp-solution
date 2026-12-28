@@ -461,6 +461,8 @@ function RequisitionsScreen() {
   // every place that opens it — so a refresh always lands back on it, and
   // closing it always clears the address.
   useEffect(() => {
+    // Arrived with ?process= and the list not read yet: kept, so the window still opens once it is (28 Dec 2026).
+    if (!fulfilling && processAsked && consumedProcess.current !== processAsked) return
     const next = new URLSearchParams(params.toString())
     if (fulfilling) next.set('process', fulfilling.id)
     else next.delete('process')
