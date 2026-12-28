@@ -9,15 +9,18 @@ import {
   Boxes,
   CheckCircle2,
   Hash,
+  Combine,
   Info,
   Layers,
   Loader2,
   MapPin,
   Package,
+  Pencil,
   Printer,
   ReceiptText,
   Save,
   ScanLine,
+  Split,
   Truck,
   Warehouse as WarehouseIcon,
   Wand2,
@@ -32,6 +35,9 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
 import { DeliveryChallanDocument, type DeliveryChallanPrint } from '@/components/print/docs/DeliveryChallanDocument'
+import { CartonChangeWindow, type CartonChange } from '@/components/inventory/cartons/CartonChangeDialogs'
+import type { Carton } from '@/components/inventory/cartons/cartonTypes'
+import { ActionMenu } from '@/components/tables/ActionMenu'
 
 interface PrepSize {
   sizeId: string
@@ -302,6 +308,9 @@ export function DeliveryChallanDialog({
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [cartonScan, setCartonScan] = useState('')
   const [scanNote, setScanNote] = useState<string | null>(null)
+  // A carton edited, split or merged from here (28 Dec 2026): its window, and what came of it.
+  const [cartonChange, setCartonChange] = useState<CartonChange | null>(null)
+  const [cartonDone, setCartonDone] = useState<string | null>(null)
   const [saving, setSaving] = useState<'draft' | 'dispatch' | null>(null)
   const [error, setError] = useState<string | null>(null)
   /** Dispatched: the challan's print and its invoice are offered next. */
@@ -453,6 +462,34 @@ export function DeliveryChallanDialog({
     }
     setScanNote(null)
     pickCartons(new Set([...picked, c.id]))
+  }
+
+  /** A carton's window opened from its row: the carton read whole first, as the Cartons page has it. */
+  const changeCarton = async (kind: CartonChange['kind'], code: string) => {
+    try {
+      const res = await api.get<{ data: Carton }>(`/fg-cartons/scan/${encodeURIComponent(code)}`)
+      setCartonDone(null)
+      setCartonChange({ kind, carton: res.data })
+    } catch (err) {
+      setScanNote(err instanceof ApiError ? err.message : 'Could not open that carton.')
+    }
+  }
+  /** Changed: the cartons read again; one split off a ticked carton is ticked too. */
+  const cartonChanged = async (message: string, madeId?: string, fromId?: string) => {
+    setCartonChange(null)
+    setCartonDone(message)
+    if (!prep) return
+    try {
+      const p = await loadPrep(prep.order.id, warehouseId || null, saved?.id ?? null)
+      setPrep(p)
+      setPicked((was) => {
+        const next = new Set([...was].filter((id) => (p.cartons ?? []).some((c) => c.id === id)))
+        if (madeId && fromId && was.has(fromId) && (p.cartons ?? []).some((c) => c.id === madeId)) next.add(madeId)
+        return next
+      })
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not read the cartons again.')
+    }
   }
 
   const draftOf = (soLineId: string) => send[soLineId] ?? emptyDraft()
@@ -712,6 +749,10 @@ export function DeliveryChallanDialog({
   const traceGaps = traced.reduce((t, r) => t + (r.l.trace?.gaps.length ?? 0), 0)
   const status = done ? 'Dispatched' : saved ? (dispatchBlocker ? 'Draft' : 'Ready to dispatch') : 'New'
 
+  const cartonWindow = cartonChange ? (
+    <CartonChangeWindow change={cartonChange} onClose={() => setCartonChange(null)} onDone={(message, madeId) => void cartonChanged(message, madeId, cartonChange.carton.id)} />
+  ) : null
+
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
       <div ref={dialogRef} className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="dc-title">
@@ -867,6 +908,7 @@ export function DeliveryChallanDialog({
                     </p>
                   </div>
                   {scanNote && <p className="warn-text mt-2 text-xs">{scanNote}</p>}
+                  {cartonDone && <p className="mt-2 text-xs text-emerald-600">{cartonDone}</p>}
                   <div className="border-border mt-2 overflow-x-auto rounded-lg border">
                     <table className="w-full text-sm">
                       <thead>
@@ -876,6 +918,7 @@ export function DeliveryChallanDialog({
                           <th className="hidden whitespace-nowrap px-3 py-1.5 text-left font-medium sm:table-cell">Packed for</th>
                           <th className="px-3 py-1.5 text-left font-medium">Inside</th>
                           <th className="px-3 py-1.5 text-right font-medium">Pcs</th>
+                          <th className="w-10 px-2 py-1.5" aria-label="Actions" />
                         </tr>
                       </thead>
                       <tbody className="divide-border/60 divide-y">
@@ -904,6 +947,17 @@ export function DeliveryChallanDialog({
                               <td className="text-muted-foreground hidden px-3 py-1.5 text-xs sm:table-cell">{c.forOrder ? 'This order' : 'No order'}</td>
                               <td className="px-3 py-1.5 text-xs tabular-nums">{inside}</td>
                               <td className="px-3 py-1.5 text-right tabular-nums">{pcs(c.pieces)}</td>
+                              <td className="px-2 py-1 text-right">
+                                {/* Flexible until the invoice (28 Dec 2026): edit, split or merge it from here. */}
+                                <ActionMenu
+                                  label={`Actions for ${c.code}`}
+                                  items={[
+                                    { key: 'edit', label: 'Edit contents', icon: <Pencil size={15} />, onClick: () => void changeCarton('edit', c.code) },
+                                    { key: 'split', label: 'Split into a new carton', icon: <Split size={15} />, onClick: () => void changeCarton('split', c.code) },
+                                    { key: 'merge', label: 'Merge into another carton', icon: <Combine size={15} />, onClick: () => void changeCarton('merge', c.code) },
+                                  ]}
+                                />
+                              </td>
                             </tr>
                           )
                         })}
@@ -1345,6 +1399,7 @@ export function DeliveryChallanDialog({
       >
         {(_header, a) => <DeliveryChallanDocument data={{ ...a.sheet, challan: { ...a.sheet.challan, dcNumber: a.sheet.challan.dcNumber ?? PREVIEW_NUMBER } }} />}
       </PreviewConfirmDialog>
+      {cartonWindow}
     </div>,
     document.body
   )

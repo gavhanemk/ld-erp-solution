@@ -9916,6 +9916,14 @@ enum FgCartonMoveKind {
   TAKE_OUT
   /// The carton moved whole to another store.
   MOVE
+  /// Pieces put in from the store's loose stock (an edit, 28 Dec 2026).
+  PUT_IN
+  /// Pieces moved out into a new carton.
+  SPLIT
+  /// Everything moved into another carton, or taken in from one.
+  MERGE
+  /// Pieces moved between a dispatched challan's cartons before its invoice; each size's total unchanged.
+  REPACK
 }
 
 /// How a shared expense is split between the brands each month.
