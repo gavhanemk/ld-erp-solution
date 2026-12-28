@@ -76,6 +76,8 @@ function shape(c: CartonFull) {
     challan: c.dc,
     notes: c.notes,
     printCount: c.printCount,
+    /** Printed once, then its contents changed: the sticker on it is out of date (28 Dec 2026). */
+    reprint: c.printCount === 0 && !!c.lastPrintedAt,
     lastPrintedAt: c.lastPrintedAt,
     dispatchedAt: c.dispatchedAt,
     openedAt: c.openedAt,
@@ -343,7 +345,7 @@ router.post('/:id/edit', requirePermission(MODULE, 'edit'), async (req: AuthRequ
   const out = await prisma.$transaction((tx) => editCarton(tx, req.params.id, data, req.user!.id), { timeout: 60_000 })
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'FgCarton', entityId: req.params.id, after: { edit: data, ...out } })
   const said = [out.putIn ? `${out.putIn} pcs put in` : '', out.takenOut ? `${out.takenOut} pcs back in the store` : '', out.challan ? `${out.challan} updated` : ''].filter(Boolean).join(' · ')
-  res.json({ success: true, message: out.inside ? `${out.code} now holds ${out.inside} pcs${said ? ` · ${said}` : ''}.` : `${out.code} is empty now${said ? ` · ${said}` : ''}.`, data: out })
+  res.json({ success: true, message: out.inside ? `${out.code} now holds ${out.inside} pcs${said ? ` · ${said}` : ''}. Print its new sticker.` : `${out.code} is empty now${said ? ` · ${said}` : ''}.`, data: out })
 })
 
 /** Part of a carton moved into a new carton, with its own number and sticker. */
@@ -351,7 +353,7 @@ router.post('/:id/split', requirePermission(MODULE, 'edit'), async (req: AuthReq
   const data = z.object({ lines: cartonLines.min(1, 'Say which pieces go into the new carton'), note }).parse(req.body)
   const out = await prisma.$transaction((tx) => splitCarton(tx, req.params.id, data, req.user!.id), { timeout: 60_000 })
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'FgCarton', entityId: out.toId, after: { split: data, ...out } })
-  res.json({ success: true, message: `${out.moved} pcs moved from ${out.from} into a new carton, ${out.to}. Print its sticker.`, data: out })
+  res.json({ success: true, message: `${out.moved} pcs moved from ${out.from} into a new carton, ${out.to}. Print new stickers for both.`, data: out })
 })
 
 /** Everything in a carton moved into another one. */
@@ -359,7 +361,7 @@ router.post('/:id/merge', requirePermission(MODULE, 'edit'), async (req: AuthReq
   const data = z.object({ intoId: z.string().min(1, 'Pick the carton it goes into'), note }).parse(req.body)
   const out = await prisma.$transaction((tx) => mergeCartons(tx, req.params.id, data.intoId, data, req.user!.id), { timeout: 60_000 })
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'FgCarton', entityId: req.params.id, after: { merge: data, ...out } })
-  res.json({ success: true, message: `${out.from} merged into ${out.into}: ${out.into} now holds ${out.inside} pcs and ${out.from} is empty.`, data: out })
+  res.json({ success: true, message: `${out.from} merged into ${out.into}: ${out.into} now holds ${out.inside} pcs and ${out.from} is empty. Print ${out.into}'s new sticker.`, data: out })
 })
 
 /** A dispatched challan's cartons, for re-packing before its invoice. */

@@ -63,10 +63,15 @@ async function main() {
         // A carton for the order, mixed sizes: S1 × 2, S2 × 1.
         const A = (await cartons.packCarton(tx, { warehouseId: store.id, soId: so.id, lines: [L(S1.sizeId, 2), L(S2.sizeId, 1)] }, user.id)).carton
 
+        // Its sticker printed once.
+        await tx.fgCarton.update({ where: { id: A.id }, data: { printCount: 1, lastPrintedAt: new Date() } })
         // 1. Edited in the store: S1 2 → 4 (2 in from loose), S2 1 → 0 (back to loose).
         await edit.editCarton(tx, A.id, { lines: [L(S1.sizeId, 4), L(S2.sizeId, 0)] }, user.id)
         let a = await inside(A.id)
         check('edit: S1 4, S2 0, still sealed', a.s1 === 4 && a.s2 === 0 && a.status === 'PACKED', a)
+        const afterEdit = await tx.fgCarton.findUniqueOrThrow({ where: { id: A.id }, select: { printCount: true, lastPrintedAt: true, lines: { select: { qty: true, outQty: true } } } })
+        check('its printed sticker is now marked for reprint', afterEdit.printCount === 0 && !!afterEdit.lastPrintedAt, afterEdit)
+        check('its pieces are what is inside (the sticker reads 4, not what was first packed)', afterEdit.lines.reduce((t, l) => t + l.qty, 0) === 4 && afterEdit.lines.every((l) => l.outQty === 0), afterEdit.lines)
         const moves = await tx.fgCartonMove.findMany({ where: { cartonId: A.id }, select: { kind: true } })
         check('edit is in its history: put in and taken out', moves.some((m) => m.kind === 'PUT_IN') && moves.some((m) => m.kind === 'TAKE_OUT'), moves)
         check('putting in more than is loose is refused', (await codeOf(() => edit.editCarton(tx, A.id, { lines: [L(S1.sizeId, 999)] }, user.id))) === 'NOT_ENOUGH_FREE')
@@ -123,6 +128,16 @@ async function main() {
         check('its packing list is drawn again: 3 cartons', plCartons === 3, plCartons)
         const stockBefore = await tx.stockLedger.count({ where: { referenceId: dc.id } })
         check('re-packing moved no stock', stockBefore > 0 && (await tx.stockLedger.count({ where: { referenceId: dc.id } })) === stockBefore)
+
+        // 6. Billed: final. The invoice cancelled: re-packing is open again.
+        const inv = await tx.salesInvoice.create({
+          data: { invoiceNumber: `ZZ-INV-${Date.now()}`, invoiceDate: new Date(), customerId: (await tx.salesOrder.findUniqueOrThrow({ where: { id: so.id }, select: { customerId: true } })).customerId, soId: so.id, dcId: dc.id, status: 'UNPAID', subtotal: 0, totalAmount: 0, balanceAmount: 0 } as never,
+          select: { id: true },
+        })
+        const both = { cartons: [{ id: A.id, lines: [L(S1.sizeId, 1)] }, { id: sp2.toId, lines: [L(S1.sizeId, 2)] }] }
+        check('once invoiced, re-packing is refused', (await codeOf(() => edit.repackChallan(tx, dc.id, both, user.id))) === 'BILLED')
+        await tx.salesInvoice.update({ where: { id: inv.id }, data: { status: 'CANCELLED' } })
+        check('the invoice cancelled: re-packing works again', (await codeOf(() => edit.repackChallan(tx, dc.id, both, user.id))) === 'done')
         throw ROLLBACK
       },
       { timeout: 120_000 },

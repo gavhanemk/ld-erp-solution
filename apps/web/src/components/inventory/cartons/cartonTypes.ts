@@ -9,6 +9,8 @@ export interface Carton {
   notes: string | null
   printCount: number
   lastPrintedAt: string | null
+  /** Printed once, then its contents changed: its sticker is out of date (28 Dec 2026). */
+  reprint?: boolean
   dispatchedAt: string | null
   openedAt: string | null
   openReason: string | null

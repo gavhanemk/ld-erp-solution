@@ -154,7 +154,11 @@ async function refuseTagged(tx: Tx, c: Full, after: Map<string, number>) {
   throw new AppError(`${n} of ${name(k)} in ${c.code} carry tags: take those out by scanning their tags (Take out).`, 400, 'SCAN_TAGS')
 }
 
-/** A carton's contents set to `want`: pieces out recorded on its lines, pieces in added. Returns what moved. */
+/**
+ * A carton's contents set to `want` (re-packed, not opened): fewer pieces come off its lines' packed quantity, more are
+ * added to it, so the carton's pieces and its sticker read what is in it now. Pieces taken out earlier (Take out) stay
+ * counted as taken out. Returns what moved.
+ */
 async function setContents(tx: Tx, c: Full, want: Map<string, number>) {
   const now = insideOf(c)
   const out: CartonLineIn[] = []
@@ -166,8 +170,10 @@ async function setContents(tx: Tx, c: Full, want: Map<string, number>) {
     out.push({ itemId, sizeId, grade: gradeOf(grade), qty: less })
     for (const l of c.lines.filter((x) => keyOf(x) === k && x.qty > x.outQty)) {
       const take = Math.min(less, l.qty - l.outQty)
-      await tx.fgCartonLine.update({ where: { id: l.id }, data: { outQty: { increment: take } } })
-      l.outQty += take
+      // A size gone from the carton altogether, with nothing ever taken out of it, leaves no empty line behind.
+      if (l.qty - take === 0 && l.outQty === 0) await tx.fgCartonLine.delete({ where: { id: l.id } })
+      else await tx.fgCartonLine.update({ where: { id: l.id }, data: { qty: { decrement: take } } })
+      l.qty -= take
       less -= take
       if (less <= 0) break
     }
@@ -214,7 +220,8 @@ export async function editCarton(tx: Tx, id: string, input: { lines: CartonLineI
   if (inn.length) await tx.fgCartonMove.create({ data: { cartonId: c.id, kind: 'PUT_IN', lines: moveLines(inn), toWarehouseId: c.warehouseId, note: note ?? 'Edited: put in from the store', createdById: userId } })
   const inside = total(insideOf(c))
   // Edited and closed again: sealed with its new contents; nothing left, Empty and off its challan.
-  await tx.fgCarton.update({ where: { id: c.id }, data: inside ? { status: 'PACKED' } : { status: 'EMPTY', dcId: null, loadedAt: null } })
+  // Its sticker shows the old contents: Reprint sticker until it is printed again (printCount 0 after a print).
+  await tx.fgCarton.update({ where: { id: c.id }, data: inside ? { status: 'PACKED', printCount: 0 } : { status: 'EMPTY', dcId: null, loadedAt: null } })
   if (c.dcId) await rebuildDispatchChallan(tx, c.dcId, userId, { typed, cartonOff: !inside })
   return { code: c.code, inside, putIn: inn.reduce((s, l) => s + l.qty, 0), takenOut: out.reduce((s, l) => s + l.qty, 0), challan: c.dc?.dcNumber ?? null }
 }
@@ -265,7 +272,7 @@ export async function splitCarton(tx: Tx, id: string, input: { lines: CartonLine
       { cartonId: made.id, kind: 'SPLIT', lines: moveLines(move), note: `From ${c.code}${note ? `: ${note}` : ''}`, createdById: userId },
     ],
   })
-  await tx.fgCarton.update({ where: { id: c.id }, data: { status: 'PACKED' } })
+  await tx.fgCarton.update({ where: { id: c.id }, data: { status: 'PACKED', printCount: 0 } })
   if (c.dcId) await rebuildDispatchChallan(tx, c.dcId, userId, { typed })
   return { from: c.code, to: made.code, toId: made.id, moved: move.reduce((s, l) => s + l.qty, 0) }
 }
@@ -311,7 +318,7 @@ export async function mergeCartons(tx: Tx, fromId: string, intoId: string, input
     ],
   })
   await tx.fgCarton.update({ where: { id: from.id }, data: { status: 'EMPTY', dcId: null, loadedAt: null } })
-  await tx.fgCarton.update({ where: { id: into.id }, data: { status: 'PACKED', soId } })
+  await tx.fgCarton.update({ where: { id: into.id }, data: { status: 'PACKED', soId, printCount: 0 } })
   if (into.dcId) await rebuildDispatchChallan(tx, into.dcId, userId, { typed })
   return { from: from.code, into: into.code, moved: lines.reduce((s, l) => s + l.qty, 0), inside: total(insideOf(into)) }
 }
@@ -418,8 +425,8 @@ export async function repackChallan(
     if (!out.length && !inn.length) continue
     changed++
     await tx.fgCartonMove.create({ data: { cartonId: c.id, kind: 'REPACK', lines: moveLines([...inn, ...out.map((l) => ({ ...l, qty: -l.qty }))]), note: note ?? `Re-packed on ${dc.dcNumber}`, createdById: userId } })
-    // Emptied by the re-pack: off the challan, so its packing list no longer names it.
-    if (!total(insideOf(c))) await tx.fgCarton.update({ where: { id: c.id }, data: { status: 'EMPTY', dcId: null, loadedAt: null } })
+    // Emptied by the re-pack: off the challan, so its packing list no longer names it; else a new sticker is due.
+    await tx.fgCarton.update({ where: { id: c.id }, data: total(insideOf(c)) ? { printCount: 0 } : { status: 'EMPTY', dcId: null, loadedAt: null } })
   }
   const like = current[0]
   for (const p of plans.filter((x) => !x.id && total(x.want) > 0)) {

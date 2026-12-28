@@ -189,7 +189,9 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
   // What can be done to a carton still in the store, as the list pages offer it.
   const actionsFor = (c: Carton): RowAction[] => {
     if (c.status !== 'PACKED' && c.status !== 'OPEN') return []
-    const items: RowAction[] = [{ key: 'print', label: 'Print its sticker', icon: <Printer size={15} />, onClick: () => printCartons([c.id], openPrintTab()) }]
+    const items: RowAction[] = [
+      { key: 'print', label: c.reprint ? 'Print its new sticker' : 'Print its sticker', icon: <Printer size={15} />, onClick: () => printCartons([c.id], openPrintTab()) },
+    ]
     // Flexible until the invoice (28 Dec 2026, the owner): in the store, or on a draft challan, whose lines follow.
     if (mayEdit && (!c.challan || c.challan.status === 'DRAFT')) {
       items.push(
@@ -334,6 +336,12 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
                         <Link href={`/inventory/scan?code=${c.code}`} className="teal-ink font-mono text-[12.5px] font-semibold hover:underline" title={`Scan ${c.code}: its contents and history`}>
                           {c.code}
                         </Link>
+                        {/* Changed after its sticker was printed: the sticker on it is out of date. */}
+                        {c.reprint && (c.status === 'PACKED' || c.status === 'OPEN') && (
+                          <span className="block whitespace-nowrap text-[11px] font-medium text-amber-600" title="Its contents changed after the sticker was printed" data-reprint>
+                            Reprint sticker
+                          </span>
+                        )}
                         {c.position ? <div className={under}>Carton {c.position} of the order</div> : null}
                       </td>
                       <td className={`${main} whitespace-nowrap`}>{day(c.createdAt)}</td>
