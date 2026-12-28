@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom'
 import { useRouter } from 'next/navigation'
 import {
   AlertCircle,
+  Boxes,
   CheckCircle2,
   Hash,
   Info,
@@ -16,6 +17,7 @@ import {
   Printer,
   ReceiptText,
   Save,
+  ScanLine,
   Truck,
   Warehouse as WarehouseIcon,
   Wand2,
@@ -95,6 +97,19 @@ interface PrepLine {
   trace?: Trace | null
 }
 
+/** A finished-goods carton the challan can carry, whole (28 Dec 2026): what is still inside it. */
+interface PrepCarton {
+  id: string
+  code: string
+  status: string
+  /** Packed for this order; otherwise packed for no order, holding only its garments. */
+  forOrder: boolean
+  /** Already on the draft being changed. */
+  onThis: boolean
+  pieces: number
+  lines: Array<{ itemId: string; sizeId: string | null; size: string | null; sequence: number; grade: 'A' | 'B'; qty: number }>
+}
+
 interface Prepared {
   order: {
     id: string
@@ -113,6 +128,8 @@ interface Prepared {
   otherDrafts?: Array<{ id: string; dcNumber: string; dcDate: string }>
   /** Finished-goods cartons already packed for the order. */
   packedCartons?: Array<{ code: string; pieces: number; onChallan: string | null }>
+  /** The cartons this challan can carry from the store, whole. */
+  cartons?: PrepCarton[]
 }
 
 /** A saved draft, as the challan detail returns it. */
@@ -154,6 +171,24 @@ const today = () => new Date().toISOString().slice(0, 10)
 const pcs = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 2 })
 const mtr = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 3 })
 const r2 = (n: number) => Math.round(n * 100) / 100
+/** Pieces in a set of cartons, by order line, size and grade: `${soLineId}|${sizeId}|${grade}`. */
+function cartonPieces(prep: Prepared | null, ids: Set<string>) {
+  const out = new Map<string, number>()
+  if (!prep) return out
+  const lineOf = new Map(prep.lines.map((l) => [l.item.id, l.soLineId]))
+  for (const c of prep.cartons ?? []) {
+    if (!ids.has(c.id)) continue
+    for (const x of c.lines) {
+      const soLineId = lineOf.get(x.itemId)
+      if (!soLineId) continue
+      const key = `${soLineId}|${x.sizeId ?? ''}|${x.grade}`
+      out.set(key, (out.get(key) ?? 0) + x.qty)
+    }
+  }
+  return out
+}
+const inCartons = (m: Map<string, number>, soLineId: string, sizeId: string | null, grade: 'A' | 'B') => m.get(`${soLineId}|${sizeId ?? ''}|${grade}`) ?? 0
+
 /** The value above which goods need an e-way bill to travel. Shown, not enforced. */
 const EWAY_LIMIT = 50_000
 
@@ -211,11 +246,15 @@ function Kpi({ label, value, tone }: { label: string; value: string; tone?: 'pri
  * material issue and the cutting, and shown folded under Fabric traceability;
  * where production has not recorded it, that says so and links to the MO.
  *
- * Available is what can go: loose in the store, not sealed in a carton, not
- * already on another draft. "Fill available" fills each size up to what it
- * still wants, then makes up the line's total from pieces made as another size
- * at stitching (a size jump). A draft moves no stock; dispatching checks the
- * stock again and posts the goods issue.
+ * Cartons go whole (28 Dec 2026, the owner: one challan, as garment factories
+ * do it): the order's packed cartons in the store are listed above the sizes,
+ * ticked or scanned onto the challan, and what is inside them counts in each
+ * size; the boxes then take only the loose pieces going beside them. Available
+ * is loose pieces plus those cartons. "Fill available" puts every carton on,
+ * then fills each size with loose pieces up to what it still wants, then makes
+ * up the line's total from pieces made as another size at stitching (a size
+ * jump). A draft moves no stock; dispatching checks the stock again, posts the
+ * goods issue, marks the cartons dispatched and issues the packing list.
  */
 export function DeliveryChallanDialog({
   open,
@@ -259,6 +298,10 @@ export function DeliveryChallanDialog({
   const [previewing, setPreviewing] = useState(false)
   const preview = usePreviewConfirm<{ dispatch: boolean; sheet: DeliveryChallanPrint; body: ReturnType<typeof bodyOf> }>()
   const [send, setSend] = useState<SendDraft>({})
+  /** The cartons going on the challan, whole. */
+  const [picked, setPicked] = useState<Set<string>>(new Set())
+  const [cartonScan, setCartonScan] = useState('')
+  const [scanNote, setScanNote] = useState<string | null>(null)
   const [saving, setSaving] = useState<'draft' | 'dispatch' | null>(null)
   const [error, setError] = useState<string | null>(null)
   /** Dispatched: the challan's print and its invoice are offered next. */
@@ -295,6 +338,9 @@ export function DeliveryChallanDialog({
     setPrep(null)
     setSaved(null)
     setSend({})
+    setPicked(new Set())
+    setCartonScan('')
+    setScanNote(null)
     setDcDate(today())
     setTransporter('')
     setVehicleNumber('')
@@ -331,18 +377,27 @@ export function DeliveryChallanDialog({
           setGrossWeight(draft.grossWeight != null ? String(Number(draft.grossWeight)) : '')
           setPackingNote(draft.packingNote ?? '')
           setNotes(draft.notes ?? '')
+          // Its cartons are ticked; what is inside them is not typed again.
+          const on = new Set((p.cartons ?? []).filter((c) => c.onThis).map((c) => c.id))
+          const sealed = cartonPieces(p, on)
+          const loose = (soLineId: string, sizeId: string | null, grade: 'A' | 'B', qty: number) => {
+            const n = r2(qty - inCartons(sealed, soLineId, sizeId, grade))
+            return n > 0 ? String(n) : ''
+          }
           const next: SendDraft = {}
           for (const l of draft.lines) {
             if (!l.soLineId) continue
             const d = next[l.soLineId] ?? emptyDraft()
-            const sizes = Object.fromEntries(l.sizes.map((s) => [s.sizeId, String(Number(s.qty))]))
-            const qty = l.sizes.length ? '' : String(Number(l.qty))
+            const g = l.grade === 'B' ? 'B' : 'A'
+            const sizes = Object.fromEntries(l.sizes.map((s) => [s.sizeId, loose(l.soLineId!, s.sizeId, g, Number(s.qty))]))
+            const qty = l.sizes.length ? '' : loose(l.soLineId, null, g, Number(l.qty))
             next[l.soLineId] =
               l.grade === 'B'
                 ? { ...d, bSizes: sizes, bQty: qty, overNote: d.overNote || (l.overNote ?? '') }
                 : { ...d, sizes, qty, overNote: l.overNote ?? d.overNote }
           }
           setSend(next)
+          setPicked(on)
         } else {
           setDeliveryAddress(p.order.deliveryAddress ?? '')
         }
@@ -362,10 +417,42 @@ export function DeliveryChallanDialog({
     setWarehouseId(store)
     if (!prep || !store) return
     try {
-      setPrep(await loadPrep(prep.order.id, store, saved?.id ?? null))
+      const p = await loadPrep(prep.order.id, store, saved?.id ?? null)
+      setPrep(p)
+      setPicked((was) => new Set([...was].filter((id) => (p.cartons ?? []).some((c) => c.id === id))))
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not read that store.')
     }
+  }
+
+  /** The Cartons box follows the cartons ticked, unless a different number was typed (boxes of loose pieces too). */
+  const pickCartons = (next: Set<string>) => {
+    setCartons((c) => (c === '' || Number(c) === picked.size ? (next.size ? String(next.size) : '') : c))
+    setPicked(next)
+  }
+  const toggleCarton = (id: string) => {
+    const next = new Set(picked)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    pickCartons(next)
+  }
+  /** A carton's sticker scanned or its number typed: "CT-000009", "ct9" or "9". */
+  const scanCarton = () => {
+    const typed = cartonScan.trim().toUpperCase()
+    if (!typed || !prep) return
+    const digits = typed.replace(/\D/g, '').replace(/^0+/, '')
+    const c = (prep.cartons ?? []).find((x) => x.code === typed || (!!digits && x.code.replace(/\D/g, '').replace(/^0+/, '') === digits))
+    setCartonScan('')
+    if (!c) {
+      setScanNote(`${typed} cannot go on this challan: it is packed for another order, in another store, already on another challan or dispatched, or holds other items.`)
+      return
+    }
+    if (picked.has(c.id)) {
+      setScanNote(`${c.code} is already on this challan.`)
+      return
+    }
+    setScanNote(null)
+    pickCartons(new Set([...picked, c.id]))
   }
 
   const draftOf = (soLineId: string) => send[soLineId] ?? emptyDraft()
@@ -381,21 +468,27 @@ export function DeliveryChallanDialog({
    */
   const fillAll = () => {
     if (!prep) return
+    // Every carton the challan can carry goes on, whole; loose pieces make up the rest.
+    const all = new Set((prep.cartons ?? []).map((c) => c.id))
+    pickCartons(all)
+    const sealed = cartonPieces(prep, all)
     const next: SendDraft = {}
     for (const l of prep.lines) {
       // Good pieces only: B-grade goes when somebody decides to send it. What
-      // is typed of it already counts against what the line still wants.
+      // is typed of it, and what the cartons hold, already count against what the line still wants.
       const keep = draftOf(l.soLineId)
+      const boxed = (sizeId: string | null) => inCartons(sealed, l.soLineId, sizeId, 'A') + inCartons(sealed, l.soLineId, sizeId, 'B')
       const typedB = (sizeId?: string) =>
         sizeId ? Number(keep.bSizes[sizeId]) || 0 : l.sizes ? l.sizes.reduce((t, s) => t + (Number(keep.bSizes[s.sizeId]) || 0), 0) : Number(keep.bQty) || 0
-      let left = Math.max(0, l.pending - typedB())
+      const boxedAll = l.sizes ? l.sizes.reduce((t, s) => t + boxed(s.sizeId), 0) : boxed(null)
+      let left = Math.max(0, l.pending - typedB() - boxedAll)
       if (!l.sizes) {
         next[l.soLineId] = { ...keep, sizes: {}, qty: String(Math.max(0, Math.min(left, l.inStock)) || '') }
         continue
       }
       const fill: Record<string, number> = {}
       for (const s of l.sizes) {
-        const n = Math.max(0, Math.min(s.pending - typedB(s.sizeId), s.inStock, left))
+        const n = Math.max(0, Math.min(s.pending - typedB(s.sizeId) - boxed(s.sizeId), s.inStock, left))
         fill[s.sizeId] = n
         left -= n
       }
@@ -412,33 +505,60 @@ export function DeliveryChallanDialog({
   }
 
   // ── What is being sent, line by line ───────────────────────────────────
+  const sealedNow = useMemo(() => cartonPieces(prep, picked), [prep, picked])
+  const sealedAll = useMemo(() => cartonPieces(prep, new Set((prep?.cartons ?? []).map((c) => c.id))), [prep])
   const rows = useMemo(() => {
     if (!prep) return []
     return prep.lines.map((l) => {
       const d = send[l.soLineId] ?? emptyDraft()
-      // Good and B-grade pieces count together. `vsOrder`: where each size
-      // stands against what it ordered once this challan goes, sent before
-      // included (+20 more, −20 fewer).
+      // Good and B-grade pieces count together, typed and in the cartons ticked. `vsOrder`: where each size
+      // stands against what it ordered once this challan goes, sent before included (+20 more, −20 fewer).
       const sizes = (l.sizes ?? []).map((s) => {
-        const nowA = Number(d.sizes[s.sizeId]) || 0
-        const nowB = Number(d.bSizes[s.sizeId]) || 0
-        return { ...s, now: nowA, nowB, vsOrder: r2(s.sent + nowA + nowB - s.ordered), short: nowA > s.inStock, shortB: nowB > s.inStockB }
+        const typedA = Number(d.sizes[s.sizeId]) || 0
+        const typedB = Number(d.bSizes[s.sizeId]) || 0
+        const boxA = inCartons(sealedNow, l.soLineId, s.sizeId, 'A')
+        const boxB = inCartons(sealedNow, l.soLineId, s.sizeId, 'B')
+        const nowA = typedA + boxA
+        const nowB = typedB + boxB
+        return {
+          ...s,
+          typedA,
+          typedB,
+          boxA,
+          boxB,
+          /** In the cartons this challan can carry: what Available adds to the loose pieces. */
+          canBox: inCartons(sealedAll, l.soLineId, s.sizeId, 'A'),
+          now: nowA,
+          nowB,
+          vsOrder: r2(s.sent + nowA + nowB - s.ordered),
+          short: typedA > s.inStock,
+          shortB: typedB > s.inStockB,
+        }
       })
-      const nowA = l.sizes ? sizes.reduce((t, s) => t + s.now, 0) : Number(d.qty) || 0
-      const nowB = l.sizes ? sizes.reduce((t, s) => t + s.nowB, 0) : Number(d.bQty) || 0
+      const typedA = l.sizes ? sizes.reduce((t, s) => t + s.typedA, 0) : Number(d.qty) || 0
+      const typedB = l.sizes ? sizes.reduce((t, s) => t + s.typedB, 0) : Number(d.bQty) || 0
+      const boxA = l.sizes ? sizes.reduce((t, s) => t + s.boxA, 0) : inCartons(sealedNow, l.soLineId, null, 'A')
+      const boxB = l.sizes ? sizes.reduce((t, s) => t + s.boxB, 0) : inCartons(sealedNow, l.soLineId, null, 'B')
+      const canBox = l.sizes ? sizes.reduce((t, s) => t + s.canBox, 0) : inCartons(sealedAll, l.soLineId, null, 'A')
+      const nowA = typedA + boxA
+      const nowB = typedB + boxB
       const now = r2(nowA + nowB)
       // A note is wanted only past the line's total, all sizes together: a
       // size over its own order within it is a size jump, not an over-send.
       const over = now > l.pending
       const differ = !!l.sizes && now > 0 && sizes.some((s) => s.vsOrder > 0)
       const done = r2(l.sent + now) >= l.ordered
-      const short = l.sizes ? sizes.some((s) => s.short || s.shortB) : nowA > l.inStock || nowB > l.inStockB
+      const short = l.sizes ? sizes.some((s) => s.short || s.shortB) : typedA > l.inStock || typedB > l.inStockB
       const bRate = l.bGradeRate ?? l.unitPrice
       const value = nowA * l.unitPrice * (1 - l.discount / 100) + nowB * bRate * (1 - l.discount / 100)
       const showB = l.inStockB > 0 || nowB > 0
-      return { l, d, sizes, now, nowA, nowB, showB, over, differ, done, short, value, gst: value * (l.gstRate / 100) }
+      return { l, d, sizes, now, nowA, nowB, typedA, typedB, boxA, boxB, canBox, showB, over, differ, done, short, value, gst: value * (l.gstRate / 100) }
     })
-  }, [prep, send])
+  }, [prep, send, sealedNow, sealedAll])
+  const cartonList = prep?.cartons ?? []
+  /** Cartons are listed: the sizes then show what comes from them apart from the loose pieces typed. */
+  const boxing = cartonList.length > 0
+  const pickedPieces = cartonList.filter((c) => picked.has(c.id)).reduce((t, c) => t + c.pieces, 0)
 
   const pieces = rows.reduce((t, r) => t + r.now, 0)
   const value = rows.reduce((t, r) => t + r.value + r.gst, 0)
@@ -449,9 +569,10 @@ export function DeliveryChallanDialog({
       ordered: rows.reduce((t, r) => t + r.l.ordered, 0),
       sent: rows.reduce((t, r) => t + r.l.sent, 0),
       pending: rows.reduce((t, r) => t + r.l.pending, 0),
-      available: rows.reduce((t, r) => t + r.l.inStock + r.l.inStockB, 0),
+      // Loose pieces, and the pieces in the cartons it can carry.
+      available: rows.reduce((t, r) => t + r.l.inStock + r.l.inStockB, 0) + cartonList.reduce((t, c) => t + c.pieces, 0),
     }),
-    [rows]
+    [rows, cartonList]
   )
 
   const blocker = !prep
@@ -488,25 +609,28 @@ export function DeliveryChallanDialog({
       packingNote: packingNote.trim() || null,
       notes: notes.trim() || null,
       dispatch,
+      // The cartons go whole: the server adds what is inside them to the lines, which carry only the loose pieces typed.
+      cartonIds: [...picked],
       lines: rows.flatMap((r) => [
-        ...(r.nowA > 0
+        // A line with only cartons still goes, empty, to carry its note.
+        ...(r.typedA > 0 || r.boxA > 0
           ? [
               {
                 soLineId: r.l.soLineId,
-                sizes: r.l.sizes ? r.sizes.filter((s) => s.now > 0).map((s) => ({ sizeId: s.sizeId, qty: s.now })) : undefined,
-                qty: r.l.sizes ? undefined : r.nowA,
+                sizes: r.l.sizes ? r.sizes.filter((s) => s.typedA > 0).map((s) => ({ sizeId: s.sizeId, qty: s.typedA })) : undefined,
+                qty: r.l.sizes ? undefined : r.typedA,
                 overNote: r.d.overNote.trim() || null,
               },
             ]
           : []),
         // B-grade pieces on a line of their own, billed at the B-grade rate.
-        ...(r.nowB > 0
+        ...(r.typedB > 0 || r.boxB > 0
           ? [
               {
                 soLineId: r.l.soLineId,
                 grade: 'B' as const,
-                sizes: r.l.sizes ? r.sizes.filter((s) => s.nowB > 0).map((s) => ({ sizeId: s.sizeId, qty: s.nowB })) : undefined,
-                qty: r.l.sizes ? undefined : r.nowB,
+                sizes: r.l.sizes ? r.sizes.filter((s) => s.typedB > 0).map((s) => ({ sizeId: s.sizeId, qty: s.typedB })) : undefined,
+                qty: r.l.sizes ? undefined : r.typedB,
                 overNote: r.d.overNote.trim() || null,
               },
             ]
@@ -698,18 +822,114 @@ export function DeliveryChallanDialog({
                 <Kpi label="This challan" value={pcs(pieces)} tone="primary" />
               </div>
 
+              {/* ── Cartons, whole (28 Dec 2026): ticked or scanned; what is inside counts in each size below. ── */}
+              {boxing && (
+                <Section
+                  icon={Boxes}
+                  title="Cartons"
+                  actions={
+                    <div className="flex items-center gap-1.5">
+                      {picked.size > 0 && (
+                        <button type="button" className="btn-ghost h-7 px-2.5 text-xs" onClick={() => pickCartons(new Set())}>
+                          Clear
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn-secondary h-7 px-2.5 text-xs"
+                        onClick={() => pickCartons(new Set(cartonList.map((c) => c.id)))}
+                        disabled={picked.size === cartonList.length}
+                      >
+                        Add all
+                      </button>
+                    </div>
+                  }
+                >
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                    <div className="relative min-w-0 flex-1 basis-64">
+                      <ScanLine size={14} className="text-muted-foreground pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2" />
+                      <input
+                        className="form-input pl-9"
+                        value={cartonScan}
+                        placeholder="Scan or type a carton number"
+                        aria-label="Scan or type a carton number"
+                        onChange={(e) => setCartonScan(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key !== 'Enter') return
+                          e.preventDefault()
+                          scanCarton()
+                        }}
+                      />
+                    </div>
+                    <p className="text-muted-foreground text-xs tabular-nums" data-carton-count>
+                      <span className="text-foreground font-semibold">{picked.size}</span> of {cartonList.length} {cartonList.length === 1 ? 'carton' : 'cartons'} on
+                      this challan · {pcs(pickedPieces)} pcs
+                    </p>
+                  </div>
+                  {scanNote && <p className="warn-text mt-2 text-xs">{scanNote}</p>}
+                  <div className="border-border mt-2 overflow-x-auto rounded-lg border">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="text-muted-foreground text-[11px] uppercase tracking-wide">
+                          <th className="w-10 px-3 py-1.5" />
+                          <th className="px-3 py-1.5 text-left font-medium">Carton</th>
+                          <th className="hidden whitespace-nowrap px-3 py-1.5 text-left font-medium sm:table-cell">Packed for</th>
+                          <th className="px-3 py-1.5 text-left font-medium">Inside</th>
+                          <th className="px-3 py-1.5 text-right font-medium">Pcs</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-border/60 divide-y">
+                        {cartonList.map((c) => {
+                          const many = new Set(c.lines.map((x) => x.itemId)).size > 1
+                          const codeOf = (itemId: string) => prep.lines.find((l) => l.item.id === itemId)?.item.code ?? ''
+                          const inside = [...c.lines]
+                            .sort((a, b) => codeOf(a.itemId).localeCompare(codeOf(b.itemId)) || a.sequence - b.sequence)
+                            .map((x) => `${many ? `${codeOf(x.itemId)} ` : ''}${x.size ?? '—'} × ${pcs(x.qty)}${x.grade === 'B' ? ' B' : ''}`)
+                            .join(' · ')
+                          return (
+                            <tr key={c.id} className={picked.has(c.id) ? 'bg-primary/5' : ''}>
+                              <td className="px-3 py-1.5">
+                                <input
+                                  type="checkbox"
+                                  className="accent-primary"
+                                  checked={picked.has(c.id)}
+                                  onChange={() => toggleCarton(c.id)}
+                                  aria-label={`Send carton ${c.code}`}
+                                />
+                              </td>
+                              <td className="text-foreground whitespace-nowrap px-3 py-1.5 font-mono text-xs font-medium">
+                                {c.code}
+                                {c.status === 'OPEN' && <span className="text-muted-foreground ml-1.5 font-sans text-[10px] font-normal">opened</span>}
+                              </td>
+                              <td className="text-muted-foreground hidden px-3 py-1.5 text-xs sm:table-cell">{c.forOrder ? 'This order' : 'No order'}</td>
+                              <td className="px-3 py-1.5 text-xs tabular-nums">{inside}</td>
+                              <td className="px-3 py-1.5 text-right tabular-nums">{pcs(c.pieces)}</td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </Section>
+              )}
+
               {/* ── A. Dispatch quantity ── */}
               <Section
                 icon={Package}
                 title="Dispatch quantity"
                 actions={
-                  <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onClick={fillAll} title="Fill each size with what is available, up to what the order still wants">
+                  <button
+                    type="button"
+                    className="btn-secondary h-7 px-2.5 text-xs"
+                    onClick={fillAll}
+                    title={boxing ? 'Put every carton on, then fill each size with loose pieces, up to what the order still wants' : 'Fill each size with what is available, up to what the order still wants'}
+                  >
                     <Wand2 size={13} /> Fill available
                   </button>
                 }
               >
                 <div className="space-y-3" data-grid>
-                  {rows.map(({ l, d, sizes, now, nowB, showB, over, differ, done: lineDone, short: lineShort }) => (
+                  {rows.map(({ l, d, sizes, now, nowB, typedA, boxA, canBox, showB, over, differ, done: lineDone, short: lineShort }) => (
                     <div key={l.soLineId} data-grid-row className="border-border rounded-lg border">
                       <div className="border-border/70 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-b px-3 py-2">
                         <p className="text-foreground text-sm font-medium">
@@ -731,7 +951,8 @@ export function DeliveryChallanDialog({
                               <th className="px-3 py-1.5 text-right font-medium">Sent before</th>
                               <th className="px-3 py-1.5 text-right font-medium">Pending</th>
                               <th className="px-3 py-1.5 text-right font-medium">Available</th>
-                              <th className="w-32 px-3 py-1.5 text-right font-medium">Dispatch now</th>
+                              {boxing && <th className="px-3 py-1.5 text-right font-medium">From cartons</th>}
+                              <th className="w-32 px-3 py-1.5 text-right font-medium">{boxing ? 'Loose now' : 'Dispatch now'}</th>
                               {showB && <th className="w-32 px-3 py-1.5 text-right font-medium text-amber-600">B-grade now</th>}
                             </tr>
                           </thead>
@@ -745,16 +966,24 @@ export function DeliveryChallanDialog({
                                   <td className="px-3 py-1.5 text-right tabular-nums" title={s.over ? `${pcs(s.over)} already sent more than ordered` : undefined}>
                                     {pcs(s.pending)}
                                   </td>
-                                  <td className={`px-3 py-1.5 text-right tabular-nums ${s.inStock < s.pending ? 'warn-text' : ''}`}>
+                                  <td className={`px-3 py-1.5 text-right tabular-nums ${s.inStock + s.canBox < s.pending ? 'warn-text' : ''}`}>
                                     {pcs(s.inStock)}
                                     {showB && s.inStockB > 0 && <span className="block text-[10px] leading-tight text-amber-600">+{pcs(s.inStockB)} B-grade</span>}
-                                    {s.sealed ? <span className="text-muted-foreground block whitespace-nowrap text-[10px] leading-tight">+{pcs(s.sealed)} sealed</span> : null}
+                                    {s.canBox > 0 && <span className="text-muted-foreground block whitespace-nowrap text-[10px] leading-tight">+{pcs(s.canBox)} in cartons</span>}
+                                    {(s.sealed ?? 0) > s.canBox ? (
+                                      <span className="text-muted-foreground block whitespace-nowrap text-[10px] leading-tight" title="In cartons this challan cannot carry">
+                                        +{pcs((s.sealed ?? 0) - s.canBox)} sealed
+                                      </span>
+                                    ) : null}
                                     {s.held ? (
                                       <span className="text-muted-foreground block whitespace-nowrap text-[10px] leading-tight" title={`On ${s.heldOn?.join(', ')}`}>
                                         {pcs(s.held)} on a draft
                                       </span>
                                     ) : null}
                                   </td>
+                                  {boxing && (
+                                    <td className={`px-3 py-1.5 text-right tabular-nums ${s.boxA ? 'text-primary font-medium' : 'text-muted-foreground'}`}>{pcs(s.boxA)}</td>
+                                  )}
                                   <td className="px-3 py-1">
                                     <StepInput
                                       className={`form-input h-8 w-full text-right tabular-nums ${
@@ -762,7 +991,7 @@ export function DeliveryChallanDialog({
                                       }`}
                                       value={d.sizes[s.sizeId] ?? ''}
                                       placeholder="0"
-                                      aria-label={`${l.item.code} size ${s.code}, send now`}
+                                      aria-label={`${l.item.code} size ${s.code}, ${boxing ? 'loose pieces' : 'send now'}`}
                                       title={
                                         s.short
                                           ? `Only ${pcs(s.inStock)} available in this store`
@@ -792,7 +1021,11 @@ export function DeliveryChallanDialog({
                                 <td className="px-3 py-1.5 text-right tabular-nums">{pcs(l.ordered)}</td>
                                 <td className="text-muted-foreground px-3 py-1.5 text-right tabular-nums">{pcs(l.sent)}</td>
                                 <td className="px-3 py-1.5 text-right tabular-nums">{pcs(l.pending)}</td>
-                                <td className={`px-3 py-1.5 text-right tabular-nums ${l.inStock < l.pending ? 'warn-text' : ''}`}>{pcs(l.inStock)}</td>
+                                <td className={`px-3 py-1.5 text-right tabular-nums ${l.inStock + canBox < l.pending ? 'warn-text' : ''}`}>
+                                  {pcs(l.inStock)}
+                                  {canBox > 0 && <span className="text-muted-foreground block whitespace-nowrap text-[10px] leading-tight">+{pcs(canBox)} in cartons</span>}
+                                </td>
+                                {boxing && <td className={`px-3 py-1.5 text-right tabular-nums ${boxA ? 'text-primary font-medium' : 'text-muted-foreground'}`}>{pcs(boxA)}</td>}
                                 <td className="px-3 py-1">
                                   <StepInput
                                     className={`form-input h-8 w-full text-right tabular-nums ${lineShort ? 'border-destructive/60' : over ? 'border-primary/60' : ''}`}
@@ -823,8 +1056,9 @@ export function DeliveryChallanDialog({
                                 <td className="px-3 py-1.5 text-right tabular-nums">{pcs(l.ordered)}</td>
                                 <td className="px-3 py-1.5 text-right tabular-nums">{pcs(l.sent)}</td>
                                 <td className="px-3 py-1.5 text-right tabular-nums">{pcs(l.pending)}</td>
-                                <td className="px-3 py-1.5 text-right tabular-nums">{pcs(l.inStock)}</td>
-                                <td className="text-primary px-3 py-1.5 text-right tabular-nums">{pcs(now - nowB)}</td>
+                                <td className="px-3 py-1.5 text-right tabular-nums">{pcs(l.inStock + canBox)}</td>
+                                {boxing && <td className="text-primary px-3 py-1.5 text-right tabular-nums">{pcs(boxA)}</td>}
+                                <td className="text-primary px-3 py-1.5 text-right tabular-nums">{pcs(boxing ? typedA : now - nowB)}</td>
                                 {showB && <td className="px-3 py-1.5 text-right tabular-nums text-amber-600">{pcs(nowB)}</td>}
                               </tr>
                             </tfoot>
@@ -856,13 +1090,17 @@ export function DeliveryChallanDialog({
                             />
                           </div>
                         )}
-                        {l.sealed && l.cartons?.length ? (
-                          <p className="text-muted-foreground pt-2 text-xs">
-                            {pcs(l.sealed)} pcs are sealed in {l.cartons.length === 1 ? 'carton' : 'cartons'}{' '}
-                            <span className="text-foreground font-mono">{l.cartons.join(', ')}</span>: dispatch {l.cartons.length === 1 ? 'it' : 'them'} from Finished Goods →
-                            Cartons, or open {l.cartons.length === 1 ? 'it' : 'one'} there first.
-                          </p>
-                        ) : null}
+                        {(() => {
+                          // Sealed in cartons this challan cannot carry: packed for another order, or holding other garments too.
+                          const elsewhere = (l.cartons ?? []).filter((code) => !cartonList.some((c) => c.code === code))
+                          const n = (l.sealed ?? 0) - canBox
+                          return n > 0 && elsewhere.length ? (
+                            <p className="text-muted-foreground pt-2 text-xs">
+                              {pcs(n)} pcs are sealed in {elsewhere.length === 1 ? 'carton' : 'cartons'} <span className="text-foreground font-mono">{elsewhere.join(', ')}</span>,
+                              packed for another order or with other garments: open {elsewhere.length === 1 ? 'it' : 'one'} in Finished Goods → Cartons to send them.
+                            </p>
+                          ) : null
+                        })()}
                         {lineShort && <p className="text-destructive pt-2 text-xs">Not enough available in this store. It can be saved as a draft, but not dispatched yet.</p>}
                       </div>
                     </div>
@@ -875,6 +1113,11 @@ export function DeliveryChallanDialog({
                 <div className="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-x-4 gap-y-3 md:grid-cols-4">
                   <Field label="Cartons" htmlFor="dc-cartons">
                     <StepInput id="dc-cartons" className="form-input tabular-nums" value={cartons} placeholder="0" onValueChange={setCartons} />
+                    {picked.size > 0 && (
+                      <span className="text-muted-foreground mt-1 block text-[11px]">
+                        {picked.size} {picked.size === 1 ? 'carton' : 'cartons'} ticked above
+                      </span>
+                    )}
                   </Field>
                   <Field label="Bale / package no." htmlFor="dc-bales">
                     <input id="dc-bales" className="form-input" maxLength={200} value={baleNumbers} placeholder="e.g. 1, 2" onChange={(e) => setBaleNumbers(e.target.value)} />
@@ -896,16 +1139,24 @@ export function DeliveryChallanDialog({
                     />
                   </Field>
                 </div>
-                {(prep.packedCartons ?? []).length > 0 && (
+                {picked.size > 0 && (
                   <p className="text-muted-foreground mt-3 flex items-start gap-1.5 text-xs">
                     <Package size={13} className="mt-px shrink-0" />
-                    <span>
-                      Packed for this order in Finished Goods:{' '}
-                      {prep.packedCartons!.map((c) => `${c.code} (${pcs(c.pieces)} pcs${c.onChallan ? `, on ${c.onChallan}` : ''})`).join(' · ')}. Cartons go out on their own challan from
-                      Finished Goods → Cartons → Dispatch.
-                    </span>
+                    <span>The packing list gets its number when this challan is dispatched, listing each carton and what is in it.</span>
                   </p>
                 )}
+                {(() => {
+                  // Packed for this order but not listable here: in another store, or on another challan.
+                  const away = (prep.packedCartons ?? []).filter((c) => !cartonList.some((x) => x.code === c.code))
+                  return away.length ? (
+                    <p className="text-muted-foreground mt-2 flex items-start gap-1.5 text-xs">
+                      <Info size={13} className="mt-px shrink-0" />
+                      <span>
+                        Also packed for this order: {away.map((c) => `${c.code} (${pcs(c.pieces)} pcs${c.onChallan ? `, on ${c.onChallan}` : ', in another store'})`).join(' · ')}.
+                      </span>
+                    </p>
+                  ) : null
+                })()}
               </Section>
 
               {/* ── C. Shipping ── */}

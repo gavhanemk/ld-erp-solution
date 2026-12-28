@@ -527,20 +527,64 @@ async function loadedOn(tx: Prisma.TransactionClient, dcId: string) {
   return { cartons: cartons.length, loose: loose.length, pieces, total: pieces.reduce((t, p) => t + p.qty, 0) }
 }
 
+type Piece = { itemId: string; sizeId: string | null; grade: string; qty: number }
+const pieceKey = (p: { itemId: string; sizeId: string | null; grade: string }) => `${p.itemId}|${p.sizeId ?? ''}|${p.grade === 'B' ? 'B' : 'A'}`
+
+/** A challan's lines as pieces, by garment, size and grade. */
+function piecesOnLines(lines: Array<{ itemId: string | null; grade: string; qty: unknown; sizes: Array<{ sizeId: string | null; qty: unknown }> }>) {
+  const on = new Map<string, Piece>()
+  for (const l of lines) {
+    if (!l.itemId) continue
+    const parts = l.sizes.length ? l.sizes.map((s) => ({ sizeId: s.sizeId, qty: Number(s.qty) })) : [{ sizeId: null, qty: Number(l.qty) }]
+    for (const part of parts) {
+      const p = { itemId: l.itemId, sizeId: part.sizeId, grade: l.grade === 'B' ? 'B' : 'A' }
+      const hit = on.get(pieceKey(p)) ?? { ...p, qty: 0 }
+      hit.qty += part.qty
+      on.set(pieceKey(p), hit)
+    }
+  }
+  return on
+}
+
 /**
- * A draft challan's lines written again from everything loaded on it — cartons and loose pieces together. With
- * nothing left on it, the empty draft is cancelled rather than left sitting.
+ * What a challan carries beyond what is loaded on it — loose pieces typed beside its cartons on the sales order's
+ * challan (28 Dec 2026) — and the notes on its lines. Read before a carton or a tag goes on or off, so writing it
+ * again from what is loaded keeps them.
+ */
+export async function typedOn(tx: Prisma.TransactionClient, dcId: string) {
+  const [dc, loaded] = await Promise.all([
+    tx.deliveryChallan.findUniqueOrThrow({
+      where: { id: dcId },
+      select: { lines: { select: { itemId: true, soLineId: true, grade: true, qty: true, overNote: true, sizes: { select: { sizeId: true, qty: true } } } } },
+    }),
+    loadedOn(tx, dcId),
+  ])
+  const left = piecesOnLines(dc.lines)
+  for (const p of loaded.pieces) {
+    const hit = left.get(pieceKey(p))
+    if (hit) hit.qty -= p.qty
+  }
+  const notes = new Map<string, string>()
+  for (const l of dc.lines) if (l.soLineId && l.overNote) notes.set(`${l.soLineId}|${l.grade === 'B' ? 'B' : 'A'}`, l.overNote)
+  return { pieces: [...left.values()].filter((p) => p.qty > 0.0005), notes }
+}
+
+/**
+ * A draft challan's lines written again from everything loaded on it — cartons and loose pieces together — and
+ * what was typed beside them (`typed`, read before the change). With nothing left on it, the empty draft is
+ * cancelled rather than left sitting.
  */
 export async function rebuildDispatchChallan(
   tx: Prisma.TransactionClient,
   dcId: string,
   userId: string,
   /** A carton was just taken off: with none left, its carton count no longer stands. */
-  opts: { cartonOff?: boolean } = {},
+  opts: { cartonOff?: boolean; typed?: Awaited<ReturnType<typeof typedOn>> } = {},
 ): Promise<{ cartons: number; loose: number; emptied: boolean }> {
   const dc = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dcId } })
   const loaded = await loadedOn(tx, dcId)
-  if (!loaded.cartons && !loaded.loose) {
+  const typed = opts.typed ?? { pieces: [], notes: new Map<string, string>() }
+  if (!loaded.cartons && !loaded.loose && !typed.pieces.length) {
     await tx.deliveryChallanLine.deleteMany({ where: { dcId } })
     await tx.deliveryChallan.update({
       where: { id: dcId },
@@ -563,9 +607,12 @@ export async function rebuildDispatchChallan(
       eWayBillNumber: dc.eWayBillNumber,
       // Cartons loaded count themselves; a challan of loose pieces keeps the number typed for it, not one its cartons left.
       cartons: loaded.cartons || (opts.cartonOff ? null : dc.cartons),
+      baleNumbers: dc.baleNumbers,
+      packingListRef: dc.packingListRef,
+      grossWeight: dc.grossWeight != null ? Number(dc.grossWeight) : null,
       packingNote: dc.packingNote,
       notes: dc.notes,
-      lines: linesOf(order, loaded.pieces),
+      lines: linesOf(order, [...loaded.pieces, ...typed.pieces]).map((l) => ({ ...l, overNote: typed.notes.get(`${l.soLineId}|${l.grade}`) ?? null })),
     },
     { id: dc.id },
     userId,
@@ -573,12 +620,26 @@ export async function rebuildDispatchChallan(
   return { cartons: loaded.cartons, loose: loaded.loose, emptied: false }
 }
 
-/** A challan about to go: its lines must still be what is loaded on it, cartons and loose pieces. */
+/**
+ * A challan about to go: everything loaded on it — what is inside its cartons, the tagged pieces scanned onto it — must
+ * be on its lines. More on its lines is loose pieces typed beside the cartons on the sales order's challan (28 Dec
+ * 2026), which the stock check holds to the store's loose pieces when it goes.
+ */
 export async function assertLoadedMatches(tx: Prisma.TransactionClient, dcId: string): Promise<void> {
-  const dc = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dcId }, select: { dcNumber: true, lines: { select: { qty: true } } } })
+  const dc = await tx.deliveryChallan.findUniqueOrThrow({
+    where: { id: dcId },
+    select: { dcNumber: true, lines: { select: { itemId: true, grade: true, qty: true, sizes: { select: { sizeId: true, qty: true } } } } },
+  })
   const loaded = await loadedOn(tx, dcId)
-  const onLines = Math.round(dc.lines.reduce((t, l) => t + Number(l.qty), 0))
-  if (onLines !== loaded.total) {
+  const on = piecesOnLines(dc.lines)
+  const need = new Map<string, number>()
+  for (const p of loaded.pieces) need.set(pieceKey(p), (need.get(pieceKey(p)) ?? 0) + p.qty)
+  const short = [...need].reduce((t, [key, qty]) => t + Math.max(0, qty - (on.get(key)?.qty ?? 0)), 0)
+  // And each line's count is still its sizes' count: what leaves the store and what the order is told went agree.
+  const counted = dc.lines.reduce((t, l) => t + Number(l.qty), 0)
+  const bySize = [...on.values()].reduce((t, p) => t + p.qty, 0)
+  if (short > 0.0005 || Math.abs(counted - bySize) > 0.0005) {
+    const onLines = Math.round(counted)
     throw new AppError(
       `${dc.dcNumber} lists ${onLines} pcs, but its cartons and scanned pieces hold ${loaded.total}. Take something off and scan it again.`,
       409,
@@ -618,13 +679,15 @@ export async function addCartonToChallan(tx: Prisma.TransactionClient, data: { s
   const theirs = order.isJobWork ? c.ownership === 'CUSTOMER_OWNED' && c.ownerCustomerId === order.customerId : c.ownership === 'OWNED'
   if (!theirs) throw new AppError(`${c.code} holds ${c.ownership === 'OWNED' ? 'our own goods' : "a customer's goods"}, not ${order.soNumber}'s.`, 400, 'WRONG_OWNER')
 
+  // What was typed beside the cartons on the sales order's challan stays on it.
+  const typed = dcId ? await typedOn(tx, dcId) : undefined
   if (!dcId) {
     const created = await writeChallan(tx, order, { soId: data.soId, warehouseId: c.warehouseId, cartons: 1, lines: linesOf(order, inside) }, null, userId)
     dcId = created.id
   }
   // Loaded now: its place on the packing list.
   await tx.fgCarton.update({ where: { id: c.id }, data: { dcId, loadedAt: new Date() } })
-  await rebuildDispatchChallan(tx, dcId, userId)
+  await rebuildDispatchChallan(tx, dcId, userId, { typed })
   return { dcId, carton: c }
 }
 
@@ -636,9 +699,10 @@ export async function removeCartonFromChallan(tx: Prisma.TransactionClient, dcId
   if (dc.status !== 'DRAFT') throw new AppError(`${dc.dcNumber} is already ${dc.status.toLowerCase()}.`, 409, 'NOT_DRAFT')
   const c = await tx.fgCarton.findUnique({ where: { id: cartonId }, select: { id: true, code: true, dcId: true } })
   if (!c || c.dcId !== dcId) throw new AppError(`That carton is not on ${dc.dcNumber}.`, 400, 'NOT_ON')
+  const typed = await typedOn(tx, dcId)
   await tx.fgCarton.update({ where: { id: c.id }, data: { dcId: null, loadedAt: null } })
-  // The rest stays on it (cartons and loose pieces); with nothing left the draft goes.
-  const { emptied } = await rebuildDispatchChallan(tx, dcId, userId, { cartonOff: true })
+  // The rest stays on it (cartons, loose pieces and what was typed beside them); with nothing left the draft goes.
+  const { emptied } = await rebuildDispatchChallan(tx, dcId, userId, { cartonOff: true, typed })
   return { emptied, dcNumber: dc.dcNumber, code: c.code }
 }
 
@@ -701,6 +765,81 @@ export async function cartonsFreeFor(db: Prisma.TransactionClient, soId: string)
     take: 500,
   })
   return rows.filter((c) => c.lines.every((l) => onOrder.has(l.itemId)) && c.lines.some((l) => l.qty > l.outQty))
+}
+
+/**
+ * Cartons the sales order's delivery challan can carry from one store (28 Dec 2026): free ones packed for the order or
+ * for no order, holding only its items, of its side — and those already on this draft.
+ */
+export async function cartonsForChallan(db: Prisma.TransactionClient, soId: string, warehouseId: string, dcId: string | null) {
+  const order = await db.salesOrder.findUnique({ where: { id: soId }, select: { isJobWork: true, customerId: true, lines: { select: { itemId: true } } } })
+  if (!order) throw new AppError('Sales order not found', 404, 'NOT_FOUND')
+  const onOrder = new Set(order.lines.map((l) => l.itemId).filter(Boolean) as string[])
+  const side = order.isJobWork ? { ownership: 'CUSTOMER_OWNED' as const, ownerCustomerId: order.customerId } : { ownership: 'OWNED' as const }
+  const rows = await db.fgCarton.findMany({
+    where: {
+      status: { in: ['PACKED', 'OPEN'] },
+      warehouseId,
+      ...side,
+      AND: [{ OR: [{ soId }, { soId: null }] }, { OR: [{ dcId: null }, ...(dcId ? [{ dcId }] : [])] }],
+      lines: { some: { itemId: { in: [...onOrder] } } },
+    },
+    include: cartonInclude,
+    orderBy: { code: 'asc' },
+    take: 500,
+  })
+  return rows.filter((c) => c.lines.every((l) => onOrder.has(l.itemId)) && c.lines.some((l) => l.qty > l.outQty))
+}
+
+/** What is still inside a carton, as pieces. */
+const insideOf = (c: CartonFull): Piece[] => c.lines.filter((l) => l.qty > l.outQty).map((l) => ({ itemId: l.itemId, sizeId: l.sizeId, grade: l.grade, qty: l.qty - l.outQty }))
+
+/**
+ * The cartons picked on the sales order's challan (28 Dec 2026), each locked and checked as a scan onto it is, and
+ * what is inside them.
+ */
+export async function cartonsPicked(tx: Prisma.TransactionClient, order: Order, warehouseId: string, ids: string[], dcId: string | null) {
+  const cartons: CartonFull[] = []
+  for (const id of [...new Set(ids)].sort()) {
+    await tx.$queryRaw`SELECT id FROM ld_erp.fg_cartons WHERE id = ${id} FOR UPDATE`
+    const c = await tx.fgCarton.findUnique({ where: { id }, include: cartonInclude })
+    if (!c) throw new AppError('A carton picked is no longer there. Open the challan again.', 404, 'NOT_FOUND')
+    if (c.status === 'DISPATCHED') throw new AppError(`${c.code} is dispatched already.`, 409, 'NOT_PACKED')
+    if ((c.status !== 'PACKED' && c.status !== 'OPEN') || !insideOf(c).length) throw new AppError(`${c.code} has nothing inside.`, 409, 'EMPTY_CARTON')
+    if (c.dcId && c.dcId !== dcId) throw new AppError(`${c.code} is already loaded on ${c.dc?.dcNumber ?? 'another challan'}.`, 409, 'ON_OTHER_CHALLAN')
+    if (c.soId && c.soId !== order.id) throw new AppError(`${c.code} was packed for ${c.so?.soNumber ?? 'another order'}.`, 400, 'OTHER_ORDER')
+    if (c.warehouseId !== warehouseId) throw new AppError(`${c.code} is in ${c.warehouse.name}; this challan sends from another store.`, 400, 'WRONG_STORE')
+    const off = c.lines.find((l) => !order.lines.some((ol) => ol.itemId === l.itemId))
+    if (off) throw new AppError(`${c.code} holds ${off.item.code}, which is not on ${order.soNumber}.`, 400, 'NOT_ON_ORDER')
+    const theirs = order.isJobWork ? c.ownership === 'CUSTOMER_OWNED' && c.ownerCustomerId === order.customerId : c.ownership === 'OWNED'
+    if (!theirs) throw new AppError(`${c.code} holds ${c.ownership === 'OWNED' ? 'our own goods' : "a customer's goods"}, not ${order.soNumber}'s.`, 400, 'WRONG_OWNER')
+    cartons.push(c)
+  }
+  return { cartons, pieces: cartons.flatMap(insideOf) }
+}
+
+type LineIn = { soLineId: string; grade?: 'A' | 'B'; sizes?: Array<{ sizeId: string; qty: number }>; qty?: number; overNote?: string | null }
+
+/** The loose pieces typed on the challan with the picked cartons' pieces added: one line per order line and grade. */
+export function withCartons(order: Order, typed: LineIn[], pieces: Piece[]): LineIn[] {
+  const out: LineIn[] = typed.map((l) => ({ ...l, sizes: l.sizes?.map((s) => ({ ...s })) }))
+  for (const c of linesOf(order, pieces) as LineIn[]) {
+    const hit = out.find((l) => l.soLineId === c.soLineId && (l.grade ?? 'A') === (c.grade ?? 'A'))
+    if (!hit) {
+      out.push({ ...c, overNote: out.find((l) => l.soLineId === c.soLineId && l.overNote?.trim())?.overNote ?? null })
+      continue
+    }
+    if (c.sizes) {
+      const sizes = hit.sizes ?? []
+      for (const s of c.sizes) {
+        const z = sizes.find((x) => x.sizeId === s.sizeId)
+        if (z) z.qty += s.qty
+        else sizes.push({ ...s })
+      }
+      hit.sizes = sizes
+    } else hit.qty = (hit.qty ?? 0) + (c.qty ?? 0)
+  }
+  return out
 }
 
 /** The loaded challan sent: its lines must still be what its cartons hold. */

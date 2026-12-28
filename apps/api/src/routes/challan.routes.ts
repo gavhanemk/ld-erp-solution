@@ -60,7 +60,7 @@ const lineSchema = z.object({
   grade: z.enum(['A', 'B']).optional(),
 })
 
-const challanSchema = z.object({
+export const challanSchema = z.object({
   soId: z.string().min(1, 'Pick the order'),
   dcDate: z.coerce.date().optional(),
   warehouseId: z.string().min(1, 'Pick the store the goods leave from'),
@@ -79,8 +79,13 @@ const challanSchema = z.object({
   notes: z.string().max(1000).optional().nullable(),
   /** Dispatch on saving, rather than keep it as a draft. */
   dispatch: z.boolean().optional(),
-  lines: z.array(lineSchema).min(1, 'Put at least one item on the challan'),
-})
+  /**
+   * The finished-goods cartons going on it, whole (28 Dec 2026): what is inside them is added to `lines`, which then
+   * carry only the loose pieces typed beside them. Left out, a draft with cartons on it cannot be changed here.
+   */
+  cartonIds: z.array(z.string().min(1)).max(500).optional(),
+  lines: z.array(lineSchema),
+}).refine((d) => d.lines.length > 0 || (d.cartonIds?.length ?? 0) > 0, { message: 'Put at least one item on the challan', path: ['lines'] })
 
 const reasonSchema = z.object({ reason: z.string().trim().min(5, 'Say why, in a few words').max(500) })
 
@@ -190,9 +195,23 @@ async function heldOnDrafts(itemIds: string[], warehouseId: string, owner: Retur
         so: owner.ownership === 'OWNED' ? { isJobWork: false } : { isJobWork: true, customerId: owner.ownerCustomerId ?? '' },
       },
     },
-    select: { itemId: true, grade: true, qty: true, dc: { select: { dcNumber: true } }, sizes: { select: { sizeId: true, qty: true } } },
+    select: { dcId: true, itemId: true, grade: true, qty: true, dc: { select: { dcNumber: true } }, sizes: { select: { sizeId: true, qty: true } } },
   })
+  // What is inside the cartons loaded on those drafts is counted as sealed already, not held again (28 Dec 2026).
+  const loaded = lines.length
+    ? await prisma.fgCartonLine.findMany({
+        where: { itemId: { in: itemIds }, carton: { dcId: { in: [...new Set(lines.map((l) => l.dcId))] }, status: { in: ['PACKED', 'OPEN'] } } },
+        select: { itemId: true, sizeId: true, grade: true, qty: true, outQty: true },
+      })
+    : []
   const held = new Map<string, { qty: number; on: string[] }>()
+  for (const l of loaded) {
+    if (l.qty <= l.outQty) continue
+    const key = `${l.itemId}|${l.sizeId ?? ''}|${l.grade === 'B' ? 'B' : 'A'}`
+    const hit = held.get(key) ?? { qty: 0, on: [] }
+    hit.qty -= l.qty - l.outQty
+    held.set(key, hit)
+  }
   const add = (key: string, qty: number, dcNumber: string) => {
     const hit = held.get(key) ?? { qty: 0, on: [] }
     hit.qty += qty
@@ -204,7 +223,10 @@ async function heldOnDrafts(itemIds: string[], warehouseId: string, owner: Retur
     if (l.sizes.length) for (const s of l.sizes) add(`${l.itemId}|${s.sizeId ?? ''}|${l.grade}`, Number(s.qty), l.dc.dcNumber)
     else add(`${l.itemId}||${l.grade}`, Number(l.qty), l.dc.dcNumber)
   }
-  return (itemId: string, sizeId: string | null, grade: 'A' | 'B') => held.get(`${itemId}|${sizeId ?? ''}|${grade}`) ?? { qty: 0, on: [] }
+  return (itemId: string, sizeId: string | null, grade: 'A' | 'B') => {
+    const hit = held.get(`${itemId}|${sizeId ?? ''}|${grade}`)
+    return hit && hit.qty > 0.0005 ? hit : { qty: 0, on: [] }
+  }
 }
 
 /**
@@ -220,7 +242,9 @@ async function heldOnDrafts(itemIds: string[], warehouseId: string, owner: Retur
  * are not counted against it.
  *
  * Also: the order's other open drafts (open one instead of starting another),
- * the cartons already packed for it, and on a job-work order the fabric each
+ * the cartons already packed for it, the cartons this challan can carry from
+ * the store (`cartons`, 28 Dec 2026: packed for it or for no order, free or
+ * already on this draft, with what is inside), and on a job-work order the fabric each
  * garment was made from, read from production (services/fabricTrace).
  * Stock is read here, under the sales permission, so a sales coordinator does
  * not need Inventory rights to see what can be sent.
@@ -311,6 +335,9 @@ router.get('/prepare', requirePermission(MODULE, 'view'), async (req, res) => {
       }
     })
   )
+  // The cartons this challan can carry, whole: what is inside each, by garment, size and grade.
+  const { cartonsForChallan } = await import('../services/fgCarton.service')
+  const canCarry = warehouseId ? await cartonsForChallan(prisma, order.id, warehouseId, dcId || null) : []
   const [otherDrafts, packedCartons] = await Promise.all([
     prisma.deliveryChallan.findMany({
       where: { soId: order.id, status: 'DRAFT', id: { not: dcId } },
@@ -344,6 +371,18 @@ router.get('/prepare', requirePermission(MODULE, 'view'), async (req, res) => {
       lines,
       otherDrafts,
       packedCartons: packedCartons.map((c) => ({ code: c.code, pieces: c.lines.reduce((s, x) => s + x.qty, 0), onChallan: c.dc?.dcNumber ?? null })),
+      cartons: canCarry.map((c) => {
+        const inside = c.lines.filter((l) => l.qty > l.outQty)
+        return {
+          id: c.id,
+          code: c.code,
+          status: c.status,
+          forOrder: c.soId === order.id,
+          onThis: !!dcId && c.dcId === dcId,
+          pieces: inside.reduce((t, l) => t + l.qty - l.outQty, 0),
+          lines: inside.map((l) => ({ itemId: l.itemId, sizeId: l.sizeId, size: l.size?.code ?? null, sequence: l.size?.sequence ?? 0, grade: l.grade === 'B' ? 'B' : 'A', qty: l.qty - l.outQty })),
+        }
+      }),
     },
   })
 })
@@ -780,6 +819,38 @@ export async function loadOpenOrder(tx: Prisma.TransactionClient, soId: string) 
   return order
 }
 
+/**
+ * The challan window's save (28 Dec 2026): the loose pieces typed and the cartons picked, whole. What is inside the
+ * cartons is added to the lines; cartons dropped come off it, cartons picked go on it, in their place on its packing
+ * list. Sent without `cartonIds`, a draft with cartons on it is refused, as before.
+ */
+export async function writeFromWindow(tx: Prisma.TransactionClient, order: OrderForDispatch, data: z.infer<typeof challanSchema>, existing: { id: string; dcNumber: string } | null, userId: string) {
+  if (!data.cartonIds) {
+    if (existing && (await cartonsOnChallan(tx, existing.id))) {
+      throw new AppError(`${existing.dcNumber}'s lines come from the cartons loaded on it: change them on Inventory → Finished Goods → Cartons → Dispatch.`, 409, 'HAS_CARTONS')
+    }
+    return writeChallan(tx, order, data, existing, userId)
+  }
+  const { cartonsPicked, withCartons } = await import('../services/fgCarton.service')
+  const { cartons, pieces } = await cartonsPicked(tx, order, data.warehouseId, data.cartonIds, existing?.id ?? null)
+  const dc = await writeChallan(
+    tx,
+    order,
+    {
+      ...data,
+      lines: withCartons(order, data.lines, pieces),
+      // Its cartons count themselves; a bigger number typed counts boxes of loose pieces too.
+      cartons: cartons.length ? Math.max(cartons.length, data.cartons ?? 0) : (data.cartons ?? null),
+    },
+    existing,
+    userId,
+  )
+  const ids = cartons.map((c) => c.id)
+  await tx.fgCarton.updateMany({ where: { dcId: dc.id, id: { notIn: ids } }, data: { dcId: null, loadedAt: null } })
+  await tx.fgCarton.updateMany({ where: { id: { in: ids }, dcId: null }, data: { dcId: dc.id, loadedAt: new Date() } })
+  return dc
+}
+
 /** "DC-… dispatched: 238.17 mtr · 20 pcs out of stock" — each unit on its own, never added together. */
 const dispatchedMessage = (dcNumber: string, lines: Array<{ qty: unknown; uom?: { symbol: string } | null }>) => {
   const byUnit = new Map<string, number>()
@@ -794,7 +865,7 @@ router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, r
   const dc = await prisma.$transaction(
     async (tx) => {
       const order = await loadOpenOrder(tx, data.soId)
-      const created = await writeChallan(tx, order, data, null, req.user!.id)
+      const created = await writeFromWindow(tx, order, data, null, req.user!.id)
       if (data.dispatch) await dispatchChallan(tx, created.id, req.user!.id)
       return tx.deliveryChallan.findUniqueOrThrow({ where: { id: created.id }, include: challanInclude })
     },
@@ -819,11 +890,8 @@ router.patch('/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest,
       if (!before) throw new AppError('Delivery challan not found', 404, 'NOT_FOUND')
       if (before.status !== 'DRAFT') throw new AppError(`${before.dcNumber} has gone; it can no longer be changed`, 409, 'NOT_DRAFT')
       if (data.soId !== before.soId) throw new AppError('A challan cannot move to another order', 400, 'ORDER_CHANGED')
-      if (await cartonsOnChallan(tx, before.id)) {
-        throw new AppError(`${before.dcNumber}'s lines come from the cartons loaded on it: change them on Inventory → Finished Goods → Cartons → Dispatch.`, 409, 'HAS_CARTONS')
-      }
       const order = await loadOpenOrder(tx, before.soId)
-      await writeChallan(tx, order, data, { id: before.id }, req.user!.id)
+      await writeFromWindow(tx, order, data, { id: before.id, dcNumber: before.dcNumber }, req.user!.id)
       if (data.dispatch) await dispatchChallan(tx, before.id, req.user!.id)
       const after = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: before.id }, include: challanInclude })
       return { before, after }
@@ -863,15 +931,12 @@ router.post('/preview', requirePermission(MODULE, 'view'), async (req: AuthReque
       if (!before) throw new AppError('Delivery challan not found', 404, 'NOT_FOUND')
       if (before.status !== 'DRAFT') throw new AppError(`${before.dcNumber} has gone; it can no longer be changed`, 409, 'NOT_DRAFT')
       if (data.soId !== before.soId) throw new AppError('A challan cannot move to another order', 400, 'ORDER_CHANGED')
-      if (await cartonsOnChallan(tx, before.id)) {
-        throw new AppError(`${before.dcNumber}'s lines come from the cartons loaded on it: change them on Inventory → Finished Goods → Cartons → Dispatch.`, 409, 'HAS_CARTONS')
-      }
       const order = await loadOpenOrder(tx, before.soId)
-      await writeChallan(tx, order, data, { id }, req.user!.id)
+      await writeFromWindow(tx, order, data, { id, dcNumber: before.dcNumber }, req.user!.id)
       dcId = id
     } else {
       const order = await loadOpenOrder(tx, data.soId)
-      dcId = (await writeChallan(tx, order, data, null, req.user!.id)).id
+      dcId = (await writeFromWindow(tx, order, data, null, req.user!.id)).id
     }
     if (data.dispatch) await dispatchChallan(tx, dcId, req.user!.id)
     return challanPrintData(tx, dcId)
