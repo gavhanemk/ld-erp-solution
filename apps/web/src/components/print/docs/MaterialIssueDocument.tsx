@@ -70,6 +70,21 @@ export interface MaterialIssuePrint {
   }>
 }
 
+/**
+ * What was handed over, a line per day and item (28 Dec 2026): issued by quantity, an item goes from
+ * several stickers at once — "105 doz Test PIN", not ten lines of 10. The stickers are listed apart.
+ */
+function handedByDay(rows: MaterialIssuePrint['handovers']) {
+  const out: Array<{ transactionDate: string; qty: number; item: MaterialIssuePrint['handovers'][number]['item'] }> = []
+  for (const h of rows) {
+    const day = shortDate(h.transactionDate)
+    const same = out.find((o) => shortDate(o.transactionDate) === day && o.item.code === h.item.code)
+    if (same) same.qty = Math.round((same.qty + Number(h.outQty)) * 1000) / 1000
+    else out.push({ transactionDate: h.transactionDate, qty: Number(h.outQty), item: h.item })
+  }
+  return out
+}
+
 const COLS: SheetColumn[] = [
   { key: 'sn', head: 'S.N', width: '5%', align: 'center' },
   { key: 'code', head: 'Item Code', width: '13%' },
@@ -248,9 +263,9 @@ export function MaterialIssueDocument({ data }: { data: MaterialIssuePrint }) {
               <Note title="Handed over">
                 {handovers.length === 0
                   ? 'Nothing yet.'
-                  : handovers.map((h, i) => (
+                  : handedByDay(handovers).map((h, i) => (
                       <div key={i}>
-                        {shortDate(h.transactionDate)} · {qty(h.outQty)} {h.item.uom.symbol} {h.item.name}
+                        {shortDate(h.transactionDate)} · {qty(String(h.qty))} {h.item.uom.symbol} {h.item.name}
                         {itemShade(h.item) ? ` (${itemShade(h.item)})` : ''}
                       </div>
                     ))}

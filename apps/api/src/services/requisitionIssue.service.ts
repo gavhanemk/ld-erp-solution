@@ -226,13 +226,17 @@ export async function issueAll(tx: Db, mrId: string, body: IssueAllInput, user: 
     const code = (await tx.stockPackage.findUnique({ where: { id: twice }, select: { code: true } }))?.code ?? 'A sticker'
     throw new AppError(`${code} is on the list twice. Take one off, or change its quantity.`, 400, 'SAME_STICKER_TWICE')
   }
-  const stickers: Array<Awaited<ReturnType<typeof issueFromPackage>>> = []
+  // What each scanned sticker is, for the slip's list of stickers to hand over: its item, its unit and its rack.
+  const known = new Map(
+    (await tx.stockPackage.findMany({ where: { id: { in: ids } }, select: { id: true, rack: true, item: { select: { name: true, uom: { select: { symbol: true } } } } } })).map((p) => [p.id, p]),
+  )
+  const stickers: Array<Awaited<ReturnType<typeof issueFromPackage>> & Partial<PickedSticker>> = []
   for (const s of body.stickers) {
-    stickers.push(
-      await issueFromPackage(tx, s.packageId, { mrId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null, toContractorId: s.toContractorId ?? null }, user, {
-        exclude: ids.filter((id) => id !== s.packageId),
-      }),
-    )
+    const out = await issueFromPackage(tx, s.packageId, { mrId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null, toContractorId: s.toContractorId ?? null }, user, {
+      exclude: ids.filter((id) => id !== s.packageId),
+    })
+    const k = known.get(s.packageId)
+    stickers.push({ ...out, qty: s.qty, unit: k?.item.uom?.symbol ?? '', item: k?.item.name ?? '', rack: k?.rack ?? null })
   }
   // Typed quantities: an item issued by quantity takes its stickers oldest first, never one already in this go.
   const { typed, picked } = body.lines.length ? await issueTyped(tx, mrId, { lines: body.lines }, user, { exclude: ids }) : { typed: null, picked: [] }
