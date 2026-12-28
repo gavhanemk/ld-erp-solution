@@ -11,7 +11,7 @@ import { oldCutNote } from '../MoFlowStrip'
 import { StagesDialog } from '../StagesDialog'
 import { SheetView } from './SheetView'
 import { ColourSizeView } from './ColourSizeView'
-import { MaterialCell, StageMaterialDialog, useMaterial } from './StageMaterial'
+import { MaterialCell, materialRoom, StageMaterialDialog, useMaterial } from './StageMaterial'
 import { holderOf, isCheck, type Flow, type FlowStep, type MaterialReady, type StageMaterial, type StepFigures } from './types'
 
 /**
@@ -48,6 +48,8 @@ const STATE: Record<string, { label: string; cls: string }> = {
   DONE: { label: 'Done', cls: 'badge-success' },
   SKIPPED: { label: 'Skipped', cls: 'badge-neutral' },
 }
+/** Pieces in hand, none of the stage's material issued (28 Dec 2026). */
+const WAITING_MATERIAL = { label: 'Waiting for material', cls: 'badge-warning' }
 const n = (v: number) => v.toLocaleString('en-IN')
 const sum = (a: number[]) => a.reduce((s, v) => s + v, 0)
 
@@ -410,6 +412,10 @@ export function MoProductionPanel({
           moNumber={mo.moNumber}
           cards={cards}
           mayRecord={mayRecord}
+          noMaterial={(() => {
+            const st = material?.stages.find((m) => m.stepId === picking.id)
+            return materialRoom(st) === 0 && !st?.pending.length
+          })()}
           onPick={(c) => {
             setPicking(null)
             setSheet({ jobCardId: c.id, stepId: picking.id })
@@ -442,7 +448,24 @@ function workAt(s: FlowStep, f: StepFigures | null | undefined) {
  * this stage and its state, and Record where it has work, View where nothing
  * has reached it yet.
  */
-function PickCard({ step, moNumber, cards, mayRecord, onPick, onClose }: { step: FlowStep; moNumber: string; cards: Card[]; mayRecord: boolean; onPick: (c: Card) => void; onClose: () => void }) {
+function PickCard({
+  step,
+  moNumber,
+  cards,
+  mayRecord,
+  noMaterial = false,
+  onPick,
+  onClose,
+}: {
+  step: FlowStep
+  moNumber: string
+  cards: Card[]
+  mayRecord: boolean
+  /** None of the stage's material is issued: a colour with pieces in hand waits for it (28 Dec 2026). */
+  noMaterial?: boolean
+  onPick: (c: Card) => void
+  onClose: () => void
+}) {
   const cutting = step.kind === 'CUTTING'
   const cols = cutting ? ['Cut', 'Cut, to send', 'Sent on'] : ['Received', 'In hand', step.last ? 'Packed' : 'Passed on']
   // In work card order, JC1 first (the list comes newest first).
@@ -453,7 +476,8 @@ function PickCard({ step, moNumber, cards, mayRecord, onPick, onClose }: { step:
       const figs = cutting
         ? [f?.completed ?? 0, f?.waiting ?? 0, f?.sentOn ?? 0]
         : [f?.received ?? 0, (f?.inHand ?? 0) + (f?.waiting ?? 0) + (f?.atVendor ?? 0) + (f?.inRework ?? 0), step.last ? (f?.packed ?? 0) : (f?.sentOn ?? 0)]
-      return { c, f, figs, coming: f?.inTransit ?? 0, work: mayRecord && workAt(step, f), state: STATE[f?.state ?? 'NOT_STARTED'] ?? STATE.NOT_STARTED }
+      const waits = noMaterial && (f?.inHand ?? 0) > 0
+      return { c, f, figs, coming: f?.inTransit ?? 0, work: mayRecord && workAt(step, f) && !waits, state: waits ? WAITING_MATERIAL : (STATE[f?.state ?? 'NOT_STARTED'] ?? STATE.NOT_STARTED) }
     })
   const total = sum(cards.map((c) => c.moLine.totalQty))
   const action = (r: (typeof rows)[number], wide = false) => (
@@ -642,9 +666,11 @@ function StageProgress({
   onMaterial?: (st: StageMaterial) => void
 }) {
   const materialOf = (s: FlowStep) => material?.stages.find((m) => m.stepId === s.id)
+  // Pieces in hand with none of the stage's material issued: nothing can be recorded there yet (28 Dec 2026, the owner).
+  const waitsForMaterial = (s: FlowStep) => !s.skippedAt && (s.figures?.inHand ?? 0) > 0 && materialRoom(materialOf(s)) === 0 && !materialOf(s)?.pending.length
   const recordButton = (s: FlowStep, wide = false) => {
     if (!onRecord || s.skippedAt) return null
-    const work = mayRecord && workAt(s, s.figures)
+    const work = mayRecord && workAt(s, s.figures) && !waitsForMaterial(s)
     return (
       <button
         type="button"
@@ -668,7 +694,7 @@ function StageProgress({
       // Damaged pieces later written off are counted once, as damaged (scrapped is what was decided about them).
       waste: (f?.damaged ?? 0) + (f?.rejected ?? 0) + (s.kind === 'CUTTING' ? (f?.scrapped ?? 0) : 0),
       coming: f?.inTransit ?? 0,
-      state: STATE[state] ?? STATE.NOT_STARTED,
+      state: waitsForMaterial(s) ? WAITING_MATERIAL : (STATE[state] ?? STATE.NOT_STARTED),
     }
   })
   return (

@@ -8,6 +8,7 @@ import {
   ClipboardList,
   Gavel,
   Hammer,
+  Package,
   PackageCheck,
   PackageOpen,
   Printer,
@@ -28,6 +29,7 @@ import { NextSteps, type NextStep } from './NextSteps'
 import { CountInDialog } from './CountInDialog'
 import { SettleDialog } from './SettleDialog'
 import { WorkDialog } from './WorkDialog'
+import { materialRoom, requisitionsOf, StageMaterialDialog, useMaterial } from './StageMaterial'
 import { SendOnDialog } from './SendOnDialog'
 import { DecideDialog } from './DecideDialog'
 import { ReworkDoneDialog } from './ReworkDoneDialog'
@@ -67,6 +69,7 @@ type Open =
   | { kind: 'cancelTransfer'; transfer: FlowTransfer }
   | { kind: 'undoSize'; eventId: string; label: string }
   | { kind: 'split' }
+  | { kind: 'material' }
 
 const openWindow = (url: string) => window.open(url, '_blank', 'noopener')
 const TERMINAL = ['SCRAPPED', 'PACKED', 'PACKED_B']
@@ -206,6 +209,10 @@ export function StageSheet({ d, step, onChanged, intent }: { d: JobCardDetail; s
       ? { label: 'Pack cartons', icon: PackageCheck, primary, onClick: () => window.location.assign(`/inventory/cartons?pack=${d.mo.id}`) }
       : { label: 'Into finished goods', icon: PackageCheck, primary, onClick: () => window.location.assign(`/inventory/finished-goods?mo=${d.mo.id}`) }
   const f = step.figures
+  // The stage's material (28 Dec 2026, the owner): pieces in hand with none of it issued wait for the store first.
+  const material = useMaterial(d.mo.id, d)
+  const stageMaterial = material?.stages.find((m) => m.stepId === step.id)
+  const noMaterial = !outside && (f?.inHand ?? 0) > 0 && materialRoom(stageMaterial) === 0 && !stageMaterial?.pending.length
   const next = step.next ? d.steps.find((s) => s.id === step.next!.id) : null
   const sizes = d.line?.sizes ?? []
   const fig = (id: string) => d.sizeFigures[id]?.find((x) => x.stepId === step.id)
@@ -343,20 +350,35 @@ export function StageSheet({ d, step, onChanged, intent }: { d: JobCardDetail; s
     })
   }
   if (!outside && (f?.inHand ?? 0) > 0) {
-    steps.push({
-      key: 'hand',
-      text: check
-        ? `${pcs(f!.inHand)} pcs here to check`
-        : `${pcs(f!.inHand)} pcs here — when worked, ${next ? `send them on to ${next.name}${next.execution === 'OUTSOURCED' ? ' (outside unit)' : ''}` : 'put them into finished goods'}; note any damaged`,
-      actions: mayCreate
-        ? check
-          ? [{ label: 'Record the check', icon: ClipboardList, primary: true, onClick: () => setOpen({ kind: 'work' }) }]
-          : [
-              ...(sendOn ? [{ label: `Send to ${next!.name}`, icon: Send, primary: true, onClick: () => setOpen({ kind: 'send' }) }] : []),
-              { label: 'Record work / damaged', icon: Hammer, onClick: () => setOpen({ kind: 'work' }) },
-            ]
-        : [],
-    })
+    const handActions = mayCreate
+      ? check
+        ? [{ label: 'Record the check', icon: ClipboardList, primary: true, onClick: () => setOpen({ kind: 'work' }) }]
+        : [
+            ...(sendOn ? [{ label: `Send to ${next!.name}`, icon: Send, primary: true, onClick: () => setOpen({ kind: 'send' }) }] : []),
+            { label: 'Record work / damaged', icon: Hammer, onClick: () => setOpen({ kind: 'work' }) },
+          ]
+      : []
+    if (noMaterial && stageMaterial) {
+      // Waiting for the store: only a production manager goes ahead, with a reason, from the same windows.
+      const mrs = requisitionsOf(stageMaterial.inHouse.short.length ? stageMaterial.inHouse.short : stageMaterial.inHouse.items)
+      steps.push({
+        key: 'hand',
+        tone: 'warn',
+        text: `${pcs(f!.inHand)} pcs here, waiting for material: ${mrs.length ? `the store has not issued ${mrs.join(', ')} yet` : 'no requisition is raised for it yet'}`,
+        actions: [
+          { label: 'See material', icon: Package, primary: true, onClick: () => setOpen({ kind: 'material' }) },
+          ...(can('production', 'approve') ? handActions.map((a) => ({ ...a, primary: false })) : []),
+        ],
+      })
+    } else {
+      steps.push({
+        key: 'hand',
+        text: check
+          ? `${pcs(f!.inHand)} pcs here to check`
+          : `${pcs(f!.inHand)} pcs here — when worked, ${next ? `send them on to ${next.name}${next.execution === 'OUTSOURCED' ? ' (outside unit)' : ''}` : 'put them into finished goods'}; note any damaged`,
+        actions: handActions,
+      })
+    }
   }
   if ((f?.waiting ?? 0) > 0) {
     steps.push({
@@ -760,6 +782,7 @@ export function StageSheet({ d, step, onChanged, intent }: { d: JobCardDetail; s
       )}
       {open?.kind === 'settle' && <SettleDialog transfer={open.transfer} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'work' && <WorkDialog flow={d} stepId={step.id} onClose={() => setOpen(null)} onSaved={done} />}
+      {open?.kind === 'material' && stageMaterial && <StageMaterialDialog st={stageMaterial} onClose={() => setOpen(null)} />}
       {open?.kind === 'send' && (
         <SendOnDialog
           flow={d}

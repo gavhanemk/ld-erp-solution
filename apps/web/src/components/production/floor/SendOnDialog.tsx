@@ -15,7 +15,7 @@ import { joinFor, moveFigures, SizeChangePanel, SizeMoveLines, SizeTable, useSiz
 import { ContractorField } from './FloorPicks'
 import { addedHowFor, useAddedHow, type UnavailableBundle } from './BundlePicker'
 import { EmployeeField } from './EmployeeField'
-import { SendMaterialWarning, useMaterial } from './StageMaterial'
+import { MaterialGate, SendMaterialWarning, useMaterial } from './StageMaterial'
 import { ProcessFieldsForm } from './ProcessFieldsForm'
 import { bundleRows, sendsFromHand } from './useFlow'
 import { newClientKey, pcs, type Flow } from './types'
@@ -192,6 +192,8 @@ export function SendOnDialog({
   const bundleOf = useMemo(() => new Map(flow.bundles.map((b) => [b.id, b])), [flow])
   const offerSizes = from.kind === 'STITCHING' && from.execution === 'IN_HOUSE' && can('production', 'create')
   const manager = can('production', 'approve')
+  // Pieces sent from in hand were worked here: beyond this stage's material, a manager's reason (28 Dec 2026).
+  const [materialReason, setMaterialReason] = useState('')
   const sz = useSizeMoves()
   const [seeSizes, setSeeSizes] = useState(false)
   const capOf = useMemo(() => new Map(capRows.map((r) => [r.id, r.available])), [capRows])
@@ -587,6 +589,7 @@ export function SendOnDialog({
     dispatchDate: date,
     data: fieldData(closeFields, fieldValues),
     clientKey,
+    materialReason: manager && materialReason.trim().length >= 3 ? materialReason.trim() : undefined,
     contractorId: contractorId || undefined,
     scanned: allScanned(chosen, scanned),
     addedHow: addedHowFor(chosen.map((l) => l.bundleId), added.how),
@@ -946,6 +949,16 @@ export function SendOnDialog({
           </div>
         )}
       </Section>
+      {/* This stage's own material, for the pieces leaving straight from in hand (done ones were recorded already). */}
+      {fromHand && (
+        <MaterialGate
+          st={material?.stages.find((m) => m.stepId === from.id)}
+          pieces={total > 0 ? Math.max(0, total - (from.figures?.waiting ?? 0)) : (from.figures?.inHand ?? 0)}
+          reason={materialReason}
+          onReason={setMaterialReason}
+          verb="sent on"
+        />
+      )}
       {to && !outside && (
         <SendMaterialWarning st={material?.stages.find((m) => m.stepId === to.id)} already={(to.figures?.received ?? 0) + (to.figures?.inTransit ?? 0)} sending={total} />
       )}
