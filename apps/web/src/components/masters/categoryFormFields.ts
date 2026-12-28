@@ -57,7 +57,7 @@ export const subCategoryFormFields: FormField[] = [
       { value: 'SCAN', label: 'Scan each sticker' },
     ],
     showIf: (v) => Boolean(v.trackPackages),
-    help: 'Quantity: type how much; its stickers are taken oldest first. Scan each: fabric rolls and serial-tagged items. A new sub-category takes its main category's.',
+    help: "Quantity: type how much; its stickers are taken oldest first. Scan each: fabric rolls and serial-tagged items. A new sub-category takes its main category's.",
   },
   // A roll stays tracked on the floor after it is issued (docs/16 R2): fabric.
   {
