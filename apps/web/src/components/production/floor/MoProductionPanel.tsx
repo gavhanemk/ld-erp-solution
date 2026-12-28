@@ -11,7 +11,7 @@ import { oldCutNote } from '../MoFlowStrip'
 import { StagesDialog } from '../StagesDialog'
 import { SheetView } from './SheetView'
 import { ColourSizeView } from './ColourSizeView'
-import { MaterialCell, StageMaterialDialog, useMaterial } from './StageMaterial'
+import { MaterialCell, materialRoom, StageMaterialDialog, useMaterial } from './StageMaterial'
 import { holderOf, isCheck, type Flow, type FlowStep, type MaterialReady, type StageMaterial, type StepFigures } from './types'
 
 /**
@@ -48,6 +48,8 @@ const STATE: Record<string, { label: string; cls: string }> = {
   DONE: { label: 'Done', cls: 'badge-success' },
   SKIPPED: { label: 'Skipped', cls: 'badge-neutral' },
 }
+/** Pieces in hand, none of the stage's material issued (28 Dec 2026). */
+const WAITING_MATERIAL = { label: 'Waiting for material', cls: 'badge-warning' }
 const n = (v: number) => v.toLocaleString('en-IN')
 const sum = (a: number[]) => a.reduce((s, v) => s + v, 0)
 
@@ -410,6 +412,10 @@ export function MoProductionPanel({
           moNumber={mo.moNumber}
           cards={cards}
           mayRecord={mayRecord}
+          noMaterial={(() => {
+            const st = material?.stages.find((m) => m.stepId === picking.id)
+            return materialRoom(st) === 0 && !st?.pending.length
+          })()}
           onPick={(c) => {
             setPicking(null)
             setSheet({ jobCardId: c.id, stepId: picking.id })
@@ -436,16 +442,30 @@ function workAt(s: FlowStep, f: StepFigures | null | undefined) {
   return f.inTransit + f.inHand + f.waiting + f.atVendor + f.inRework + f.damagedNow + f.rejectedNow + f.short > 0
 }
 
-/** The nearest stage before this one, not left out: where its pieces come from. */
-const stageBefore = (steps: FlowStep[], i: number) => [...steps.slice(0, i)].reverse().find((s) => !s.skippedAt) ?? null
-
 /**
  * Record (or View) on an order of several colours: which colour's work card,
  * in a table like the order's other windows — each colour with its figures at
  * this stage and its state, and Record where it has work, View where nothing
  * has reached it yet.
  */
-function PickCard({ step, moNumber, cards, mayRecord, onPick, onClose }: { step: FlowStep; moNumber: string; cards: Card[]; mayRecord: boolean; onPick: (c: Card) => void; onClose: () => void }) {
+function PickCard({
+  step,
+  moNumber,
+  cards,
+  mayRecord,
+  noMaterial = false,
+  onPick,
+  onClose,
+}: {
+  step: FlowStep
+  moNumber: string
+  cards: Card[]
+  mayRecord: boolean
+  /** None of the stage's material is issued: a colour with pieces in hand waits for it (28 Dec 2026). */
+  noMaterial?: boolean
+  onPick: (c: Card) => void
+  onClose: () => void
+}) {
   const cutting = step.kind === 'CUTTING'
   const cols = cutting ? ['Cut', 'Cut, to send', 'Sent on'] : ['Received', 'In hand', step.last ? 'Packed' : 'Passed on']
   // In work card order, JC1 first (the list comes newest first).
@@ -456,7 +476,8 @@ function PickCard({ step, moNumber, cards, mayRecord, onPick, onClose }: { step:
       const figs = cutting
         ? [f?.completed ?? 0, f?.waiting ?? 0, f?.sentOn ?? 0]
         : [f?.received ?? 0, (f?.inHand ?? 0) + (f?.waiting ?? 0) + (f?.atVendor ?? 0) + (f?.inRework ?? 0), step.last ? (f?.packed ?? 0) : (f?.sentOn ?? 0)]
-      return { c, f, figs, coming: f?.inTransit ?? 0, work: mayRecord && workAt(step, f), state: STATE[f?.state ?? 'NOT_STARTED'] ?? STATE.NOT_STARTED }
+      const waits = noMaterial && (f?.inHand ?? 0) > 0
+      return { c, f, figs, coming: f?.inTransit ?? 0, work: mayRecord && workAt(step, f) && !waits, state: waits ? WAITING_MATERIAL : (STATE[f?.state ?? 'NOT_STARTED'] ?? STATE.NOT_STARTED) }
     })
   const total = sum(cards.map((c) => c.moLine.totalQty))
   const action = (r: (typeof rows)[number], wide = false) => (
@@ -611,16 +632,22 @@ function StageFlow({ steps }: { steps: FlowStep[] }) {
  * its sheet; one nothing has reached yet has View, and says which stage its
  * pieces wait on.
  */
-/** The order's balance (G16): every piece cut, or put on the floor at opening, is somewhere — or the difference is shown. */
+/**
+ * The order's balance (G16), in one sentence (28 Dec 2026, the owner): every piece cut, or put on the floor at opening,
+ * accounted for — or how many are missing, or more than were cut.
+ */
 function BalanceLine({ b }: { b: NonNullable<Flow['balance']> }) {
-  const shown = b.places.filter((p) => p.qty)
-  const came = b.opening ? `${b.cut.toLocaleString('en-IN')} cut + ${b.opening.toLocaleString('en-IN')} opening` : `${b.cut.toLocaleString('en-IN')} cut`
+  const came = b.cut + (b.opening ?? 0)
+  const what = b.opening ? 'cut and opening pieces' : 'cut pieces'
+  const found = came - b.difference
+  const q = (v: number) => v.toLocaleString('en-IN')
   return (
     <p className={cn('mt-2 text-sm', b.difference ? 'text-destructive font-medium' : 'text-muted-foreground')} data-mo-balance>
-      Balance: {came} = {shown.length ? shown.map((p) => `${p.qty.toLocaleString('en-IN')} ${p.label}`).join(' + ') : 'nothing on the floor'}
-      {b.difference
-        ? ` — ${Math.abs(b.difference).toLocaleString('en-IN')} pcs ${b.difference > 0 ? 'not found anywhere' : 'more than were cut'}. Tell the production manager.`
-        : ' — it adds up.'}
+      {!b.difference
+        ? `All ${q(came)} ${what} are accounted for.`
+        : b.difference > 0
+          ? `${q(came)} ${b.opening ? 'cut and opening' : 'cut'}, ${q(found)} found at the stages: ${q(b.difference)} pcs missing. Tell the production manager.`
+          : `${q(came)} ${b.opening ? 'cut and opening' : 'cut'}, ${q(found)} found at the stages: ${q(-b.difference)} pcs more than were cut. Tell the production manager.`}
     </p>
   )
 }
@@ -639,9 +666,11 @@ function StageProgress({
   onMaterial?: (st: StageMaterial) => void
 }) {
   const materialOf = (s: FlowStep) => material?.stages.find((m) => m.stepId === s.id)
+  // Pieces in hand with none of the stage's material issued: nothing can be recorded there yet (28 Dec 2026, the owner).
+  const waitsForMaterial = (s: FlowStep) => !s.skippedAt && (s.figures?.inHand ?? 0) > 0 && materialRoom(materialOf(s)) === 0 && !materialOf(s)?.pending.length
   const recordButton = (s: FlowStep, wide = false) => {
     if (!onRecord || s.skippedAt) return null
-    const work = mayRecord && workAt(s, s.figures)
+    const work = mayRecord && workAt(s, s.figures) && !waitsForMaterial(s)
     return (
       <button
         type="button"
@@ -656,20 +685,16 @@ function StageProgress({
   const rows = steps.map((s, i) => {
     const f = s.figures
     const state = s.skippedAt ? 'SKIPPED' : (f?.state ?? 'NOT_STARTED')
-    // Nothing has reached it, nor is on its way: say what it waits on.
-    const before = stageBefore(steps, i)
-    const waitingOn = !s.skippedAt && s.kind !== 'CUTTING' && before && !workAt(s, f) && (f?.state ?? 'NOT_STARTED') === 'NOT_STARTED' ? before.name : null
     return {
       s,
       i,
-      waitingOn,
       received: f?.received ?? 0,
       inHand: (f?.inHand ?? 0) + (f?.waiting ?? 0) + (f?.atVendor ?? 0) + (f?.inRework ?? 0),
       passed: s.last ? (f?.packed ?? 0) : (f?.sentOn ?? 0),
       // Damaged pieces later written off are counted once, as damaged (scrapped is what was decided about them).
       waste: (f?.damaged ?? 0) + (f?.rejected ?? 0) + (s.kind === 'CUTTING' ? (f?.scrapped ?? 0) : 0),
       coming: f?.inTransit ?? 0,
-      state: STATE[state] ?? STATE.NOT_STARTED,
+      state: waitsForMaterial(s) ? WAITING_MATERIAL : (STATE[state] ?? STATE.NOT_STARTED),
     }
   })
   return (
@@ -697,7 +722,6 @@ function StageProgress({
                 <td className="px-3 py-2.5">
                   <span className="text-foreground font-semibold">{r.s.name}</span>
                   {r.coming > 0 && <div className="text-muted-foreground text-xs">{n(r.coming)} on the way to it</div>}
-                  {r.waitingOn && <div className="text-muted-foreground text-xs">Waiting for {r.waitingOn}</div>}
                 </td>
                 <td className="text-muted-foreground px-3 py-2.5">{holderOf(r.s)}</td>
                 <td className="text-foreground px-3 py-2.5 text-right tabular-nums">{n(r.received)}</td>
@@ -730,7 +754,6 @@ function StageProgress({
                 <span className="text-muted-foreground mr-1.5 text-xs tabular-nums">{r.i + 1}.</span>
                 <span className="text-foreground font-semibold">{r.s.name}</span>
                 <div className="text-muted-foreground text-xs">{holderOf(r.s)}</div>
-                {r.waitingOn && <div className="text-muted-foreground text-xs">Waiting for {r.waitingOn}</div>}
               </div>
               <span className={cn(r.state.cls, 'shrink-0')}>{r.state.label}</span>
             </div>

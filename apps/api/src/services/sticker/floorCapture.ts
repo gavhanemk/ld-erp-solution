@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
 
 /*
@@ -34,6 +35,14 @@ export const captureFields = {
 
 /** What to select of a floor event to say who did it (spread into a select). */
 export const CONTRACTOR_SELECT = { contractor: { select: { code: true, name: true } }, contractorSource: true } as const
+
+/** Of a transfer card: its send and its receipts, newest first, for the contractor named at each end (28 Dec 2026). */
+export const CARD_CONTRACTORS = {
+  where: { type: { in: ['DISPATCH', 'RECEIVE'] }, reversedAt: null, contractorId: { not: null } },
+  orderBy: { createdAt: 'desc' },
+  take: 10,
+  select: { type: true, contractor: { select: { id: true, name: true } } },
+} satisfies Prisma.ProcessTransfer$wipEventsArgs
 
 /** Contractor sources that somebody confirmed: their own login, a supervisor's pick, a card they signed (docs/16 §22). */
 export const CONFIRMED_SOURCES = ['SIGNED_IN', 'PICKED', 'PAPER'] as const

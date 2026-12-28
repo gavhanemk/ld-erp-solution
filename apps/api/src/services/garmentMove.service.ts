@@ -6,7 +6,7 @@ import { dispatchChallan, loadOpenOrder, writeChallan } from '../routes/challan.
 import { createAdjustment, createTransfer } from '../routes/inventory.routes'
 import { createCreditNote } from '../routes/creditNote.routes'
 import { event } from './garmentHooks.service'
-import { addCartonToChallan, assertLoadedMatches, cartonCodeCandidates, looksLikeCarton, rebuildDispatchChallan } from './fgCarton.service'
+import { addCartonToChallan, assertLoadedMatches, cartonCodeCandidates, looksLikeCarton, rebuildDispatchChallan, typedOn } from './fgCarton.service'
 
 /*
  * Garments moved by scanning: onto a challan and out, to another store, back
@@ -111,6 +111,8 @@ export async function addToChallan(
     throw new AppError(`${label(g)} was made for ${so?.soNumber ?? 'another order'}.`, 400, 'OTHER_ORDER')
   }
 
+  // What was typed beside the cartons on the sales order's challan stays on it.
+  const typed = dcId ? await typedOn(tx, dcId) : undefined
   if (!dcId) {
     const order = await loadOpenOrder(tx, data.soId)
     const line = order.lines.find((l) => l.itemId === g.itemId)
@@ -130,7 +132,7 @@ export async function addToChallan(
   }
   await tx.garment.update({ where: { id: g.id }, data: { dcId } })
   // Cartons and loose pieces may share a challan (barcodes Phase 4).
-  await rebuildDispatchChallan(tx, dcId, userId)
+  await rebuildDispatchChallan(tx, dcId, userId, { typed })
   const dc = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dcId }, select: { dcNumber: true } })
   await event(tx, [g.id], 'ON_CHALLAN', { type: 'DELIVERY_CHALLAN', id: dcId, number: dc.dcNumber }, userId)
   return { dcId, piece: g }
@@ -144,10 +146,11 @@ export async function removeFromChallan(tx: Prisma.TransactionClient, dcId: stri
   if (dc.status !== 'DRAFT') throw new AppError(`${dc.dcNumber} is already ${dc.status.toLowerCase()}.`, 409, 'NOT_DRAFT')
   const g = await tx.garment.findUnique({ where: { id: garmentId }, select: { id: true, dcId: true } })
   if (!g || g.dcId !== dcId) throw new AppError(`That piece is not on ${dc.dcNumber}.`, 400, 'NOT_ON')
+  const typed = await typedOn(tx, dcId)
   await tx.garment.update({ where: { id: g.id }, data: { dcId: null } })
   await event(tx, [g.id], 'OFF_CHALLAN', { type: 'DELIVERY_CHALLAN', id: dcId, number: dc.dcNumber }, userId)
-  // The rest stays on it (cartons and loose pieces); with nothing left the draft goes.
-  const { emptied } = await rebuildDispatchChallan(tx, dcId, userId)
+  // The rest stays on it (cartons, loose pieces and what was typed beside them); with nothing left the draft goes.
+  const { emptied } = await rebuildDispatchChallan(tx, dcId, userId, { typed })
   return { emptied, dcNumber: dc.dcNumber }
 }
 

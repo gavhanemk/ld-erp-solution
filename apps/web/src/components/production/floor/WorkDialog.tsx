@@ -3,7 +3,7 @@
 import { bundleTail } from '@ld-erp/shared'
 import { useEffect, useMemo, useState } from 'react'
 import { Boxes, ClipboardList, Hammer, Loader2 } from 'lucide-react'
-import { api, ApiError } from '@/lib/api'
+import { api, ApiError, can } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { ProblemNote, useSaveAttempt } from './saveAttempt'
 import { Section } from '@/components/purchase/Section'
@@ -14,6 +14,7 @@ import { addedHowFor, useAddedHow } from './BundlePicker'
 import { ContractorField, ReasonPick, useLossReasons } from './FloorPicks'
 import { ProcessFieldsForm } from './ProcessFieldsForm'
 import { StageSumCell } from './StageSumCell'
+import { MaterialGate, materialRoom, useMaterial } from './StageMaterial'
 import { bundleRows } from './useFlow'
 import { isCheck, newClientKey, pcs, type Flow } from './types'
 import { fieldData, fieldProblem, fieldsAt, type FieldValues } from '@/lib/processFields'
@@ -82,7 +83,10 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
   // Refused for the stage's material (26 Dec 2026): whether this person may allow it, and the reason they give.
   const [materialShort, setMaterialShort] = useState<{ mayAllow: boolean } | null>(null)
   const [materialReason, setMaterialReason] = useState('')
-  const allowing = !!materialShort?.mayAllow && materialReason.trim().length >= 3
+  // The stage's material, said up front (28 Dec 2026, the owner): what can be recorded before anything is typed.
+  const material = useMaterial(flow.mo.id)
+  const stageMaterial = material?.stages.find((m) => m.stepId === stepId)
+  const allowing = (!!materialShort?.mayAllow || can('production', 'approve')) && materialReason.trim().length >= 3
   const [clientKey] = useState(newClientKey)
   // Who did it (R37), the bundles scanned (R20–R23), and why each lot is damaged or failed (§4.4).
   const [contractorId, setContractorId] = useState('')
@@ -194,8 +198,9 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
       onClose={onClose}
       busy={saving}
     >
+      <MaterialGate st={stageMaterial} pieces={entered || inHand} reason={materialReason} onReason={setMaterialReason} />
       {/* Refused for the stage's material: a production manager may allow it, with a reason (26 Dec 2026). */}
-      {materialShort?.mayAllow && (
+      {materialShort?.mayAllow && !(materialRoom(stageMaterial) != null && (entered || inHand) > (materialRoom(stageMaterial) ?? 0)) && (
         <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2" data-material-allow>
           <label className="block">
             <span className="form-label">Allow it anyway — reason</span>

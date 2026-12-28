@@ -217,6 +217,8 @@ export const dispatchSchema = z.object({
   vendorId: z.string().optional().nullable(),
   /** On our floor: the contractor the bundles are given to; the step's planned one when not said (docs/16 §22.3). */
   toContractorId: z.string().min(1).nullish(),
+  /** Pieces sent on from in hand beyond the stage's material: a production manager's reason allows it (28 Dec 2026). */
+  materialReason: z.string().trim().min(3, 'Say why the work goes ahead of the material').max(500).optional().nullable(),
   /** When this lot is due (24 Dec 2026: every send, not only to a unit), kept on its card or challan. Optional. */
   expectedBy: z.coerce.date().optional().nullable(),
   /** Only some parts of each piece go (collar and cuff to fusing): printed on the card or challan. Optional. */
@@ -356,7 +358,7 @@ export async function destinationsOf<T extends RouteStep>(db: Tx | PrismaClient,
  * final check and packing — nothing changes hands: the department does both.
  * The move is counted in there and then, so nobody counts their own pieces in.
  */
-export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchSchema>, userId: string) {
+export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchSchema>, userId: string, opts: { mayApprove?: boolean } = {}) {
   const mo = await openMo(tx, moId)
   const issuer = await employeeOf(tx, d.issuedById)
   if (issuer) d = { ...d, issuedBy: issuer.name }
@@ -479,7 +481,16 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
   // its piece-rate wages count them — not "sent on, never processed".
   const handWork = takes.filter((l) => l.hand > 0)
   if (handWork.length) {
-    await postEvent(tx, {
+    // Worked here, so they need the stage's material as recorded work does (28 Dec 2026, the owner): refused beyond
+    // what was issued, or kept as Material pending when a production manager allows it with a reason.
+    const handShort = await assertMaterialForWork(tx, {
+      moId,
+      stepId: from.id,
+      pieces: handWork.map((l) => ({ bundleId: l.bundleId, qty: l.hand })),
+      reason: d.materialReason,
+      mayApprove: !!opts.mayApprove,
+    })
+    const handEvent = await postEvent(tx, {
     ...captureOf(d),
       moId,
       type: 'PROCESS',
@@ -495,6 +506,7 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
         { stepId: from.id, bundleId: l.bundleId, bucket: 'DONE', qty: l.hand },
       ]),
     })
+    if (handShort.length) await savePending(tx, handShort, { moId, stepId: from.id, eventId: handEvent.id, reason: d.materialReason ?? '', allowedById: userId })
   }
   // Out to a unit: the job-work challan's own series, one run for GST. On our
   // floor: the sending department's challan on this order, e.g. STI/2627-0001/01.
@@ -2160,7 +2172,7 @@ export async function dispatchWithSizes(tx: Tx, moId: string, d: z.infer<typeof 
         opts,
       )
     : null
-  const out = await dispatch(tx, moId, d, userId)
+  const out = await dispatch(tx, moId, d, userId, opts)
   return { ...out, sizes }
 }
 

@@ -228,7 +228,8 @@ export default function ManufacturingOrdersPage() {
   const [search, setSearch] = useState('')
   const [debounced, setDebounced] = useState('')
   const [stage, setStage] = useState('')
-  const [openOnly, setOpenOnly] = useState(true)
+  // Every order shows at first; Hide completed is the user's to tick (28 Dec 2026, the owner).
+  const [openOnly, setOpenOnly] = useState(false)
   const [customerId, setCustomerId] = useState('')
   const [brandId, setBrandId] = useState('')
   const [type, setType] = useState('')
