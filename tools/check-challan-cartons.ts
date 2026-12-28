@@ -125,11 +125,11 @@ async function main() {
         const pl = await tx.packingList.findFirst({ where: { dcId: dc.id } })
         check('a packing list is issued with the challan', !!pl, pl?.plNumber)
 
-        // 7. More loose typed than is loose: dispatch is refused (S2 has 10 − 2 sealed in B = 8 loose... ask for 9).
+        // 7. More loose typed than the store has loose: dispatch is refused (whatever other stock the copy holds).
         const dc2 = await challans.writeFromWindow(
           tx,
           order,
-          challans.challanSchema.parse({ ...base, cartonIds: [], lines: [{ soLineId: line.id, sizes: [{ sizeId: S2.sizeId, qty: 9 }], overNote: null }] }),
+          challans.challanSchema.parse({ ...base, cartonIds: [], lines: [{ soLineId: line.id, sizes: [{ sizeId: S2.sizeId, qty: 9999 }], overNote: 'Check: more than the store holds' }] }),
           null,
           user.id,
         )
