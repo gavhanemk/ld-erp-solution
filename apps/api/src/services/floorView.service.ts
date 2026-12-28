@@ -5,7 +5,7 @@ import { isLastStep, nextStepAfter } from './route.service'
 import { heldByOrder, isFloorLive } from './jobWork/floorOrders'
 import { stepFigures } from './floor.service'
 import { intoBundlesOf, netSizeChanges } from './sizeChanges.service'
-import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
+import { CONTRACTOR_SELECT, contractorLabel, SENT_BY } from './sticker/floorCapture'
 import { dataWords, readTemplate } from './sticker/captureFields'
 import { bundleStageSums } from './sticker/stageSum'
 import { washLotsOf } from './sticker/washLotView'
@@ -127,6 +127,9 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
         toStep: { select: { id: true, name: true } },
         vendor: { select: { id: true, name: true } },
         jobWorkOrder: { select: { id: true, orderNumber: true } },
+        // Who the bundles were given to, and the contractor at the stage they came from: the receive starts with them (28 Dec 2026).
+        contractor: { select: { id: true, code: true, name: true } },
+        wipEvents: SENT_BY,
         lines: {
           orderBy: { bundle: { bundleNo: 'asc' } },
           select: {
