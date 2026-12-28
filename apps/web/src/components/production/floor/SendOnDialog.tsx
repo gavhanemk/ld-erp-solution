@@ -15,7 +15,7 @@ import { joinFor, moveFigures, SizeChangePanel, SizeMoveLines, SizeTable, useSiz
 import { ContractorField } from './FloorPicks'
 import { addedHowFor, useAddedHow, type UnavailableBundle } from './BundlePicker'
 import { EmployeeField } from './EmployeeField'
-import { MaterialGate, SendMaterialWarning, useMaterial } from './StageMaterial'
+import { MaterialGate, materialRoom, SendMaterialWarning, useMaterial } from './StageMaterial'
 import { ProcessFieldsForm } from './ProcessFieldsForm'
 import { bundleRows, sendsFromHand } from './useFlow'
 import { newClientKey, pcs, type Flow } from './types'
@@ -140,6 +140,10 @@ export function SendOnDialog({
   // The due date as the person set it; until then it follows the sent date and the process's normal days.
   const [dueTouched, setDueTouched] = useState(false)
   const [partsSent, setPartsSent] = useState('')
+  // "Parts sent" is for cut panels sent on their own — the front panel to printing, the collar to embroidery. After
+  // stitching a piece is one garment, so the box is not shown (28 Dec 2026, the owner: "make its usage clear").
+  const stitchAt = flow.steps.find((s) => s.kind === 'STITCHING')?.sequence
+  const asPanels = stitchAt == null || from.sequence < stitchAt
   // Trims with the bundles (Step 3): from the BOM for the pieces going, out of what the store issued to the next
   // department; our own floor only (to an outside unit they go on a store job-work challan, for GST).
   const [trims, setTrims] = useState<TrimRow[]>([])
@@ -528,6 +532,13 @@ export function SendOnDialog({
   const eWayNo = eWayBillNo.replace(/\s+/g, '')
   const eWayNoBad = eWayNo !== '' && !/^\d{12}$/.test(eWayNo)
   const eWayStops = !!eWay?.required && eWay.blocks && !eWayNo
+  const ownMaterial = material?.stages.find((m) => m.stepId === from.id)
+  const gatePieces = total > 0 ? Math.max(0, total - (from.figures?.waiting ?? 0)) : (from.figures?.inHand ?? 0)
+  const gateRoom = materialRoom(ownMaterial)
+  const materialShort = fromHand && gateRoom != null && total > 0 && gatePieces > gateRoom
+  // Who did the work here and who takes it next: both picked (28 Dec 2026, the owner).
+  const needFromContractor = !contractorId
+  const needToContractor = !!to && !outside && !givenTo
   const blocker = from.last
     ? `${from.name} is the last step: its pieces go to Finished Goods In.`
     : !dests
@@ -540,6 +551,14 @@ export function SendOnDialog({
       ? 'Enter how many pieces of each bundle are going.'
       : over.length
         ? `Only ${pcs(over[0].available)} pcs available for ${bundleTail(over[0].code)}`
+        : needFromContractor
+          ? `Pick the contractor at ${from.name}.`
+        : needToContractor
+          ? `Pick the contractor at ${to?.name ?? 'the next stage'}.`
+        : materialShort && !manager
+          ? `${from.name}'s material is not issued yet: ask the store to issue it, or a production manager to allow it.`
+        : materialShort && materialReason.trim().length < 3
+          ? 'Type the reason to go ahead without the material (at the top).'
         : outside && !vendorId
           ? 'Say which unit they go to.'
           : outside && !terms
@@ -682,6 +701,11 @@ export function SendOnDialog({
       onClose={onClose}
       busy={saving}
     >
+      {/* This stage's own material, for the pieces leaving straight from in hand (done ones were recorded already). */}
+      {fromHand && <MaterialGate st={ownMaterial} pieces={gatePieces} reason={materialReason} onReason={setMaterialReason} verb="sent on" />}
+      {to && !outside && (
+        <SendMaterialWarning st={material?.stages.find((m) => m.stepId === to.id)} already={(to.figures?.received ?? 0) + (to.figures?.inTransit ?? 0)} sending={total} />
+      )}
       {!from.last && !to && (
         <Section icon={MapPin} title="Where they go">
           {!dests ? (
@@ -802,9 +826,27 @@ export function SendOnDialog({
               <input type="date" className="form-input" value={date} onChange={(e) => setDate(e.target.value)} />
             </label>
             <EmployeeField label="Issued by" value={issuedById} onChange={setIssuedById} placeholder="Who hands them over" />
-            <ContractorField operationId={from.operationId} planned={from.contractor} value={contractorId} onChange={setContractorId} label={`Contractor at ${from.name}`} />
+            <ContractorField
+              operationId={from.operationId}
+              planned={from.contractor}
+              value={contractorId}
+              onChange={setContractorId}
+              label={`Contractor at ${from.name}`}
+              ariaLabel={`Contractor at ${from.name}`}
+              required
+              invalid={saveTry.tried && needFromContractor}
+            />
             {!outside && (
-              <ContractorField operationId={to.operationId} planned={to.contractor} value={givenTo} onChange={setGivenTo} label={`Given to (at ${to.name})`} ariaLabel="Given to" />
+              <ContractorField
+                operationId={to.operationId}
+                planned={to.contractor}
+                value={givenTo}
+                onChange={setGivenTo}
+                label={`Contractor at ${to.name}`}
+                ariaLabel={`Contractor at ${to.name}`}
+                required
+                invalid={saveTry.tried && needToContractor}
+              />
             )}
             <label className="block">
               <span className="form-label">Due date</span>
@@ -825,11 +867,14 @@ export function SendOnDialog({
                 <span className="text-muted-foreground mt-1 block text-[11px]">{normalDays ? `${normalDays} normal days for ${to.name}; optional` : 'Optional'}</span>
               )}
             </label>
-            <label className="block">
-              <span className="form-label">Parts sent</span>
-              <input className="form-input" value={partsSent} maxLength={200} placeholder="All parts" onChange={(e) => setPartsSent(e.target.value)} />
-            </label>
-            <label className="block sm:col-span-2 lg:col-span-2">
+            {asPanels && (
+              <label className="block">
+                <span className="form-label">Parts sent</span>
+                <input className="form-input" value={partsSent} maxLength={200} placeholder="Whole pieces" onChange={(e) => setPartsSent(e.target.value)} />
+                <span className="text-muted-foreground mt-1 block text-[11px]">Only if some panels go, e.g. front panel for print</span>
+              </label>
+            )}
+            <label className={`block sm:col-span-2 ${asPanels ? 'lg:col-span-2' : 'lg:col-span-3'}`}>
               <span className="form-label">Note</span>
               <input className="form-input" value={notes} maxLength={1000} placeholder="Optional" onChange={(e) => setNotes(e.target.value)} />
             </label>
@@ -949,19 +994,6 @@ export function SendOnDialog({
           </div>
         )}
       </Section>
-      {/* This stage's own material, for the pieces leaving straight from in hand (done ones were recorded already). */}
-      {fromHand && (
-        <MaterialGate
-          st={material?.stages.find((m) => m.stepId === from.id)}
-          pieces={total > 0 ? Math.max(0, total - (from.figures?.waiting ?? 0)) : (from.figures?.inHand ?? 0)}
-          reason={materialReason}
-          onReason={setMaterialReason}
-          verb="sent on"
-        />
-      )}
-      {to && !outside && (
-        <SendMaterialWarning st={material?.stages.find((m) => m.stepId === to.id)} already={(to.figures?.received ?? 0) + (to.figures?.inTransit ?? 0)} sending={total} />
-      )}
       {to && trims.length > 0 && (
         <Section icon={Boxes} title="Trims going with it">
           {(

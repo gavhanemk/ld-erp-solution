@@ -73,7 +73,13 @@ export function BundleStickerPreview({
               </p>
             </div>
           ) : (
-            <h3 className="text-base font-semibold">Sticker {shortBundleNo(code)}</h3>
+            <div className="min-w-0">
+              <h3 className="text-base font-semibold">Sticker {shortBundleNo(code)}</h3>
+              {/* On the screen only: the printed sticker is drawn on its own page, without it (28 Dec 2026, the owner). */}
+              <p className="text-muted-foreground text-xs" data-scan-hint>
+                To scan: point the scanner or phone camera at the QR code or the barcode. Either one works.
+              </p>
+            </div>
           )}
           <button type="button" className="btn-ghost h-8 w-8 shrink-0 justify-center p-0" onClick={onClose} aria-label={ask ? 'Stop: add nothing more' : 'Close the sticker'} autoFocus>
             <X size={16} />

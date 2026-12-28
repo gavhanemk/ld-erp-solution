@@ -413,10 +413,10 @@ export function Scanner({
         {suggestions}
       </div>
       {searchBox
-        ? scannerSwitch('This device has a scanner', 'Built in or Bluetooth: the box keeps the cursor and the on-screen keyboard stays shut')
+        ? scannerSwitch('I use a scanner here', 'A scan is caught even when the cursor is not in the box')
         : scannerSwitch(
             <>
-              This device has a scanner <span className="hidden sm:inline">(built in or Bluetooth): the box keeps the cursor and the on-screen keyboard stays shut</span>
+              I use a scanner on this device <span className="hidden sm:inline">· a scan is caught even when the cursor is not in the box</span>
             </>,
           )}
       {camError && <p className="text-sm text-red-400">{camError}</p>}
