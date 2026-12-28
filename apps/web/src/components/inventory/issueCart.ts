@@ -36,6 +36,13 @@ export interface Pick {
   fifoReason?: string | null
 }
 
+/**
+ * How one item goes in this window (28 Dec 2026, the owner): its own way, whatever the others' —
+ * a typed quantity (its stickers then taken oldest first), its stickers scanned or picked one at a
+ * time, or Multiple scan (one after another, a running total). Ticking an item only selects it.
+ */
+export type IssueWay = 'qty' | 'sticker' | 'multi'
+
 /** What the scan bar says about the last scan. */
 export interface ScanSay {
   tone: 'ok' | 'bad' | 'fifo'
@@ -58,6 +65,10 @@ export function useIssueCart(mrId: string) {
   const [typed, setTypedAll] = useState<Record<string, string>>({})
   /** "To whom" for a line's rolls kept tracked on the floor: a contractor, or empty for the department. */
   const [receiver, setReceiverAll] = useState<Record<string, string>>({})
+  /** The items ticked: only they go at Review & Issue. A tick fills nothing in. */
+  const [selected, setSelectedAll] = useState<Record<string, boolean>>({})
+  /** The way chosen for an item here; one not chosen goes its category's way. */
+  const [way, setWayAll] = useState<Record<string, IssueWay>>({})
   const [busy, setBusy] = useState(false)
   const [say, setSay] = useState<ScanSay | null>(null)
   // The list as the next scan is checked against: never a stale copy from an earlier render.
@@ -82,6 +93,10 @@ export function useIssueCart(mrId: string) {
           const pick: Pick = { packageId: c.packageId, code: c.code, lineId: c.lineId, qty: String(c.qty), max: c.max, unit: c.unit, item: c.item, store: c.store, onFloor: c.onFloor, fifoReason: reason ?? null }
           latest.current = [...latest.current, pick]
           setPicks(latest.current)
+          // A sticker scanned: its item is ticked and goes by its stickers, never a typed quantity as well.
+          setSelectedAll((s) => (s[c.lineId] ? s : { ...s, [c.lineId]: true }))
+          setWayAll((w) => (w[c.lineId] === 'multi' || w[c.lineId] === 'sticker' ? w : { ...w, [c.lineId]: 'sticker' }))
+          setTypedAll((t) => (t[c.lineId] ? { ...t, [c.lineId]: '' } : t))
           setSay({ tone: 'ok', text: `${c.code}: ${fmt(c.qty)} ${c.unit} of ${c.item} is on the list.` })
         } else {
           setSay({ tone: c.problem.code === 'FIFO_OLDER' ? 'fifo' : 'bad', text: c.problem.message, code: c.code })
@@ -105,58 +120,99 @@ export function useIssueCart(mrId: string) {
     latest.current = latest.current.map((p) => (p.packageId === packageId ? { ...p, qty } : p))
     setPicks(latest.current)
   }
-  const setTyped = (lineId: string, v: string) => setTypedAll((t) => ({ ...t, [lineId]: v }))
+  /** A quantity typed: its item is ticked too. */
+  const setTyped = (lineId: string, v: string) => {
+    setTypedAll((t) => ({ ...t, [lineId]: v }))
+    if (num(v) > 0) setSelectedAll((s) => (s[lineId] ? s : { ...s, [lineId]: true }))
+  }
+  /** Ticks or unticks items. Unticked, what is entered for it stays, left out of this issue. */
+  const select = (lineIds: string[], on: boolean) =>
+    setSelectedAll((s) => {
+      const next = { ...s }
+      for (const id of lineIds) next[id] = on
+      return next
+    })
+  /** An item's way changed: it is ticked, and what the other way had entered for it is cleared. */
+  const setWay = (lineId: string, w: IssueWay) => {
+    setWayAll((x) => ({ ...x, [lineId]: w }))
+    setSelectedAll((s) => ({ ...s, [lineId]: true }))
+    if (w === 'qty') {
+      latest.current = latest.current.filter((p) => p.lineId !== lineId)
+      setPicks(latest.current)
+    } else setTypedAll((t) => ({ ...t, [lineId]: '' }))
+  }
   const setReceiver = (lineId: string, contractorId: string) => setReceiverAll((r) => ({ ...r, [lineId]: contractorId }))
   const reset = () => {
     latest.current = []
     setPicks([])
     setTypedAll({})
     setReceiverAll({})
+    setSelectedAll({})
+    setWayAll({})
     setSay(null)
   }
 
   /** How much is on the list for a line: its stickers, or its typed quantity. */
   const onList = (lineId: string) => r3(latest.current.filter((p) => p.lineId === lineId).reduce((t, p) => t + num(p.qty), 0))
 
+  /** The items going at Review & Issue: ticked, with something still owed. */
+  const going = (rows: PlanRow[]) => rows.filter((r) => selected[r.l.id] && r.owed > 0)
+
   /**
-   * What stops Review & Issue, in words, and the line it is on; null when the
-   * list can go. `bySticker`: the lines issued by their sticker.
+   * What stops Review & Issue, in words — every ticked item checked on its own,
+   * its own way — and the first line it is on; null when the list can go.
+   * `wayOf`: how each item goes.
    */
-  const problemOf = (rows: PlanRow[], bySticker: Set<string>): { text: string; lineId?: string } | null => {
-    const nameOf = (r: PlanRow) => r.l.item.name
-    for (const p of picks) {
-      const v = num(p.qty)
-      if (Number.isNaN(v) || v <= 0) return { text: `${p.code}: type how much of it goes, or take it off the list.`, lineId: p.lineId }
-      if (v > p.max + 1e-9) return { text: `${p.code} holds only ${fmt(p.max)} ${p.unit}.`, lineId: p.lineId }
+  const problemOf = (rows: PlanRow[], wayOf: (r: PlanRow) => IssueWay): { text: string; lineId?: string } | null => {
+    const go = going(rows)
+    if (!go.length) return { text: 'Tick what to issue now, then type its quantity or scan its stickers.' }
+    const out: Array<{ text: string; lineId: string }> = []
+    for (const r of go) {
+      const name = r.l.item.name
+      const no = (text: string) => out.push({ text, lineId: r.l.id })
+      if (wayOf(r) === 'qty') {
+        const v = num(typed[r.l.id] ?? '')
+        if (Number.isNaN(v) || v < 0) no(`${name}: enter a number.`)
+        else if (!v) no(`${name}: type how much to issue, or untick it.`)
+        else if (!fitsPlaces(v, r.places)) no(`${name}: ${placesMessage(r.places)}`)
+        else if (v > r.owed + 1e-9) no(`${name}: only ${fmt(r.owed)} ${r.unit} is still needed.`)
+        else if (v > r.free + 1e-9) no(`${name}: only ${fmt(r.free)} ${r.unit} is in the store.`)
+        continue
+      }
+      const mine = picks.filter((p) => p.lineId === r.l.id)
+      if (!mine.length) {
+        no(`${name}: scan or pick its stickers, or untick it.`)
+        continue
+      }
+      const bad = mine.find((p) => Number.isNaN(num(p.qty)) || num(p.qty) <= 0 || num(p.qty) > p.max + 1e-9)
+      if (bad) no(num(bad.qty) > bad.max + 1e-9 ? `${bad.code} holds only ${fmt(bad.max)} ${bad.unit}.` : `${bad.code}: type how much of it goes, or take it off the list.`)
+      else {
+        const stickers = mine.reduce((t, p) => t + num(p.qty), 0)
+        if (stickers > r.owed + 1e-9) no(`${name}: the stickers on the list come to ${fmt(r3(stickers))} ${r.unit}; only ${fmt(r.owed)} ${r.unit} is still needed. Lower one of them.`)
+      }
     }
-    for (const r of rows) {
-      const stickers = picks.filter((p) => p.lineId === r.l.id).reduce((t, p) => t + num(p.qty), 0)
-      if (stickers > r.owed + 1e-9) return { text: `${nameOf(r)}: the stickers on the list come to ${fmt(r3(stickers))} ${r.unit}; only ${fmt(r.owed)} ${r.unit} is still needed. Lower one of them.`, lineId: r.l.id }
-      if (bySticker.has(r.l.id)) continue
-      const v = num(typed[r.l.id] ?? '')
-      if (!v) continue
-      if (Number.isNaN(v) || v < 0) return { text: `${nameOf(r)}: enter a number.`, lineId: r.l.id }
-      if (!fitsPlaces(v, r.places)) return { text: `${nameOf(r)}: ${placesMessage(r.places)}`, lineId: r.l.id }
-      if (v > r.owed + 1e-9) return { text: `${nameOf(r)}: only ${fmt(r.owed)} ${r.unit} is still needed.`, lineId: r.l.id }
-      if (v > r.free + 1e-9) return { text: `${nameOf(r)}: only ${fmt(r.free)} ${r.unit} is in the store.`, lineId: r.l.id }
-    }
-    if (!picks.length && !rows.some((r) => !bySticker.has(r.l.id) && num(typed[r.l.id] ?? '') > 0)) return { text: 'Nothing on the list yet: scan a sticker, press Pick sticker, or type a quantity.' }
-    return null
+    return out.length ? { text: out.map((x) => x.text).join(' '), lineId: out[0].lineId } : null
   }
 
-  /** The list as the server takes it: each sticker, and each typed quantity spread over the stores that have it. */
-  const body = (rows: PlanRow[], bySticker: Set<string>): IssueAllBody => ({
-    stickers: picks.map((p) => ({ packageId: p.packageId, lineId: p.lineId, qty: num(p.qty), fifoReason: p.fifoReason ?? null, toContractorId: p.onFloor ? receiver[p.lineId] || null : null })),
-    lines: rows
-      .filter((r) => !bySticker.has(r.l.id) && num(typed[r.l.id] ?? '') > 0)
-      .flatMap((r) => [...spread(r, num(typed[r.l.id] ?? '')).entries()].map(([warehouseId, issueQty]) => ({ lineId: r.l.id, warehouseId, issueQty }))),
-  })
+  /** The ticked items as the server takes them: their stickers, and their typed quantities spread over the stores that have them. */
+  const body = (rows: PlanRow[], wayOf: (r: PlanRow) => IssueWay): IssueAllBody => {
+    const go = going(rows)
+    const byStickers = new Set(go.filter((r) => wayOf(r) !== 'qty').map((r) => r.l.id))
+    return {
+      stickers: picks
+        .filter((p) => byStickers.has(p.lineId))
+        .map((p) => ({ packageId: p.packageId, lineId: p.lineId, qty: num(p.qty), fifoReason: p.fifoReason ?? null, toContractorId: p.onFloor ? receiver[p.lineId] || null : null })),
+      lines: go
+        .filter((r) => wayOf(r) === 'qty' && num(typed[r.l.id] ?? '') > 0)
+        .flatMap((r) => [...spread(r, num(typed[r.l.id] ?? '')).entries()].map(([warehouseId, issueQty]) => ({ lineId: r.l.id, warehouseId, issueQty }))),
+    }
+  }
 
   /** The list in words, for the footer: "103.6 mtr MESSI and 20 pcs WASH CARE". */
-  const summary = (rows: PlanRow[], bySticker: Set<string>) => {
-    const parts = rows
+  const summary = (rows: PlanRow[], wayOf: (r: PlanRow) => IssueWay) => {
+    const parts = going(rows)
       .map((r) => {
-        const v = bySticker.has(r.l.id) ? onList(r.l.id) : num(typed[r.l.id] ?? '')
+        const v = wayOf(r) !== 'qty' ? onList(r.l.id) : num(typed[r.l.id] ?? '')
         return v > 0 ? `${fmt(v)} ${r.unit} ${r.l.item.name}` : null
       })
       .filter((x): x is string => !!x)
@@ -164,7 +220,7 @@ export function useIssueCart(mrId: string) {
     return parts.length <= 2 ? parts.join(' and ') : `${parts.length} items`
   }
 
-  return { picks, typed, receiver, busy, say, setSay, scan, remove, setPickQty, setTyped, setReceiver, reset, onList, problemOf, body, summary }
+  return { picks, typed, receiver, selected, way, busy, say, setSay, scan, remove, setPickQty, setTyped, select, setWay, setReceiver, reset, onList, problemOf, body, summary }
 }
 
 export type IssueCart = ReturnType<typeof useIssueCart>

@@ -398,7 +398,15 @@ export function packUnitOnSave(data: Record<string, unknown>, before?: Record<st
 }
 
 /** oneEach: a fixed asset — always tagged, one tag (sticker) for each unit. */
-type PackageRule = { tracked: boolean; packType: PackType | null; packUnit?: string | null; category: string; oneEach?: boolean }
+type PackageRule = {
+  tracked: boolean
+  packType: PackType | null
+  packUnit?: string | null
+  category: string
+  oneEach?: boolean
+  /** How it is handed over on a requisition: typed (stickers taken oldest first) or each sticker scanned. */
+  issueMode?: 'QUANTITY' | 'SCAN'
+}
 
 type RuleCategory = { id: string; name: string; parentId: string | null; trackPackages: boolean; packType: PackType | null; packUnit: string | null; itemGroup: string | null }
 /** Whether a category is under Fixed Assets: its own group or any above it. */
@@ -414,7 +422,7 @@ function underFixedAssets(byId: Map<string, RuleCategory>, categoryId: string) {
  * items: one query rather than one an item.
  */
 export async function packageRules(tx: Prisma.TransactionClient): Promise<(categoryId: string) => PackageRule> {
-  const all = await tx.itemCategory.findMany({ select: { id: true, name: true, parentId: true, trackPackages: true, packType: true, packUnit: true, itemGroup: true } })
+  const all = await tx.itemCategory.findMany({ select: { id: true, name: true, parentId: true, trackPackages: true, packType: true, packUnit: true, itemGroup: true, issueMode: true } })
   const byId = new Map<string, RuleCategory>(all.map((c) => [c.id, c]))
   const memo = new Map<string, PackageRule>()
   return (categoryId) => {
@@ -437,9 +445,23 @@ export async function packageRules(tx: Prisma.TransactionClient): Promise<(categ
     if (!rule.tracked) rule = { tracked: false, packType, packUnit, category: own }
     // A fixed asset is tagged one by one, whatever the category's switch says.
     if (underFixedAssets(byId, categoryId)) rule = { tracked: true, packType: rule.packType ?? 'OTHER', packUnit: rule.packUnit, category: own, oneEach: true }
+    // How it is handed over: its own category's setting; a fixed asset is always its own tag.
+    rule.issueMode = rule.oneEach ? 'SCAN' : ((byId.get(categoryId) as { issueMode?: 'QUANTITY' | 'SCAN' } | undefined)?.issueMode ?? 'QUANTITY')
     memo.set(categoryId, rule)
     return rule
   }
+}
+
+/**
+ * A category saved: a new sub-category is handed over as its main category is
+ * (28 Dec 2026) — a shirting under Fabric is scanned roll by roll — unless the
+ * person set it themselves.
+ */
+export async function issueModeOnSave<T extends object>(db: Pick<Prisma.TransactionClient, 'itemCategory'>, data: T, before?: unknown): Promise<T> {
+  const d = data as { parentId?: string | null; issueMode?: 'QUANTITY' | 'SCAN' | null }
+  if (before || d.issueMode || !d.parentId) return data
+  const parent = await db.itemCategory.findUnique({ where: { id: d.parentId }, select: { issueMode: true } })
+  return parent ? { ...data, issueMode: parent.issueMode } : data
 }
 
 const spotKey = (s: StockSpot) => [s.itemId, s.warehouseId, s.ownership, s.ownerCustomerId ?? ''].join('|')
@@ -496,7 +518,7 @@ export async function packageRule(
   tx: Prisma.TransactionClient,
   categoryId: string,
 ): Promise<PackageRule> {
-  const all = await tx.itemCategory.findMany({ select: { id: true, name: true, parentId: true, trackPackages: true, packType: true, packUnit: true, itemGroup: true } })
+  const all = await tx.itemCategory.findMany({ select: { id: true, name: true, parentId: true, trackPackages: true, packType: true, packUnit: true, itemGroup: true, issueMode: true } })
   const byId = new Map<string, RuleCategory>(all.map((c) => [c.id, c]))
   let c = byId.get(categoryId)
   // A fixed asset is tagged one by one, whatever the category's switch says.

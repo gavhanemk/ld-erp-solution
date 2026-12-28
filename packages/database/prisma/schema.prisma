@@ -1378,6 +1378,10 @@ model ItemCategory {
   /// department or a cutter, counted in, laid, returned under its own code —
   /// instead of going EMPTY. Off unless switched on (a person does it).
   trackOnFloor  Boolean   @default(false)
+  /// How its stock is handed over on a requisition (28 Dec 2026, the owner): by QUANTITY — typed, its
+  /// stickers taken oldest first by themselves — or by SCAN of each sticker (fabric rolls, serial-tagged
+  /// items). A new sub-category takes its main category's.
+  issueMode     IssueMode @default(QUANTITY)
   /// What one package of these items usually is: a roll of fabric, a box of tape.
   packType      PackType?
   /// That package as picked from Units of Measure ("Lump"); packType follows from it.
@@ -8997,6 +9001,12 @@ enum ReservationStatus {
 }
 
 /// What one labelled package of stock physically is.
+/// How a category's stock is handed over on a requisition: typed (its stickers taken oldest first), or each sticker scanned.
+enum IssueMode {
+  QUANTITY
+  SCAN
+}
+
 enum PackType {
   BOX
   ROLL

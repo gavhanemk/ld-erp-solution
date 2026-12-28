@@ -536,7 +536,8 @@ async function documentOf(db: Db, code: string): Promise<Sticker | null> {
   const moOf = (m: { id: string; moNumber: string } | null | undefined) => (m ? { kind: 'mo' as const, id: m.id, number: m.moNumber } : null)
   if (grn) return doc(grn.id, grn.grnNumber, 'Goods receipt', 'purchase', '/purchase/grn', { status: grn.status, date: grn.grnDate })
   if (cgrn) return doc(cgrn.id, cgrn.grnNumber, 'Job Work In receipt', 'inventory', '/inventory/customer-material', { status: cgrn.status, date: cgrn.receiptDate })
-  if (mr) return doc(mr.id, mr.mrNumber, 'Material requisition', 'inventory', '/inventory/requisitions', { status: mr.status, date: mr.createdAt, order: moOf(mr.mo) })
+  // Its QR is on its printed slip (28 Dec 2026): scanned, it opens the requisition's issue window.
+  if (mr) return doc(mr.id, mr.mrNumber, 'Material requisition', 'inventory', `/inventory/requisitions?process=${mr.id}`, { status: mr.status, date: mr.createdAt, order: moOf(mr.mo) })
   if (fr) return doc(fr.id, fr.returnNumber, 'Return from the floor', 'inventory', '/inventory/requisitions', { date: fr.returnDate })
   if (dc) return doc(dc.id, dc.dcNumber, 'Delivery challan', 'sales', '/sales/challan', { status: dc.status, date: dc.dcDate, order: dc.so ? { kind: 'so', id: dc.so.id, number: dc.so.soNumber } : null })
   if (fgr) return doc(fgr.id, fgr.fgrNumber, 'Finished goods in', 'inventory', '/inventory/finished-goods', { date: fgr.receiptDate, order: moOf(fgr.mo) })

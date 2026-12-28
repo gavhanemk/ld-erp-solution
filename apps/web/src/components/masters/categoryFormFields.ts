@@ -47,6 +47,18 @@ export const subCategoryFormFields: FormField[] = [
     placeholder: 'QR sticker on each package',
     help: 'Stickers are made after every inward of items filed here.',
   },
+  // How its stock is handed over on a requisition (28 Dec 2026, the owner): typed, or each sticker scanned.
+  {
+    name: 'issueMode',
+    label: 'Issue by',
+    type: 'select',
+    options: [
+      { value: 'QUANTITY', label: 'Quantity' },
+      { value: 'SCAN', label: 'Scan each sticker' },
+    ],
+    showIf: (v) => Boolean(v.trackPackages),
+    help: "Quantity: type how much; its stickers are taken oldest first. Scan each: fabric rolls and serial-tagged items. A new sub-category takes its main category's.",
+  },
   // A roll stays tracked on the floor after it is issued (docs/16 R2): fabric.
   {
     name: 'trackOnFloor',

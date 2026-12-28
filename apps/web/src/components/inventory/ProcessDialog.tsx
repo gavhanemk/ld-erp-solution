@@ -14,7 +14,7 @@ import { formatDate, newRequestId } from '@/lib/utils'
 import type { OutwardRef } from '@/components/packages/packageTypes'
 import { InwardStickers, type LabelTarget } from '@/components/packages/InwardStickers'
 import { openPrintTab, printLabels } from '@/components/packages/packageTypes'
-import { useIssueCart, type IssueAllBody } from './issueCart'
+import { useIssueCart, type IssueAllBody, type IssueWay } from './issueCart'
 import { IssueLines, fillLine, type LooseStock } from './IssueLines'
 import { LinkMoBox } from './LinkMoBox'
 import { noBuyBox, planRows, r3, shortOf, spread, startingQty, coveredByPo, type FulfilData, type FulfilOrder, type ProcessLine } from './processPlan'
@@ -84,7 +84,7 @@ const when = (d: string) =>
   new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })
 
 const TABS: Array<{ key: ProcessTab; label: string; short: string; icon: LucideIcon; what: string; button: string }> = [
-  { key: 'issue', label: 'Issue from store', short: 'Issue', icon: PackageCheck, what: 'Scan each sticker, or press Pick sticker; type how much of the items without stickers. Nothing leaves the store until you press Review & Issue and confirm.', button: 'Review & Issue' },
+  { key: 'issue', label: 'Issue from store', short: 'Issue', icon: PackageCheck, what: 'Tick what to issue now. Each item goes its own way: a quantity, Scan sticker (scan each, or press Pick sticker), or Multiple scan. Nothing leaves the store until you press Review & Issue and confirm.', button: 'Review & Issue' },
   { key: 'reserve', label: 'Reserve stock', short: 'Reserve', icon: Lock, what: 'Keep items aside in the store for this order, so nobody else is given them. Issuing later uses them up.', button: 'Keep aside' },
   { key: 'buy', label: 'Raise indent', short: 'Indent', icon: ShoppingCart, what: 'Put what the store cannot give on the indent. The buyer raises the PO from Purchase Orders → New order → Select from indent.', button: 'Save indent' },
 ]
@@ -166,10 +166,28 @@ export function ProcessDialog({
   type Row = (typeof rows)[number]
   /** The lines issued by their sticker — the category says so, or there are stickers — as the server decides it. */
   const bySticker = useMemo(() => new Set(data?.stickers?.bySticker ?? []), [data])
+  /** Lines issued by quantity whose item has stickers: typed, the stickers taken oldest first (28 Dec 2026). */
+  const byQuantity = useMemo(() => new Set(data?.stickers?.byQuantity ?? []), [data])
   /** Stock of those lines with no sticker yet: offered Make stickers, never a typed box the server would refuse. */
   const loose: LooseStock[] = data?.stickers?.loose ?? []
   /** Stickered: issued only by scanning or selecting its sticker, never by a typed quantity. */
   const isStickered = (r: Row) => bySticker.has(r.l.id) || r.stores.some((s) => s.packN > 0)
+  /**
+   * The ways an item can go here (28 Dec 2026, the owner): each its own, in one issue.
+   * Fabric and tagged items by their stickers only, scanned one at a time or by
+   * Multiple scan; an item with stickers in store any of the three; one without, by quantity.
+   */
+  const waysOf = (r: Row): IssueWay[] => {
+    const stickers = r.stores.some((s) => s.packN > 0 && s.free > 0)
+    if (bySticker.has(r.l.id)) return stickers ? ['sticker', 'multi'] : ['sticker']
+    return stickers ? ['qty', 'sticker', 'multi'] : ['qty']
+  }
+  /** How an item goes: the way chosen on its row, else the first its category allows. */
+  const wayOf = (r: Row): IssueWay => {
+    const ways = waysOf(r)
+    const chosen = cart.way[r.l.id]
+    return chosen && ways.includes(chosen) ? chosen : ways[0]
+  }
 
   // When an issue here was last saved: a change the next look finds just after is its own, not a phone's.
   const scannedHereAt = useRef(0)
@@ -301,9 +319,9 @@ export function ProcessDialog({
     setError(null)
     setNotice(null)
     setToPrint(null)
-    const wrong = needsMo ? `Link ${mr.mrNumber} to its MO first, at the top.` : !canIssue ? 'You raised or approved this requisition, so somebody else in the store issues it.' : cart.problemOf(rows, bySticker)?.text
+    const wrong = needsMo ? `Link ${mr.mrNumber} to its MO first, at the top.` : !canIssue ? 'You raised or approved this requisition, so somebody else in the store issues it.' : cart.problemOf(rows, wayOf)?.text
     if (wrong) return setError(wrong)
-    const body = cart.body(rows, bySticker)
+    const body = cart.body(rows, wayOf)
     setDrawing(true)
     try {
       const res = await api.post<{ data: MaterialIssuePrint }>(`/inventory/requisitions/${mr.id}/issue-all/preview`, { ...body, requestId: issueId.current })
@@ -417,10 +435,12 @@ export function ProcessDialog({
   }
 
   const current = TABS.find((t) => t.key === tab)!
+  /** Items ticked on the Issue tab: what Review & Issue checks and shows on the slip. */
+  const goingNow = rows.filter((r) => cart.selected[r.l.id] && r.owed > 0).length
   const saveButton = (
     <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={saving || drawing || loading || !data}>
       {saving || drawing ? <Loader2 size={15} className="animate-spin" /> : <current.icon size={15} />}
-      {current.button}
+      {tab === 'issue' && goingNow > 0 ? `${current.button} (${goingNow})` : current.button}
     </button>
   )
 
@@ -1082,8 +1102,8 @@ export function ProcessDialog({
       footerNote={
         tab === 'issue' && data
           ? (() => {
-              const what = cart.summary(rows, bySticker)
-              const stop = cart.problemOf(rows, bySticker)
+              const what = cart.summary(rows, wayOf)
+              const stop = cart.problemOf(rows, wayOf)
               return what && !stop ? `${what} will be issued when you press Review & Issue.` : (stop?.text ?? null)
             })()
           : check.problems[0] ??
@@ -1332,6 +1352,9 @@ export function ProcessDialog({
               rows={rows}
               cart={cart}
               bySticker={bySticker}
+              byQuantity={byQuantity}
+              wayOf={wayOf}
+              waysOf={waysOf}
               loose={loose}
               canIssue={canIssue && !needsMo}
               blockedWhy={needsMo ? 'Link it to its MO first' : 'Someone else in the store issues it'}

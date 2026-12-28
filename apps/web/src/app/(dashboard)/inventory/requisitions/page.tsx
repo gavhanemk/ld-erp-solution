@@ -125,11 +125,11 @@ type StageKey = 'approval' | 'arrived' | 'handover' | 'split' | 'partly' | 'purc
 const STAGE: Record<StageKey, { label: string; cls: string; who: string }> = {
   approval: { label: 'Waiting for approval', cls: 'badge-warning', who: 'Approver' },
   arrived: { label: 'Arrived — ready to issue', cls: 'badge-success', who: 'Store' },
-  handover: { label: 'To be issued', cls: 'badge-info', who: 'Store' },
+  handover: { label: 'Pending', cls: 'badge-info', who: 'Store' },
   split: { label: 'Part to issue, rest with buyer', cls: 'badge-info', who: 'Store' },
-  partly: { label: 'Part issued', cls: 'badge-warning', who: 'Store' },
+  partly: { label: 'Partially issued', cls: 'badge-warning', who: 'Store' },
   purchase: { label: 'Waiting for purchase', cls: 'badge-info', who: 'Buyer' },
-  issued: { label: 'Issued', cls: 'badge-success', who: '' },
+  issued: { label: 'Fully issued', cls: 'badge-success', who: '' },
   closed: { label: 'Closed — part issued', cls: 'badge-neutral', who: '' },
   cancelled: { label: 'Cancelled', cls: 'badge-neutral', who: '' },
   refused: { label: 'Refused', cls: 'badge-danger', who: '' },
@@ -461,6 +461,8 @@ function RequisitionsScreen() {
   // every place that opens it — so a refresh always lands back on it, and
   // closing it always clears the address.
   useEffect(() => {
+    // Arrived with ?process= and the list not read yet: kept, so the window still opens once it is (28 Dec 2026).
+    if (!fulfilling && processAsked && consumedProcess.current !== processAsked) return
     const next = new URLSearchParams(params.toString())
     if (fulfilling) next.set('process', fulfilling.id)
     else next.delete('process')

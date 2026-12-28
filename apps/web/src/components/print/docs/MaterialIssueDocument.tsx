@@ -16,12 +16,18 @@ import {
 } from '@/components/print/StoreSheet'
 import { SubLine } from '@/components/print/doc'
 import { itemShade, type ShadeFields } from '@/lib/items'
+import { QrCode } from '@/components/packages/QrCode'
+import { stickerLink } from '@/lib/stickerLink'
 
 interface Person {
   name: string
 }
 
 export interface MaterialIssuePrint {
+  /** Where its QR points: scanned, it opens the requisition to issue it (28 Dec 2026). */
+  linkAddress?: string | null
+  /** On a preview: each sticker going out — scanned, or taken by quantity, oldest first — and its rack. */
+  pickList?: Array<{ code: string; item: string | null; qty: number | null; unit: string | null; rack: string | null }>
   /** The own brand the order is made under, carried from start to end. */
   brand?: { name: string; type: string } | null
   company: Record<string, string | null>
@@ -62,6 +68,21 @@ export interface MaterialIssuePrint {
     item: ShadeFields & { code: string; name: string; uom: { symbol: string } }
     warehouse: { name: string }
   }>
+}
+
+/**
+ * What was handed over, a line per day and item (28 Dec 2026): issued by quantity, an item goes from
+ * several stickers at once — "105 doz Test PIN", not ten lines of 10. The stickers are listed apart.
+ */
+function handedByDay(rows: MaterialIssuePrint['handovers']) {
+  const out: Array<{ transactionDate: string; qty: number; item: MaterialIssuePrint['handovers'][number]['item'] }> = []
+  for (const h of rows) {
+    const day = shortDate(h.transactionDate)
+    const same = out.find((o) => shortDate(o.transactionDate) === day && o.item.code === h.item.code)
+    if (same) same.qty = Math.round((same.qty + Number(h.outQty)) * 1000) / 1000
+    else out.push({ transactionDate: h.transactionDate, qty: Number(h.outQty), item: h.item })
+  }
+  return out
 }
 
 const COLS: SheetColumn[] = [
@@ -108,7 +129,7 @@ export function MaterialIssueDocument({ data }: { data: MaterialIssuePrint }) {
         : mr.issuedAt
           ? 'Issued in full'
           : partly
-            ? 'Part issued'
+            ? 'Partially issued'
             : 'Approved — to hand over'
 
   const banner = mr.closedAt
@@ -209,6 +230,19 @@ export function MaterialIssueDocument({ data }: { data: MaterialIssuePrint }) {
       }}
       bands={[
         {
+          // One QR for the whole requisition (28 Dec 2026, the owner): the store scans it to open it and issue.
+          label: 'Scan to issue',
+          body: (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div style={{ width: '60px', height: '60px', flex: 'none' }}>
+                {/* doc-qr: drawn as filled squares (an outlined QR will not scan). */}
+                <QrCode text={stickerLink(data.linkAddress, mr.mrNumber)} className="doc-qr" />
+              </div>
+              <div>Scan to open {mr.mrNumber} in the ERP and issue its material.</div>
+            </div>
+          ),
+        },
+        {
           label: 'From store',
           body: (
             <div style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase' }}>
@@ -229,13 +263,25 @@ export function MaterialIssueDocument({ data }: { data: MaterialIssuePrint }) {
               <Note title="Handed over">
                 {handovers.length === 0
                   ? 'Nothing yet.'
-                  : handovers.map((h, i) => (
+                  : handedByDay(handovers).map((h, i) => (
                       <div key={i}>
-                        {shortDate(h.transactionDate)} · {qty(h.outQty)} {h.item.uom.symbol} {h.item.name}
+                        {shortDate(h.transactionDate)} · {qty(String(h.qty))} {h.item.uom.symbol} {h.item.name}
                         {itemShade(h.item) ? ` (${itemShade(h.item)})` : ''}
                       </div>
                     ))}
               </Note>
+              {/* The boxes to hand over: the ones the issue takes, so the racks and the records stay the same. */}
+              {data.pickList && data.pickList.length > 0 && (
+                <Note title={`Hand over these ${data.pickList.length === 1 ? 'sticker' : `${data.pickList.length} stickers`}`}>
+                  {data.pickList.map((p, i) => (
+                    <div key={i}>
+                      {p.code}
+                      {p.qty != null ? ` · ${qty(String(p.qty))} ${p.unit ?? ''}` : ''}
+                      {p.rack ? ` · rack ${p.rack}` : ''}
+                    </div>
+                  ))}
+                </Note>
+              )}
               <Note title="Note">{mr.notes || <Dash />}</Note>
             </>
           }

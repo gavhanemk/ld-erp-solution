@@ -32,7 +32,7 @@ export async function stickerFacts(db: Db, mrId: string) {
     },
   })
   type Loose = { lineId: string; warehouseId: string; store: string; qty: number; packType: string; perPack: number | null; lotNo: string | null }
-  if (!lines.length) return { bySticker: [] as string[], loose: [] as Loose[] }
+  if (!lines.length) return { bySticker: [] as string[], byQuantity: [] as string[], loose: [] as Loose[] }
   const rule = await packageRules(db)
   const itemIds = [...new Set(lines.map((l) => l.itemId))]
   // The stores each item is in: by its stock on the ledger, and by stickers still on a rack.
@@ -46,7 +46,11 @@ export async function stickerFacts(db: Db, mrId: string) {
     db.stockPackage.groupBy({ by: ['itemId'], where: { itemId: { in: itemIds }, status: 'IN_STOCK' }, _count: true }),
   ])
   const hasStickers = new Set(stickered.map((s) => s.itemId))
-  const bySticker = lines.filter((l) => hasStickers.has(l.itemId) || (l.item.categoryId ? rule(l.item.categoryId).tracked : false)).map((l) => l.id)
+  const withStickers = lines.filter((l) => hasStickers.has(l.itemId) || (l.item.categoryId ? rule(l.item.categoryId).tracked : false))
+  // Issued by quantity (28 Dec 2026, the owner): typed, its stickers taken oldest first. Scan each: fabric rolls, tagged items.
+  const modeOf = (l: (typeof lines)[number]) => (l.item.categoryId ? rule(l.item.categoryId).issueMode : 'QUANTITY') ?? 'QUANTITY'
+  const byQuantity = withStickers.filter((l) => modeOf(l) === 'QUANTITY').map((l) => l.id)
+  const bySticker = withStickers.filter((l) => modeOf(l) !== 'QUANTITY').map((l) => l.id)
   const loose: Loose[] = []
   for (const l of lines) {
     if (!bySticker.includes(l.id)) continue
@@ -63,7 +67,7 @@ export async function stickerFacts(db: Db, mrId: string) {
       }
     }
   }
-  return { bySticker, loose }
+  return { bySticker, byQuantity, loose }
 }
 
 /** What a retired sticker became, in words: scan the sticker that took its place. */
@@ -222,19 +226,106 @@ export async function issueAll(tx: Db, mrId: string, body: IssueAllInput, user: 
     const code = (await tx.stockPackage.findUnique({ where: { id: twice }, select: { code: true } }))?.code ?? 'A sticker'
     throw new AppError(`${code} is on the list twice. Take one off, or change its quantity.`, 400, 'SAME_STICKER_TWICE')
   }
-  const stickers: Array<Awaited<ReturnType<typeof issueFromPackage>>> = []
+  // What each scanned sticker is, for the slip's list of stickers to hand over: its item, its unit and its rack.
+  const known = new Map(
+    (await tx.stockPackage.findMany({ where: { id: { in: ids } }, select: { id: true, rack: true, item: { select: { name: true, uom: { select: { symbol: true } } } } } })).map((p) => [p.id, p]),
+  )
+  const stickers: Array<Awaited<ReturnType<typeof issueFromPackage>> & Partial<PickedSticker>> = []
   for (const s of body.stickers) {
-    stickers.push(
-      await issueFromPackage(tx, s.packageId, { mrId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null, toContractorId: s.toContractorId ?? null }, user, {
-        exclude: ids.filter((id) => id !== s.packageId),
-      }),
-    )
+    const out = await issueFromPackage(tx, s.packageId, { mrId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null, toContractorId: s.toContractorId ?? null }, user, {
+      exclude: ids.filter((id) => id !== s.packageId),
+    })
+    const k = known.get(s.packageId)
+    stickers.push({ ...out, qty: s.qty, unit: k?.item.uom?.symbol ?? '', item: k?.item.name ?? '', rack: k?.rack ?? null })
   }
-  const typed = body.lines.length ? await issueRequisition(tx, mrId, { lines: body.lines }, user) : null
+  // Typed quantities: an item issued by quantity takes its stickers oldest first, never one already in this go.
+  const { typed, picked } = body.lines.length ? await issueTyped(tx, mrId, { lines: body.lines }, user, { exclude: ids }) : { typed: null, picked: [] }
   const after = await tx.materialRequisition.findUniqueOrThrow({ where: { id: mrId }, select: { mrNumber: true, lines: { select: { requestedQty: true, issuedQty: true } } } })
-  const handedOver = [...stickers.flatMap((s) => (Array.isArray(s.audit.handedOver) ? (s.audit.handedOver as string[]) : [])), ...(typed?.handedOver ?? [])]
+  const words = (x: { audit: { handedOver: unknown } }) => (Array.isArray(x.audit.handedOver) ? (x.audit.handedOver as string[]) : [])
+  const handedOver = [...stickers.flatMap(words), ...picked.flatMap(words), ...(typed?.handedOver ?? [])]
   const stillOwed = after.lines.filter((l) => Number(l.requestedQty) - Number(l.issuedQty) > 0.0005).length
-  return { mrNumber: after.mrNumber, stickers, typed, handedOver, stillOwed }
+  return { mrNumber: after.mrNumber, stickers: [...stickers, ...picked], picked, typed, handedOver, stillOwed }
+}
+
+/** A sticker the issue took by itself, for the slip's pick list: which box to hand over, and from where. */
+export interface PickedSticker {
+  packageId: string
+  code: string
+  lineId: string
+  item: string
+  qty: number
+  unit: string
+  rack: string | null
+}
+
+/**
+ * Typed quantities issued (28 Dec 2026, the owner: bulk items issued by
+ * quantity, not sticker by sticker). An item whose category is issued by
+ * quantity takes the quantity from its stickers in that store, oldest first —
+ * the same order FIFO asks for — each through the sticker's own issue, so
+ * stock, sticker balances and the trail move together; what the stickers do
+ * not cover comes from its stock without a sticker. Everything else goes
+ * through the issue's own rules as typed (a scan-each item is refused there).
+ * `exclude`: stickers already in this go.
+ */
+export async function issueTyped(
+  tx: Db,
+  mrId: string,
+  body: { lines: Array<{ lineId: string; issueQty: number; warehouseId?: string | null }>; issueDate?: Date },
+  user: AuthRequest['user'],
+  opts: { exclude?: string[] } = {},
+) {
+  const rule = await packageRules(tx)
+  const mr = await tx.materialRequisition.findUnique({
+    where: { id: mrId },
+    select: {
+      mo: { select: { brandId: true } },
+      lines: { select: { id: true, itemId: true, warehouseId: true, ownership: true, ownerCustomerId: true, item: { select: { name: true, categoryId: true, uom: { select: { symbol: true } } } } } },
+    },
+  })
+  if (!mr) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
+  const taken = new Set(opts.exclude ?? [])
+  const picked: Array<Awaited<ReturnType<typeof issueFromPackage>> & PickedSticker> = []
+  const rest: typeof body.lines = []
+  for (const t of body.lines) {
+    const line = mr.lines.find((l) => l.id === t.lineId)
+    const mode = line?.item.categoryId ? rule(line.item.categoryId).issueMode : 'QUANTITY'
+    if (!line || mode !== 'QUANTITY' || !(t.issueQty > 0)) {
+      rest.push(t)
+      continue
+    }
+    const warehouseId = t.warehouseId || line.warehouseId
+    // The requisition's own brand's stickers and central ones, as a scan would take (multi-brand phase 5).
+    const shares = line.ownership === 'OWNED' && mr.mo?.brandId ? [mr.mo.brandId] : []
+    const stickers = await tx.stockPackage.findMany({
+      where: {
+        itemId: line.itemId,
+        warehouseId,
+        ownership: line.ownership,
+        ownerCustomerId: line.ownerCustomerId ?? null,
+        status: 'IN_STOCK',
+        grade: { notIn: ['R', 'Q'] },
+        qty: { gt: 0 },
+        id: { notIn: [...taken] },
+        OR: [{ brandId: null }, ...(shares.length ? [{ brandId: { in: shares } }] : [])],
+      },
+      orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
+      select: { id: true, code: true, qty: true, rack: true },
+    })
+    let left = round3(t.issueQty)
+    for (const p of stickers) {
+      if (left <= 0.0005) break
+      const qty = round3(Math.min(left, Number(p.qty)))
+      taken.add(p.id)
+      const out = await issueFromPackage(tx, p.id, { mrId, lineId: line.id, qty }, user, { exclude: [...taken] })
+      picked.push({ ...out, packageId: p.id, code: p.code, lineId: line.id, item: line.item.name, qty, unit: line.item.uom?.symbol ?? '', rack: p.rack })
+      left = round3(left - qty)
+    }
+    // What its stickers do not cover: from its stock without a sticker, by the issue's own rules.
+    if (left > 0.0005) rest.push({ ...t, warehouseId, issueQty: left })
+  }
+  const typed = rest.length ? await issueRequisition(tx, mrId, { ...(body.issueDate ? { issueDate: body.issueDate } : {}), lines: rest }, user) : null
+  return { typed, picked }
 }
 
 /** A sticker scanned into the window's list: where it goes, how much of it, or why it cannot. */
