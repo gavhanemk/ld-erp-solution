@@ -166,6 +166,8 @@ export function ProcessDialog({
   type Row = (typeof rows)[number]
   /** The lines issued by their sticker — the category says so, or there are stickers — as the server decides it. */
   const bySticker = useMemo(() => new Set(data?.stickers?.bySticker ?? []), [data])
+  /** Lines issued by quantity whose item has stickers: typed, the stickers taken oldest first (28 Dec 2026). */
+  const byQuantity = useMemo(() => new Set(data?.stickers?.byQuantity ?? []), [data])
   /** Stock of those lines with no sticker yet: offered Make stickers, never a typed box the server would refuse. */
   const loose: LooseStock[] = data?.stickers?.loose ?? []
   /** Stickered: issued only by scanning or selecting its sticker, never by a typed quantity. */
@@ -417,10 +419,12 @@ export function ProcessDialog({
   }
 
   const current = TABS.find((t) => t.key === tab)!
+  /** Lines on the Issue tab's list now: ticked or typed, or with a sticker scanned onto them. */
+  const goingNow = rows.filter((r) => Number(cart.typed[r.l.id] || 0) > 0 || cart.picks.some((p) => p.lineId === r.l.id)).length
   const saveButton = (
     <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={saving || drawing || loading || !data}>
       {saving || drawing ? <Loader2 size={15} className="animate-spin" /> : <current.icon size={15} />}
-      {current.button}
+      {tab === 'issue' && goingNow > 0 ? `Issue selected (${goingNow})` : current.button}
     </button>
   )
 
@@ -1332,6 +1336,7 @@ export function ProcessDialog({
               rows={rows}
               cart={cart}
               bySticker={bySticker}
+              byQuantity={byQuantity}
               loose={loose}
               canIssue={canIssue && !needsMo}
               blockedWhy={needsMo ? 'Link it to its MO first' : 'Someone else in the store issues it'}

@@ -469,7 +469,7 @@ export default function InventoryDashboardPage() {
                 steps={[
                   { label: 'Waiting for approval', value: data.requisitions.pending, colour: TONE.violet },
                   { label: 'Approved, to be issued', value: data.requisitions.approved, colour: TONE.blue },
-                  { label: 'Part issued', value: data.requisitions.partly, colour: TONE.sky },
+                  { label: 'Partially issued', value: data.requisitions.partly, colour: TONE.sky },
                   { label: 'Issued in the period', value: data.requisitions.issued, colour: TONE.teal },
                 ]}
               />

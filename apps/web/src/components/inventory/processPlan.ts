@@ -78,6 +78,8 @@ export interface FulfilData {
    */
   stickers?: {
     bySticker: string[]
+    /** Issued by quantity, the item has stickers: typed, they are taken oldest first. */
+    byQuantity?: string[]
     loose: Array<{ lineId: string; warehouseId: string; store: string; qty: number; packType: string; perPack: number | null; lotNo: string | null }>
   }
 }

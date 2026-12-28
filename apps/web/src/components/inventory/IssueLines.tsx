@@ -82,6 +82,7 @@ export function IssueLines({
   rows,
   cart,
   bySticker,
+  byQuantity,
   loose,
   canIssue,
   blockedWhy,
@@ -92,6 +93,8 @@ export function IssueLines({
   rows: PlanRow[]
   cart: IssueCart
   bySticker: Set<string>
+  /** Lines issued by quantity whose item has stickers: typed, the stickers taken oldest first. */
+  byQuantity: Set<string>
   loose: LooseStock[]
   /** False: nothing here can be issued by this person, or yet; `blockedWhy` says why. */
   canIssue: boolean
@@ -140,6 +143,19 @@ export function IssueLines({
   }
 
   const small = 'text-[11px] text-muted-foreground'
+
+  /** A line issued by a typed quantity, with something still owed and in store: what the ticks are on. */
+  const tickable = (r: PlanRow) => canIssue && !bySticker.has(r.l.id) && r.owed > 0 && r.free > 0
+  const most = (r: PlanRow) => r3(Math.min(r.owed, r.free))
+  const isTicked = (r: PlanRow) => Number(cart.typed[r.l.id] || 0) > 0
+  /** Ticked: what is still needed and in store; unticked: nothing. */
+  const tick = (r: PlanRow, on: boolean) => cart.setTyped(r.l.id, on ? String(most(r)) : '')
+  const tickRows = rows.filter(tickable)
+  const allTicked = tickRows.length > 0 && tickRows.every(isTicked)
+  const tickBox = (r: PlanRow) =>
+    tickable(r) ? (
+      <input type="checkbox" className="h-4 w-4 cursor-pointer accent-[hsl(var(--primary))]" checked={isTicked(r)} onChange={(e) => tick(r, e.target.checked)} aria-label={`Issue ${r.l.item.name}`} />
+    ) : null
   const btn = 'btn-secondary h-8 px-2.5 text-xs'
 
   /** What is on the list for a line: its stickers (each with its quantity), or its typed quantity. */
@@ -237,9 +253,17 @@ export function IssueLines({
     )
     const theirsShort = short > 0 && r.theirs && <span className="warn-text text-[11px]">Short {fmt(short)} {r.unit}: the customer sends it</span>
     if (!bySticker.has(r.l.id)) {
+      const n = r.stores.reduce((t, s) => t + (s.free > 0 ? s.packN : 0), 0)
       return (
         <div className="space-y-1">
-          {r.free > 0 ? <span className={small}>Type how much to issue</span> : <span className={small}>Nothing in store</span>}
+          {r.free <= 0 ? (
+            <span className={small}>Nothing in store</span>
+          ) : byQuantity.has(r.l.id) && n > 0 ? (
+            // By quantity (28 Dec 2026): its stickers are taken oldest first, and the slip says which boxes.
+            <span className={small}>From its stickers, oldest first — the slip lists the boxes</span>
+          ) : (
+            <span className={small}>By quantity</span>
+          )}
           <div>{buy || theirsShort}</div>
         </div>
       )
@@ -365,6 +389,21 @@ export function IssueLines({
         <table className="sheet-table w-full min-w-[960px] table-fixed border-collapse text-sm">
           <thead>
             <tr className="bg-secondary">
+              <th className="w-10 border-b border-border px-3 py-2">
+                {tickRows.length > 0 && (
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 cursor-pointer accent-[hsl(var(--primary))]"
+                    checked={allTicked}
+                    ref={(el) => {
+                      if (el) el.indeterminate = !allTicked && tickRows.some(isTicked)
+                    }}
+                    onChange={() => tickRows.forEach((r) => tick(r, !allTicked))}
+                    aria-label="Select all"
+                    title="Select all"
+                  />
+                )}
+              </th>
               {[
                 ['Item', ''],
                 ['Still needed', 'w-28 text-right'],
@@ -383,6 +422,7 @@ export function IssueLines({
             {rows.map((r, i) => (
               <Fragment key={r.l.id}>
                 <tr data-grid-row className={`${i % 2 ? 'zebra-row' : 'bg-card'} [&>td]:px-3 [&>td]:py-2.5 [&>td]:align-top`}>
+                  <td>{tickBox(r)}</td>
                   <td>{nameCell(r, i)}</td>
                   <td className="text-right tabular-nums">
                     <span className="font-semibold text-foreground">{fmt(r.owed)}</span> <span className={small}>{r.unit}</span>
@@ -395,7 +435,7 @@ export function IssueLines({
                 </tr>
                 {openLine === r.l.id && (
                   <tr className={i % 2 ? 'zebra-row' : 'bg-card'}>
-                    <td colSpan={6} className="px-3 pb-3 pt-0">
+                    <td colSpan={7} className="px-3 pb-3 pt-0">
                       {stickersPanel(r)}
                     </td>
                   </tr>
@@ -410,7 +450,10 @@ export function IssueLines({
       <div className="space-y-2 md:hidden">
         {rows.map((r, i) => (
           <div key={r.l.id} className="space-y-2 rounded-lg border border-border bg-card p-3">
-            {nameCell(r, i)}
+            <div className="flex items-start gap-2.5">
+              {tickBox(r)}
+              {nameCell(r, i)}
+            </div>
             <div className="grid grid-cols-3 gap-2 text-sm">
               <div>
                 <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Still needed</div>

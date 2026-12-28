@@ -96,6 +96,7 @@ import { afterChallanRollsBack, afterChallanRollsSent, assertNoRollsOnFloor, onF
 import { lotTakenBy, moveBackMoved, PUT_BACK_REF, putBackOnStickers, takeBackPutBacks } from '../services/sticker/putBack.service'
 import { assertNoExpenseItems } from '../services/itemGroups.service'
 import { checkSticker, issueAll, issueTyped, stickerFacts } from '../services/requisitionIssue.service'
+import { stickerAddress } from '../services/sticker/site'
 
 /** The slip's pick list: each sticker going out, its quantity and its rack, as the store finds the boxes. */
 function pickListOf(rows: Array<{ code: string; item?: string | null; qty?: number | null; unit?: string | null; rack?: string | null }>) {
@@ -3633,7 +3634,9 @@ async function requisitionPrintData(db: Prisma.TransactionClient | typeof prisma
   })
 
   const header = await getPrintHeader('MR')
-  return { ...header, brand: await orderBrand(db, { moId: mr.moId, soId: mr.soId }), mr, handovers }
+  // Its QR (28 Dec 2026): scanned, it opens the requisition to issue it.
+  const company = await db.company.findFirst({ select: { stickerLinkAddress: true } })
+  return { ...header, brand: await orderBrand(db, { moId: mr.moId, soId: mr.soId }), mr, handovers, linkAddress: stickerAddress(company?.stickerLinkAddress) }
 }
 
 /** The material issue slip for a requisition: what was asked, given and still owed. */

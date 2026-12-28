@@ -123,7 +123,12 @@ function ScanScreen() {
           } catch (err) {
             // Not a store sticker: a bundle, a lay, a document or a link to one opens its own sticker page.
             if (!(err instanceof ApiError) || err.status !== 404) throw err
-            const any = await api.get<{ data: { code: string } }>(`/scan/${encodeURIComponent(code)}`)
+            const any = await api.get<{ data: { code: string; kind?: string; screen?: string | null } }>(`/scan/${encodeURIComponent(code)}`)
+            // A requisition's QR (28 Dec 2026): straight to its issue window, all its materials there to issue.
+            if (any.data.kind === 'DOCUMENT' && any.data.screen?.startsWith('/inventory/requisitions?process=')) {
+              router.push(any.data.screen)
+              return
+            }
             router.push(stickerPage(any.data.code))
             return
           }

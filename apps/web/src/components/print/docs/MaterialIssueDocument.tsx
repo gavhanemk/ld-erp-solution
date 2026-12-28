@@ -16,12 +16,18 @@ import {
 } from '@/components/print/StoreSheet'
 import { SubLine } from '@/components/print/doc'
 import { itemShade, type ShadeFields } from '@/lib/items'
+import { QrCode } from '@/components/packages/QrCode'
+import { stickerLink } from '@/lib/stickerLink'
 
 interface Person {
   name: string
 }
 
 export interface MaterialIssuePrint {
+  /** Where its QR points: scanned, it opens the requisition to issue it (28 Dec 2026). */
+  linkAddress?: string | null
+  /** On a preview: each sticker going out — scanned, or taken by quantity, oldest first — and its rack. */
+  pickList?: Array<{ code: string; item: string | null; qty: number | null; unit: string | null; rack: string | null }>
   /** The own brand the order is made under, carried from start to end. */
   brand?: { name: string; type: string } | null
   company: Record<string, string | null>
@@ -108,7 +114,7 @@ export function MaterialIssueDocument({ data }: { data: MaterialIssuePrint }) {
         : mr.issuedAt
           ? 'Issued in full'
           : partly
-            ? 'Part issued'
+            ? 'Partially issued'
             : 'Approved — to hand over'
 
   const banner = mr.closedAt
@@ -209,6 +215,19 @@ export function MaterialIssueDocument({ data }: { data: MaterialIssuePrint }) {
       }}
       bands={[
         {
+          // One QR for the whole requisition (28 Dec 2026, the owner): the store scans it to open it and issue.
+          label: 'Scan to issue',
+          body: (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div style={{ width: '60px', height: '60px', flex: 'none' }}>
+                {/* doc-qr: drawn as filled squares (an outlined QR will not scan). */}
+                <QrCode text={stickerLink(data.linkAddress, mr.mrNumber)} className="doc-qr" />
+              </div>
+              <div>Scan to open {mr.mrNumber} in the ERP and issue its material.</div>
+            </div>
+          ),
+        },
+        {
           label: 'From store',
           body: (
             <div style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase' }}>
@@ -236,6 +255,18 @@ export function MaterialIssueDocument({ data }: { data: MaterialIssuePrint }) {
                       </div>
                     ))}
               </Note>
+              {/* The boxes to hand over: the ones the issue takes, so the racks and the records stay the same. */}
+              {data.pickList && data.pickList.length > 0 && (
+                <Note title={`Hand over these ${data.pickList.length === 1 ? 'sticker' : `${data.pickList.length} stickers`}`}>
+                  {data.pickList.map((p, i) => (
+                    <div key={i}>
+                      {p.code}
+                      {p.qty != null ? ` · ${qty(String(p.qty))} ${p.unit ?? ''}` : ''}
+                      {p.rack ? ` · rack ${p.rack}` : ''}
+                    </div>
+                  ))}
+                </Note>
+              )}
               <Note title="Note">{mr.notes || <Dash />}</Note>
             </>
           }

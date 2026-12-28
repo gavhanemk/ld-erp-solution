@@ -1596,7 +1596,7 @@ function IssueStatus({ r }: { r: PlanRow }) {
   const q = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
   const mr = r.mrs?.find((m) => m.open) ?? r.mrs?.[0]
   const all = r.issued >= r.requested - 1e-9 && r.requested > 0
-  const text = all ? 'Issued' : r.issued > 1e-9 ? `Part issued: ${q(r.issued)} of ${q(r.requested)}` : 'Waiting for store'
+  const text = all ? 'Fully issued' : r.issued > 1e-9 ? `Partially issued: ${q(r.issued)} of ${q(r.requested)}` : 'Pending'
   const cls = all ? 'text-emerald-600' : 'warn-text'
   return mr ? (
     <a href={`/inventory/requisitions?open=${encodeURIComponent(mr.id)}`} className={`${cls} text-xs font-medium underline-offset-2 hover:underline`} title={`Open ${mr.mrNumber}`} data-issue-status>
