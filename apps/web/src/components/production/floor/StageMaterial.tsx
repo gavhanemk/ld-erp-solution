@@ -36,35 +36,34 @@ export function useMaterial(moId: string | null | undefined, version: unknown = 
 /** "Not issued yet on MR-…" — the requisitions to issue for the items short. */
 export const requisitionsOf = (items: MaterialItem[]) => [...new Set(items.flatMap((i) => i.mrNumbers))]
 
-/** The stage's line in Production Progress: ready for how many, what is short, what is pending. Opens the list. */
+/**
+ * The stage's line in Production Progress, in a word or two (28 Dec 2026, the owner): Issued, Not issued, Part issued
+ * (enough for how many pieces), or Not requested, with the requisition to issue under it; a dash where the stage needs
+ * no material. Opens the item-by-item list.
+ */
 export function MaterialCell({ st, onOpen }: { st: StageMaterial | undefined; onOpen: (st: StageMaterial) => void }) {
-  if (!st) return <span className="text-muted-foreground">—</span>
-  if (st.kind === 'BY_ROLLS') return <span className="text-muted-foreground text-xs">Fabric by rolls</span>
-  if (st.kind === 'NONE') return <span className="text-muted-foreground text-xs">No material needed</span>
+  if (!st || st.kind === 'NONE') return <span className="text-muted-foreground">—</span>
+  if (st.kind === 'BY_ROLLS') return <span className="text-muted-foreground text-xs">Fabric rolls</span>
   const p = st.inHouse
   const full = p.readyFor >= p.of && !p.short.length
   const mrs = requisitionsOf(p.short)
+  const anyIssued = p.items.some((i) => i.mustIssue && i.issued + (i.handedOver ?? 0) > 1e-9)
+  const word = full ? 'Issued' : !mrs.length ? 'Not requested' : !anyIssued ? 'Not issued' : `Part issued: enough for ${n(p.readyFor)} of ${pcs(p.of)}`
   return (
-    <button type="button" className="group text-left" onClick={() => onOpen(st)} data-stage-material={st.name} title={`${st.name}'s material, item by item`}>
+    <button type="button" className="group text-left" onClick={() => onOpen(st)} data-stage-material={st.name} title={`${st.name}: each item`}>
       <span className={cn('flex items-center gap-1 text-xs font-medium', full ? 'text-emerald-600' : 'warn-text')}>
         {full ? <CheckCircle2 size={13} className="shrink-0" /> : <AlertTriangle size={13} className="shrink-0" />}
-        <span className="group-hover:underline">
-          Ready for {n(p.readyFor)} of {pcs(p.of)}
-        </span>
+        <span className="group-hover:underline">{word}</span>
       </span>
-      {!full && (
-        <span className="text-muted-foreground block text-[11px]">
-          {p.short.length} {p.short.length === 1 ? 'item' : 'items'} not issued{mrs.length ? ` · ${mrs.join(', ')}` : ''}
-        </span>
-      )}
+      {!full && mrs.length > 0 && <span className="text-muted-foreground block font-mono text-[11px]">{mrs.join(', ')}</span>}
       {st.units.map((u) => (
         <span key={u.vendorId} className={cn('block text-[11px]', u.readyFor >= u.of && !u.short.length ? 'text-muted-foreground' : 'warn-text')}>
-          With {u.vendorName}: ready for {n(u.readyFor)} of {pcs(u.of)}
+          {u.readyFor >= u.of && !u.short.length ? `With ${u.vendorName}: all given` : `With ${u.vendorName}: enough for ${n(u.readyFor)} of ${pcs(u.of)}`}
         </span>
       ))}
       {st.pending.length > 0 && (
         <span className="badge-warning mt-1 inline-block whitespace-nowrap" data-material-pending>
-          Material pending: {st.pending.length} {st.pending.length === 1 ? 'item' : 'items'}, for {pcs(Math.max(...st.pending.map((x) => x.pieces)))}
+          Working without material: {pcs(Math.max(...st.pending.map((x) => x.pieces)))}
         </span>
       )}
     </button>

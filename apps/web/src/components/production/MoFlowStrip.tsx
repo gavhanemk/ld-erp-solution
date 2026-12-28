@@ -149,7 +149,7 @@ export function MoFlowStrip({
   } else if (!isFinished(f)) {
     next = {
       text: f.cutStarted
-        ? 'Record the work as it moves from stage to stage: Record in Production Progress below, or on Production Floor. Pieces count as packed at the last stage.'
+        ? "Record each stage's work below, or on the Production Floor."
         : 'Start with cutting: Record on Cutting in Production Progress below (or on Production Floor), then each next stage in turn.',
       action: (
         <Link href={`/production/floor${f.moNumber ? `?tab=cards&q=${encodeURIComponent(f.moNumber)}` : ''}`} className="btn-primary h-8 px-3 text-xs">

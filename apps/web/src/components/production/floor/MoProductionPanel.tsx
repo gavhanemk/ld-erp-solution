@@ -436,9 +436,6 @@ function workAt(s: FlowStep, f: StepFigures | null | undefined) {
   return f.inTransit + f.inHand + f.waiting + f.atVendor + f.inRework + f.damagedNow + f.rejectedNow + f.short > 0
 }
 
-/** The nearest stage before this one, not left out: where its pieces come from. */
-const stageBefore = (steps: FlowStep[], i: number) => [...steps.slice(0, i)].reverse().find((s) => !s.skippedAt) ?? null
-
 /**
  * Record (or View) on an order of several colours: which colour's work card,
  * in a table like the order's other windows — each colour with its figures at
@@ -611,16 +608,22 @@ function StageFlow({ steps }: { steps: FlowStep[] }) {
  * its sheet; one nothing has reached yet has View, and says which stage its
  * pieces wait on.
  */
-/** The order's balance (G16): every piece cut, or put on the floor at opening, is somewhere — or the difference is shown. */
+/**
+ * The order's balance (G16), in one sentence (28 Dec 2026, the owner): every piece cut, or put on the floor at opening,
+ * accounted for — or how many are missing, or more than were cut.
+ */
 function BalanceLine({ b }: { b: NonNullable<Flow['balance']> }) {
-  const shown = b.places.filter((p) => p.qty)
-  const came = b.opening ? `${b.cut.toLocaleString('en-IN')} cut + ${b.opening.toLocaleString('en-IN')} opening` : `${b.cut.toLocaleString('en-IN')} cut`
+  const came = b.cut + (b.opening ?? 0)
+  const what = b.opening ? 'cut and opening pieces' : 'cut pieces'
+  const found = came - b.difference
+  const q = (v: number) => v.toLocaleString('en-IN')
   return (
     <p className={cn('mt-2 text-sm', b.difference ? 'text-destructive font-medium' : 'text-muted-foreground')} data-mo-balance>
-      Balance: {came} = {shown.length ? shown.map((p) => `${p.qty.toLocaleString('en-IN')} ${p.label}`).join(' + ') : 'nothing on the floor'}
-      {b.difference
-        ? ` — ${Math.abs(b.difference).toLocaleString('en-IN')} pcs ${b.difference > 0 ? 'not found anywhere' : 'more than were cut'}. Tell the production manager.`
-        : ' — it adds up.'}
+      {!b.difference
+        ? `All ${q(came)} ${what} are accounted for.`
+        : b.difference > 0
+          ? `${q(came)} ${b.opening ? 'cut and opening' : 'cut'}, ${q(found)} found at the stages: ${q(b.difference)} pcs missing. Tell the production manager.`
+          : `${q(came)} ${b.opening ? 'cut and opening' : 'cut'}, ${q(found)} found at the stages: ${q(-b.difference)} pcs more than were cut. Tell the production manager.`}
     </p>
   )
 }
@@ -656,13 +659,9 @@ function StageProgress({
   const rows = steps.map((s, i) => {
     const f = s.figures
     const state = s.skippedAt ? 'SKIPPED' : (f?.state ?? 'NOT_STARTED')
-    // Nothing has reached it, nor is on its way: say what it waits on.
-    const before = stageBefore(steps, i)
-    const waitingOn = !s.skippedAt && s.kind !== 'CUTTING' && before && !workAt(s, f) && (f?.state ?? 'NOT_STARTED') === 'NOT_STARTED' ? before.name : null
     return {
       s,
       i,
-      waitingOn,
       received: f?.received ?? 0,
       inHand: (f?.inHand ?? 0) + (f?.waiting ?? 0) + (f?.atVendor ?? 0) + (f?.inRework ?? 0),
       passed: s.last ? (f?.packed ?? 0) : (f?.sentOn ?? 0),
@@ -697,7 +696,6 @@ function StageProgress({
                 <td className="px-3 py-2.5">
                   <span className="text-foreground font-semibold">{r.s.name}</span>
                   {r.coming > 0 && <div className="text-muted-foreground text-xs">{n(r.coming)} on the way to it</div>}
-                  {r.waitingOn && <div className="text-muted-foreground text-xs">Waiting for {r.waitingOn}</div>}
                 </td>
                 <td className="text-muted-foreground px-3 py-2.5">{holderOf(r.s)}</td>
                 <td className="text-foreground px-3 py-2.5 text-right tabular-nums">{n(r.received)}</td>
@@ -730,7 +728,6 @@ function StageProgress({
                 <span className="text-muted-foreground mr-1.5 text-xs tabular-nums">{r.i + 1}.</span>
                 <span className="text-foreground font-semibold">{r.s.name}</span>
                 <div className="text-muted-foreground text-xs">{holderOf(r.s)}</div>
-                {r.waitingOn && <div className="text-muted-foreground text-xs">Waiting for {r.waitingOn}</div>}
               </div>
               <span className={cn(r.state.cls, 'shrink-0')}>{r.state.label}</span>
             </div>
