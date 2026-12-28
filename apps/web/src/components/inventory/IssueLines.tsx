@@ -23,7 +23,7 @@ export interface LooseStock {
 }
 
 /** A sticker on a store's rack, oldest first, as GET /packages/pick lists them. */
-interface RackSticker {
+export interface RackSticker {
   id: string
   code: string
   qty: number
@@ -33,7 +33,7 @@ interface RackSticker {
   takeFirst?: boolean
 }
 
-interface Receivers {
+export interface Receivers {
   department: { id: string; name: string }
   contractors: Array<{ id: string; label: string; onOrder: boolean }>
 }
@@ -46,7 +46,7 @@ const ownNumber = (code: string, itemCode: string) => (code.startsWith(`${itemCo
 const day = (d: string | null) => (d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' }) : null)
 
 /** The query for a line's stickers in one store, as the pick list reads them. */
-const pickQuery = (mrId: string, r: PlanRow, warehouseId: string) =>
+export const pickQuery = (mrId: string, r: PlanRow, warehouseId: string) =>
   new URLSearchParams({
     itemId: r.l.item.id,
     warehouseId,

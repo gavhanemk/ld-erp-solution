@@ -248,7 +248,7 @@ function Problem({ text, action }: { text: string; action?: ReactNode }) {
  * paper, rather than a strip of it. Scaling, not reflowing: the layout is the
  * printed one either way.
  */
-function SheetFit({ children }: { children: ReactNode }) {
+export function SheetFit({ children }: { children: ReactNode }) {
   const outer = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
   const [fit, setFit] = useState<{ scale: number; height: number | undefined }>({ scale: 1, height: undefined })
