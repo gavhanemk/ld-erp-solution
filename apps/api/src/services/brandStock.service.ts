@@ -36,7 +36,7 @@ const round2 = (n: number) => Math.round(n * 100) / 100
 
 /** An MO may pull central stock automatically from Released to Packing (decision 7). */
 export const AUTHORISED_MO_STATUSES = ['RELEASED', 'CUTTING', 'STITCHING', 'FINISHING', 'QC', 'PACKING'] as const
-const STATUS_WORDS: Record<string, string> = {
+export const STATUS_WORDS: Record<string, string> = {
   DRAFT: 'still a draft',
   RELEASED: 'released',
   COMPLETED: 'completed',
@@ -621,11 +621,11 @@ export async function assertAutoAllowed(
   },
 ) {
   const brand = await shareName(tx, a.mo.brandId)
-  const instead = `Assign it to ${brand} first (Inventory → Brand Stock, approved by someone else), then issue.`
+  const instead = `Assign the stock to ${brand} in Inventory → Brand Stock first (someone else approves it), then issue.`
   const extraInstead = 'Ask for extra material on the MO (Production → Manufacturing Orders → Extra material), approved by a production manager.'
   if (!(AUTHORISED_MO_STATUSES as readonly string[]).includes(a.mo.status)) {
     throw new AppError(
-      `${a.mo.moNumber} is ${STATUS_WORDS[a.mo.status] ?? a.mo.status.toLowerCase()}: central stock moves to ${brand} by itself only for an MO from Released to Packing. ${instead}`,
+      `${a.mo.moNumber} is ${STATUS_WORDS[a.mo.status] ?? a.mo.status.toLowerCase()}: stock from the central pool moves to ${brand} by itself only while an MO is between Released and Packing. ${instead}`,
       409,
       'MO_NOT_AUTHORISED',
     )

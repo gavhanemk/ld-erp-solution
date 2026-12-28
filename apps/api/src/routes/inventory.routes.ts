@@ -89,7 +89,7 @@ import { assertGeneralStores } from '../lib/sampleStore'
 import { assertLineQtyFitsUnits, assertQtyFitsUnits, assertRequisitionFitsUnits, otherUnitsOf } from '../services/unitQuantity.service'
 import { orderBrand } from '../lib/orderBrand'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
-import { assertAutoAllowed, assertOwnBrand, autoForIssue, ownShare, returnShares, shareFree, shareName } from '../services/brandStock.service'
+import { AUTHORISED_MO_STATUSES, STATUS_WORDS, assertAutoAllowed, assertOwnBrand, autoForIssue, ownShare, returnShares, shareFree, shareName } from '../services/brandStock.service'
 import { assertWithinPermitted } from '../services/materialExtra.service'
 import { assertNoVariantParents } from '../lib/variants'
 import { afterChallanRollsBack, afterChallanRollsSent, assertNoRollsOnFloor, onFloorRules, rollsSentOn, undoEndBitReturns } from '../services/sticker/custody.service'
@@ -1978,7 +1978,25 @@ router.get('/requisitions/:id/fulfil', requirePermission(MODULE, 'view'), async 
   // Which lines go by their sticker, and their stock with none yet: the window offers Make stickers for it (26 Dec 2026).
   const stickers = await stickerFacts(prisma, id)
 
-  res.json({ success: true, data: { lines, bought, stock, handovers, events, itemBuys, reservations, packs, stickers } })
+  // Whether stock from the central pool moves to the MO's brand by itself (Released to Packing, not on hold): when it
+  // does not, the Issue window says so before anything is typed, not only at Check slip (28 Dec 2026, the owner).
+  const head = await prisma.materialRequisition.findUnique({
+    where: { id },
+    select: { mo: { select: { moNumber: true, status: true, heldAt: true, holdReason: true, brandId: true } } },
+  })
+  const mo = head?.mo
+    ? {
+        moNumber: head.mo.moNumber,
+        status: head.mo.status as string,
+        words: STATUS_WORDS[head.mo.status] ?? String(head.mo.status).toLowerCase(),
+        onHold: !!head.mo.heldAt,
+        holdReason: head.mo.holdReason ?? null,
+        brand: await shareName(prisma as never, head.mo.brandId),
+        autoMoves: (AUTHORISED_MO_STATUSES as readonly string[]).includes(head.mo.status) && !head.mo.heldAt,
+      }
+    : null
+
+  res.json({ success: true, data: { lines, bought, stock, handovers, events, itemBuys, reservations, packs, stickers, mo } })
 })
 
 /**

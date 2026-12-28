@@ -1344,6 +1344,40 @@ export function ProcessDialog({
         {step === 'choose' && data && !needsMo && canIssue && mo && (
           <MoMaterialWarning moNumber={mo.moNumber} out={moOut.filter((x) => rows.some((r) => r.owed > 0 && r.l.item.id === x.itemId))} about="jobWork" />
         )}
+        {/* The MO no longer takes stock from the central pool by itself (completed, closed, a draft, or on hold). */}
+        {step === 'choose' && data?.mo && !data.mo.autoMoves && summary.pending > 0 && (
+          <div className="flex flex-wrap items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3" data-issue-mo-rule>
+            <AlertTriangle size={18} className="mt-0.5 shrink-0 text-amber-500" />
+            <div className="min-w-0 flex-1 text-sm text-foreground">
+              {data.mo.onHold ? (
+                <>
+                  <p className="font-semibold">
+                    {data.mo.moNumber} is on hold{data.mo.holdReason ? ` (${data.mo.holdReason})` : ''}.
+                  </p>
+                  <p className="text-muted-foreground">Nothing from the central pool goes to it until the MO is resumed. Stock already assigned to {data.mo.brand} can still be issued.</p>
+                </>
+              ) : (
+                <>
+                  <p className="font-semibold">
+                    {data.mo.moNumber} is {data.mo.words}, so stock from the central pool no longer goes to it by itself.
+                  </p>
+                  <p className="text-muted-foreground">
+                    Stock already assigned to {data.mo.brand} can be issued. For the rest, assign it to {data.mo.brand} in Brand Stock first (someone else approves it), then issue.
+                  </p>
+                </>
+              )}
+            </div>
+            {data.mo.onHold && mo ? (
+              <a href={`/production/orders?open=${mo.id}`} target="_blank" rel="noreferrer" className="btn-secondary h-9 shrink-0">
+                Open {data.mo.moNumber}
+              </a>
+            ) : (
+              <a href="/inventory/brand-stock" target="_blank" rel="noreferrer" className="btn-secondary h-9 shrink-0">
+                Open Brand Stock
+              </a>
+            )}
+          </div>
+        )}
         {!data ? (
           <IssueLoading />
         ) : step === 'check' && slip ? (

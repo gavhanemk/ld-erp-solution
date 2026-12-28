@@ -47,6 +47,8 @@ export interface FulfilOrder {
 
 /** GET /inventory/requisitions/:id/fulfil */
 export interface FulfilData {
+  /** The requisition's MO: whether stock from the central pool moves to its brand by itself (28 Dec 2026). */
+  mo?: { moNumber: string; status: string; words: string; onHold: boolean; holdReason: string | null; brand: string; autoMoves: boolean } | null
   lines: Array<{ id: string; requestedQty: number; issuedQty: number; purchaseQty: number | null; fulfilment: string }>
   bought: Array<{ lineId: string; buyQty: number; orderedQty: number; receivedQty: number; orders?: FulfilOrder[] }>
   stock: Array<{ itemId: string; warehouseId: string; warehouseName: string; ownership: string; ownerCustomerId: string | null; qty: number }>
