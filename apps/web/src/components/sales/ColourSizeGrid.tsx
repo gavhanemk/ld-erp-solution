@@ -64,6 +64,8 @@ export function ColourSizeGrid({
   disabled = false,
   empty,
   onRemove,
+  pickerInHead = false,
+  totals = true,
 }: {
   rows: ColourRow[]
   /** The size run; none means the pieces are one figure per colour. */
@@ -89,6 +91,10 @@ export function ColourSizeGrid({
   empty?: string
   /** Takes a colour off the line: its row's ×. */
   onRemove?: (key: string) => void
+  /** The Sizes picker in the colour column's heading, in line with the sizes (the sales order, 28 Dec 2026). */
+  pickerInHead?: boolean
+  /** The "N colours" totals row under the colours. */
+  totals?: boolean
 }) {
   const choice = useSizeChoice(run, rows.map((r) => r.sizes))
   const shown = choice.shown
@@ -127,7 +133,7 @@ export function ColourSizeGrid({
 
   return (
     <div className="min-w-0 space-y-1.5">
-      {run && shown && (
+      {run && shown && !pickerInHead && (
         <SizePicker run={run} shown={choice.shownIds} locked={choice.locked} onChange={choice.setShown} label={`${name} sizes`} />
       )}
       <div className="overflow-x-auto">
@@ -143,7 +149,13 @@ export function ColourSizeGrid({
         >
           <thead>
             <tr>
-              <th className={`${th} ${shown ? 'w-40' : 'w-[1%] whitespace-nowrap'} pr-3 text-left`}>Colour</th>
+              {pickerInHead && run && shown ? (
+                <th className="w-40 px-1 pb-1.5 pr-3 text-left align-bottom font-normal">
+                  <SizePicker run={run} shown={choice.shownIds} locked={choice.locked} onChange={choice.setShown} label={`${name} sizes`} />
+                </th>
+              ) : (
+                <th className={`${th} ${shown ? 'w-40' : 'w-[1%] whitespace-nowrap'} pr-3 text-left`}>Colour</th>
+              )}
               {shown
                 ? shown.map((s) => (
                     <th key={s.id} className={`${th} text-center`} title={s.label}>
@@ -259,7 +271,7 @@ export function ColourSizeGrid({
               </tr>
             ))}
           </tbody>
-          {rows.length > 1 && (
+          {totals && rows.length > 1 && (
             <tfoot>
               <tr className="border-border border-t">
                 <td className="text-muted-foreground py-1 pr-3 text-[11px] font-semibold">{rows.length} colours</td>

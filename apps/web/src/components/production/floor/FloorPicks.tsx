@@ -29,6 +29,8 @@ export function ContractorField({
   onChange,
   label = 'Contractor',
   ariaLabel = 'Contractor',
+  required = false,
+  invalid = false,
 }: {
   operationId?: string | null
   /** Instead of operationId: the step, whose routing contractor is then read too. */
@@ -39,6 +41,10 @@ export function ContractorField({
   onChange: (contractorId: string) => void
   label?: string
   ariaLabel?: string
+  /** It must be picked: a red star beside its name. */
+  required?: boolean
+  /** Send was pressed with it empty: a red edge. */
+  invalid?: boolean
 }) {
   type Person = { id: string; name: string }
   const [list, setList] = useState<Person[]>([])
@@ -76,12 +82,16 @@ export function ContractorField({
   return (
     <>
       <label className="block">
-        <span className="form-label">{label}</span>
+        <span className="form-label">
+          {label}
+          {required && <span className="text-red-400"> *</span>}
+        </span>
         <SmartSelect
-          className="form-input"
+          className={`form-input ${invalid ? 'border-red-500' : ''}`}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           aria-label={ariaLabel}
+          aria-invalid={invalid || undefined}
           createNoun="contractor"
           onCreate={can('masters', 'create') ? (typed) => setAdding(typed) : undefined}
         >

@@ -3,7 +3,7 @@
 import { Fragment, Suspense, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { AlertTriangle, ArrowRightLeft, Boxes, CheckCircle2, ChevronDown, ChevronRight, Loader2, PackageMinus, PackageOpen, Printer, ScanLine, Search, Truck, X } from 'lucide-react'
+import { AlertTriangle, ArrowRightLeft, Boxes, CheckCircle2, ChevronDown, ChevronRight, Combine, Loader2, PackageMinus, PackageOpen, Pencil, Printer, ScanLine, Search, Split, Truck, X } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { Scanner } from '@/components/packages/Scanner'
@@ -13,6 +13,7 @@ import { PackCartonDialog } from '@/components/inventory/cartons/PackCartonDialo
 import { PackAtStepDialog } from '@/components/inventory/cartons/PackAtStepDialog'
 import { TakeOutDialog } from '@/components/inventory/cartons/TakeOutDialog'
 import { MoveCartonDialog } from '@/components/inventory/cartons/MoveCartonDialog'
+import { CartonChangeWindow, type CartonChange } from '@/components/inventory/cartons/CartonChangeDialogs'
 import { printCartons, sizesLine, STATUS_LABEL, type Carton, type CartonOrder } from '@/components/inventory/cartons/cartonTypes'
 import { Section } from '@/components/purchase/Section'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
@@ -144,6 +145,8 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
   // Beside today's Open (barcodes Phase 3): take some pieces out, or move the carton whole.
   const [takingOut, setTakingOut] = useState<Carton | null>(null)
   const [moving, setMoving] = useState<Carton | null>(null)
+  // Edit contents, split, merge (28 Dec 2026): in the store, or on a draft challan.
+  const [change, setChange] = useState<CartonChange | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [openingBusy, setOpeningBusy] = useState(false)
   // The carton whose contents are open under its row.
@@ -186,7 +189,17 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
   // What can be done to a carton still in the store, as the list pages offer it.
   const actionsFor = (c: Carton): RowAction[] => {
     if (c.status !== 'PACKED' && c.status !== 'OPEN') return []
-    const items: RowAction[] = [{ key: 'print', label: 'Print its sticker', icon: <Printer size={15} />, onClick: () => printCartons([c.id], openPrintTab()) }]
+    const items: RowAction[] = [
+      { key: 'print', label: c.reprint ? 'Print its new sticker' : 'Print its sticker', icon: <Printer size={15} />, onClick: () => printCartons([c.id], openPrintTab()) },
+    ]
+    // Flexible until the invoice (28 Dec 2026, the owner): in the store, or on a draft challan, whose lines follow.
+    if (mayEdit && (!c.challan || c.challan.status === 'DRAFT')) {
+      items.push(
+        { key: 'edit', label: 'Edit contents', icon: <Pencil size={15} />, onClick: () => setChange({ kind: 'edit', carton: c }) },
+        { key: 'split', label: 'Split into a new carton', icon: <Split size={15} />, onClick: () => setChange({ kind: 'split', carton: c }) },
+        { key: 'merge', label: 'Merge into another carton', icon: <Combine size={15} />, onClick: () => setChange({ kind: 'merge', carton: c }) },
+      )
+    }
     if (!c.challan && mayEdit) {
       items.push(
         { key: 'take-out', label: 'Take some pieces out', icon: <PackageMinus size={15} />, onClick: () => setTakingOut(c) },
@@ -323,6 +336,12 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
                         <Link href={`/inventory/scan?code=${c.code}`} className="teal-ink font-mono text-[12.5px] font-semibold hover:underline" title={`Scan ${c.code}: its contents and history`}>
                           {c.code}
                         </Link>
+                        {/* Changed after its sticker was printed: the sticker on it is out of date. */}
+                        {c.reprint && (c.status === 'PACKED' || c.status === 'OPEN') && (
+                          <span className="block whitespace-nowrap text-[11px] font-medium text-amber-600" title="Its contents changed after the sticker was printed" data-reprint>
+                            Reprint sticker
+                          </span>
+                        )}
                         {c.position ? <div className={under}>Carton {c.position} of the order</div> : null}
                       </td>
                       <td className={`${main} whitespace-nowrap`}>{day(c.createdAt)}</td>
@@ -455,6 +474,17 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
           onClose={() => setTakingOut(null)}
           onDone={(message) => {
             setTakingOut(null)
+            onDone({ message })
+            void load()
+          }}
+        />
+      )}
+      {change && (
+        <CartonChangeWindow
+          change={change}
+          onClose={() => setChange(null)}
+          onDone={(message) => {
+            setChange(null)
             onDone({ message })
             void load()
           }}

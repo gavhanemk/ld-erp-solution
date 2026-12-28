@@ -18,7 +18,6 @@ import {
   Package,
   Printer,
   RefreshCw,
-  Search,
 } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -302,6 +301,10 @@ export default function StyleCostingPage() {
   const [typed, setTyped] = useState({ so: '', mo: '' })
   const [data, setData] = useState<CostingRegister | null>(null)
   const [choices, setChoices] = useState<{ customers: Array<[string, string]>; colours: string[] }>({ customers: [], colours: [] })
+  // The SO and MO numbers the register holds under the other filters: the two pickers' lists, searched as typed, like
+  // Style and Customer (28 Dec 2026, the owner).
+  type NumberChoice = { value: string; label: string }
+  const [numbers, setNumbers] = useState<{ sos: NumberChoice[]; mos: NumberChoice[] }>({ sos: [], mos: [] })
   const [loading, setLoading] = useState(false)
   // How the report is worked out: a window, one click away however long the table grows.
   const [showHelp, setShowHelp] = useState(false)
@@ -403,6 +406,16 @@ export default function StyleCostingPage() {
     try {
       const r = await api.get<{ data: CostingRegister }>(`/production/style-costing/register${qs ? `?${qs}` : ''}`)
       setData(r.data)
+      // The numbers offered follow the other filters: the SOs taken while no SO is picked, the MOs while no MO is —
+      // so an SO picked narrows the MOs to its own.
+      const sos = new Map<string, string>()
+      const mos = new Map<string, string>()
+      for (const row of r.data.rows) {
+        if (row.soNumber && !sos.has(row.soNumber)) sos.set(row.soNumber, row.customer)
+        if (!mos.has(row.moNumber)) mos.set(row.moNumber, [row.styleCode, row.soNumber, row.customer].filter(Boolean).join(' · '))
+      }
+      const list = (m: Map<string, string>) => [...m.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([value, label]) => ({ value, label }))
+      setNumbers((n) => ({ sos: typed.so ? n.sos : list(sos), mos: typed.mo ? n.mos : list(mos) }))
       // The pickers offer what the register holds, taken while no customer or colour narrows it.
       if (!customerId && !colour) {
         const customers = new Map<string, string>()
@@ -417,7 +430,7 @@ export default function StyleCostingPage() {
     } finally {
       setLoading(false)
     }
-  }, [allowed, qs, customerId, colour])
+  }, [allowed, qs, customerId, colour, typed.so, typed.mo])
 
   useEffect(() => {
     void load()
@@ -627,19 +640,27 @@ export default function StyleCostingPage() {
               ))}
             </SmartSelect>
           </label>
-          <label className="block w-full sm:w-auto sm:flex-[1_1_6.5rem]">
+          <label className="block w-full sm:w-auto sm:flex-[1.1_1_9rem]">
             <span className="form-label">SO No.</span>
-            <span className="bg-field border-field-edge flex h-9 items-center gap-2 rounded-lg border px-3">
-              <Search size={14} className="text-muted-foreground shrink-0" />
-              <input className="text-foreground placeholder:text-muted-foreground w-full min-w-0 border-0 bg-transparent text-sm outline-none" placeholder="SO no." value={soQuery} onChange={(e) => setSoQuery(e.target.value)} aria-label="SO number" />
-            </span>
+            <SmartSelect className="form-input h-9" value={soQuery} onChange={(e) => setSoQuery(e.target.value)} aria-label="SO number">
+              <option value="">All SOs</option>
+              {numbers.sos.map((o) => (
+                <option key={o.value} value={o.value} data-sub={o.label}>
+                  {o.value}
+                </option>
+              ))}
+            </SmartSelect>
           </label>
-          <label className="block w-full sm:w-auto sm:flex-[1_1_6.5rem]">
+          <label className="block w-full sm:w-auto sm:flex-[1.1_1_9rem]">
             <span className="form-label">MO No.</span>
-            <span className="bg-field border-field-edge flex h-9 items-center gap-2 rounded-lg border px-3">
-              <Search size={14} className="text-muted-foreground shrink-0" />
-              <input className="text-foreground placeholder:text-muted-foreground w-full min-w-0 border-0 bg-transparent text-sm outline-none" placeholder="MO no." value={moQuery} onChange={(e) => setMoQuery(e.target.value)} aria-label="MO number" />
-            </span>
+            <SmartSelect className="form-input h-9" value={moQuery} onChange={(e) => setMoQuery(e.target.value)} aria-label="MO number">
+              <option value="">All MOs</option>
+              {numbers.mos.map((o) => (
+                <option key={o.value} value={o.value} data-sub={o.label}>
+                  {o.value}
+                </option>
+              ))}
+            </SmartSelect>
           </label>
           <label className="block w-full sm:w-auto sm:flex-[1_1_8.75rem]">
             <span className="form-label">From</span>

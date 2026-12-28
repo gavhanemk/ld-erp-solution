@@ -348,7 +348,8 @@ export async function takeOut(
   await freeTags(tx, tags, c, note, userId)
   const inside = c.lines.reduce((s, l) => s + l.qty - l.outQty, 0)
   const status = inside > 0 ? 'OPEN' : 'EMPTY'
-  await tx.fgCarton.update({ where: { id: c.id }, data: { status, openedAt: c.openedAt ?? new Date() } })
+  // Its sticker shows the old contents: Reprint sticker until it is printed again (28 Dec 2026).
+  await tx.fgCarton.update({ where: { id: c.id }, data: { status, openedAt: c.openedAt ?? new Date(), ...(inside > 0 ? { printCount: 0 } : {}) } })
   return { code: c.code, out: [...take.values()].reduce((s, t) => s + t.qty, 0), inside, status }
 }
 

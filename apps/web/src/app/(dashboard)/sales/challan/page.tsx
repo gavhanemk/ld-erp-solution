@@ -13,6 +13,7 @@ import {
   Printer,
   ReceiptText,
   RefreshCw,
+  Repeat,
   Search,
   Truck,
 } from 'lucide-react'
@@ -28,6 +29,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { CHALLAN_STATUS, challanStatus, salesOrderStatus } from '@/components/sales/status'
 import { DeliveryChallanDialog } from '@/components/sales/DeliveryChallanDialog'
+import { RepackCartonsDialog } from '@/components/sales/RepackCartonsDialog'
 
 /** An order with pieces still to send, as the waiting list returns it. */
 interface WaitingOrder {
@@ -146,6 +148,8 @@ export default function DeliveryChallanPage() {
     challanId: null,
   })
   const [cancelling, setCancelling] = useState<ChallanRow | null>(null)
+  // A dispatched challan's cartons re-packed before its invoice (28 Dec 2026).
+  const [repacking, setRepacking] = useState<ChallanRow | null>(null)
   const [acting, setActing] = useState(false)
 
   const mayCreate = can('sales', 'create')
@@ -318,6 +322,10 @@ export default function DeliveryChallanPage() {
         href: `/print/sales-invoice/${billed.id}`,
         newTab: true,
       })
+    }
+    // Gone with cartons, not yet billed: re-pack them (each size's total as dispatched).
+    if ((c.status === 'DISPATCHED' || c.status === 'DELIVERED') && !billed && (c.cartons ?? 0) > 0 && mayEdit) {
+      items.push({ key: 'repack', label: 'Re-pack cartons', icon: <Repeat size={15} />, onClick: () => setRepacking(c) })
     }
     if (c.status === 'DISPATCHED' && mayEdit) {
       items.push({ key: 'delivered', label: 'Mark delivered', icon: <PackageCheck size={15} />, onClick: () => void markDelivered(c) })
@@ -823,6 +831,16 @@ export default function DeliveryChallanPage() {
         }}
       />
 
+      {repacking && (
+        <RepackCartonsDialog
+          dcId={repacking.id}
+          onClose={() => setRepacking(null)}
+          onDone={(msg) => {
+            setRepacking(null)
+            done(msg)
+          }}
+        />
+      )}
       {cancelling && (
         <ReasonDialog
           title={`Cancel ${cancelling.dcNumber}?`}

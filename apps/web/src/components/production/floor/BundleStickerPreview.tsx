@@ -1,11 +1,13 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Camera, Hand, Loader2, Printer, ScanLine, SkipForward, X } from 'lucide-react'
+import { Camera, Hand, Loader2, Printer, ScanLine, SkipForward, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { bundleTail, shortBundleNo } from '@ld-erp/shared'
 import { api, ApiError } from '@/lib/api'
 import { StickerFace, STICKER_FACE_CSS, type StickerPayload } from './BundleStickerFace'
 import { findBundle } from './BundleScanBox'
+import { QrCode } from '@/components/packages/QrCode'
+import { stickerLink } from '@/lib/stickerLink'
 
 /**
  * A bundle's sticker on the screen (24 Dec 2026, the owner: "the sticker preview on the screen must match the
@@ -28,12 +30,15 @@ export function BundleStickerPreview({
 }) {
   const [data, setData] = useState<{ moId: string; id: string; payload: StickerPayload } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // The QR alone, large: a phone or scanner reads it off a screen at once; the sticker's own is sized for paper.
+  const [bigQr, setBigQr] = useState(false)
 
   useEffect(() => {
     let alive = true
     // The next bundle's sticker, never the last one's (or its error) while this one opens.
     setData(null)
     setError(null)
+    setBigQr(false)
     ;(async () => {
       const found = await findBundle(code)
       if (!found.bundle) throw new ApiError(`${code} is not one bundle: scan its sticker.`, 404)
@@ -69,11 +74,17 @@ export function BundleStickerPreview({
                 <ScanLine size={16} /> Scan this sticker to add {shortBundleNo(code)}
               </h3>
               <p className="text-muted-foreground text-xs">
-                {ask.step ? `${ask.step} · ` : ''}Scan it here on the screen, or the sticker on the bundle.
+                {ask.step ? `${ask.step} · ` : ''}Scan the sticker on the bundle, or this one: press Bigger QR to scan it from the screen.
               </p>
             </div>
           ) : (
-            <h3 className="text-base font-semibold">Sticker {shortBundleNo(code)}</h3>
+            <div className="min-w-0">
+              <h3 className="text-base font-semibold">Sticker {shortBundleNo(code)}</h3>
+              {/* On the screen only: the printed sticker is drawn on its own page, without it (28 Dec 2026, the owner). */}
+              <p className="text-muted-foreground text-xs" data-scan-hint>
+                To scan from this screen, press Bigger QR and point the phone camera or scanner at it. On paper, the QR or the barcode both work.
+              </p>
+            </div>
           )}
           <button type="button" className="btn-ghost h-8 w-8 shrink-0 justify-center p-0" onClick={onClose} aria-label={ask ? 'Stop: add nothing more' : 'Close the sticker'} autoFocus>
             <X size={16} />
@@ -93,16 +104,34 @@ export function BundleStickerPreview({
         ) : (
           <>
             <style>{STICKER_FACE_CSS}</style>
-            {/* The printed label, 75 × 50 mm, a little larger so a phone can read its QR from the screen. */}
-            <div className="roll flex justify-center overflow-hidden rounded-md bg-white py-2">
-              <div style={{ zoom: 1.25 }}>
-                <StickerFace b={b} data={data.payload} layout="roll" />
+            {bigQr ? (
+              // The QR alone on white, about 6 cm across on a laptop screen, with its code under it.
+              <button
+                type="button"
+                className="flex w-full cursor-zoom-out flex-col items-center gap-2 rounded-md bg-white py-4"
+                onClick={() => setBigQr(false)}
+                title="Back to the sticker"
+                data-big-qr
+              >
+                <QrCode text={stickerLink(data.payload.linkAddress, b.code)} size="15rem" margin={4} />
+                <span className="font-mono text-sm tracking-wide text-black">{b.code}</span>
+              </button>
+            ) : (
+              // The printed label, 75 × 50 mm, a little larger; a tap on it shows the QR large.
+              <div className="roll flex cursor-zoom-in justify-center overflow-hidden rounded-md bg-white py-2" onClick={() => setBigQr(true)} title="Show the QR large, to scan from the screen">
+                <div style={{ zoom: 1.25 }}>
+                  <StickerFace b={b} data={data.payload} layout="roll" />
+                </div>
               </div>
-            </div>
+            )}
             <div className="mt-3 flex items-center justify-between gap-3">
               <span className="text-muted-foreground text-xs">
                 {b.printCount ? `Printed ${b.printCount} ${b.printCount === 1 ? 'time' : 'times'}. A reprint keeps the same number.` : 'Not printed yet.'}
               </span>
+              <span className="flex shrink-0 items-center gap-2">
+              <button type="button" className="btn-secondary h-9 shrink-0" onClick={() => setBigQr((v) => !v)} aria-pressed={bigQr} data-big-qr-toggle>
+                {bigQr ? <ZoomOut size={14} /> : <ZoomIn size={14} />} {bigQr ? 'Sticker' : 'Bigger QR'}
+              </button>
               <button
                 type="button"
                 className="btn-secondary h-9 shrink-0"
@@ -110,6 +139,7 @@ export function BundleStickerPreview({
               >
                 <Printer size={14} /> {b.printCount ? 'Reprint' : 'Print'}
               </button>
+              </span>
             </div>
           </>
         )}

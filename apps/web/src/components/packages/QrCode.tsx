@@ -11,7 +11,18 @@ import { isTestSite } from '@/lib/site'
  * thermal label and an inkjet sheet alike, and never waits on a canvas.
  * Error correction M survives a scuffed or slightly creased sticker.
  */
-export function QrCode({ text, size = '100%', className }: { text: string; size?: string; className?: string }) {
+export function QrCode({
+  text,
+  size = '100%',
+  className,
+  margin = 1,
+}: {
+  text: string
+  size?: string
+  className?: string
+  /** The white border, in squares of the code: 1 for a small label, more where there is room (a reader finds it sooner). */
+  margin?: number
+}) {
   // A sticker made outside live says TEST across the middle of its QR (24 Dec 2026); error correction H scans through it.
   const test = isTestSite()
   const path = useMemo(() => {
@@ -27,10 +38,11 @@ export function QrCode({ text, size = '100%', className }: { text: string; size?
   }, [text, test])
   const pill = { w: path.n * 0.5, h: path.n * 0.2 }
 
-  // One module of quiet border on every side: enough for a scanner, little enough for a 25 mm label.
+  // A quiet border on every side: one module by default, enough for a scanner, little enough for a 25 mm label.
+  const m = margin
   return (
     <svg
-      viewBox={`-1 -1 ${path.n + 2} ${path.n + 2}`}
+      viewBox={`${-m} ${-m} ${path.n + 2 * m} ${path.n + 2 * m}`}
       style={{ width: size, height: size, display: 'block' }}
       className={className}
       shapeRendering="crispEdges"
@@ -38,7 +50,7 @@ export function QrCode({ text, size = '100%', className }: { text: string; size?
       aria-label={text}
       data-qr=""
     >
-      <rect x={-1} y={-1} width={path.n + 2} height={path.n + 2} fill="#fff" />
+      <rect x={-m} y={-m} width={path.n + 2 * m} height={path.n + 2 * m} fill="#fff" />
       <path d={path.d} fill="#000" />
       {test && (
         <g data-test-mark="">

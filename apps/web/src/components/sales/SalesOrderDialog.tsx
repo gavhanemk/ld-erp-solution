@@ -345,8 +345,8 @@ const num = (v: string | number | null | undefined) => (v == null || v === '' ? 
 const COL = {
   num: 'w-10',
   item: '',
-  style: 'w-28',
-  colour: 'w-32',
+  style: 'w-36',
+  colour: 'w-40',
   // Lakhs of pieces and crores of rupees fit without running onto the next column (16 Dec 2026).
   qty: 'w-24',
   rate: 'w-28',
@@ -1356,6 +1356,8 @@ export function SalesOrderDialog({
   const chargeNoType = charges.find((c) => !chargeTypeById.get(c.chargeTypeId) && !c.config && (Number(c.amount) || 0) > 0)
   // A garment picked whose colours are not, yet.
   const noColours = lines.find((l) => l.parentItemId && !l.itemId)
+  // Save was pressed with something missing: the footer line turns red.
+  const [triedSave, setTriedSave] = useState(false)
   const blocker = !customerId
     ? 'Choose a customer to save this order.'
     : context?.placeOfSupplyProblem
@@ -1404,7 +1406,7 @@ export function SalesOrderDialog({
    * as it will print. Only Confirm & Save there runs `save`.
    */
   const attempt = (confirm: boolean, creditReleaseReason?: string) => {
-    if (blocker) return
+    if (blocker) return void setTriedSave(true)
     // Releasing a hold needs a reason; asked before the preview, which then shows the order confirmed.
     if (confirm && !amend && creditHeld && mayRelease && !creditReleaseReason) {
       setReleaseAsk(
@@ -2032,7 +2034,7 @@ export function SalesOrderDialog({
       pieces: parent ? (
         // A garment's colours: what they add up to, typed in the grid under the row.
         <div
-          className={`flex h-8 items-center justify-end text-xs font-semibold tabular-nums ${picked.length && rowQty <= 0 ? 'warn-text' : 'text-foreground'}`}
+          className={`border-border bg-secondary/40 flex h-8 items-center justify-end rounded-md border px-2 text-sm font-semibold tabular-nums ${picked.length && rowQty <= 0 ? 'warn-text' : 'text-foreground'}`}
           title="Its colours add up to this"
         >
           {rowQty ? rowQty.toLocaleString('en-IN') : '0'}
@@ -2040,7 +2042,7 @@ export function SalesOrderDialog({
       ) : p.run ? (
         // With a size run the pieces are what the sizes add up to.
         <div
-          className={`flex h-8 items-center justify-end text-xs font-semibold tabular-nums ${
+          className={`border-border bg-secondary/40 flex h-8 items-center justify-end rounded-md border px-2 text-sm font-semibold tabular-nums ${
             line.itemId && p.qty <= 0 ? 'warn-text' : 'text-foreground'
           }`}
           title="The sizes add up to this"
@@ -2088,6 +2090,8 @@ export function SalesOrderDialog({
           name={`Row ${i + 1}`}
           rateLabel={rateLabel}
           run={p.run}
+          pickerInHead
+          totals={false}
           sameRate={!own}
           onSameRate={(same) => setSameRate(parent, same)}
           onRemove={(key) => {
@@ -2217,7 +2221,7 @@ export function SalesOrderDialog({
   }
 
   const primary = amend ? (
-    <button type="button" className="btn-primary" onClick={() => attempt(false)} disabled={busy || !!blocker} data-hotkey="save" aria-keyshortcuts="Control+S Meta+S">
+    <button type="button" className="btn-primary" onClick={() => attempt(false)} disabled={busy} data-hotkey="save" aria-keyshortcuts="Control+S Meta+S">
       {saving === 'amend' ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
       Save amendment
     </button>
@@ -2226,14 +2230,14 @@ export function SalesOrderDialog({
       type="button"
       className="btn-primary"
       onClick={() => attempt(true)}
-      disabled={busy || !!blocker}
+      disabled={busy}
       title="Over the credit limit: a manager has to OK it in Pending Approvals"
     >
       {saving === 'confirm' ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
       Send to manager
     </button>
   ) : (
-    <button type="button" className="btn-primary" onClick={() => attempt(true)} disabled={busy || !!blocker}>
+    <button type="button" className="btn-primary" onClick={() => attempt(true)} disabled={busy}>
       {saving === 'confirm' ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
       Confirm order
     </button>
@@ -2636,11 +2640,11 @@ export function SalesOrderDialog({
                       <tr className="bg-secondary">
                         {[
                           ['#', `${COL.num} sticky left-0 z-20 bg-secondary`, 'center'],
-                          ['Item & description', COL.item, 'left'],
-                          ['Style no.', COL.style, 'left'],
+                          ['Item & Description', COL.item, 'left'],
+                          ['Style No.', COL.style, 'left'],
                           ['Colour', COL.colour, 'left'],
                           ['Pieces', COL.qty, 'right'],
-                          [`${rateLabel} ₹/pc`, COL.rate, 'right'],
+                          [`${rateLabel} ₹/Pc`, COL.rate, 'right'],
                           ['Disc %', COL.discount, 'right'],
                           ['GST', COL.tax, 'right'],
                           ['Amount', COL.amount, 'right'],
@@ -2648,7 +2652,7 @@ export function SalesOrderDialog({
                         ].map(([label, width, align], i) => (
                           <th
                             key={`${label}-${i}`}
-                            className={`${width} border-border text-muted-foreground border-b px-2 py-2 align-bottom text-[10px] font-semibold uppercase tracking-wider ${
+                            className={`${width} border-border text-foreground/80 border-b px-2 py-2.5 align-bottom text-xs font-semibold ${
                               align === 'right' ? 'text-right' : align === 'center' ? 'text-center' : 'text-left'
                             }`}
                           >
@@ -2671,7 +2675,7 @@ export function SalesOrderDialog({
                                 <div className="text-foreground flex h-8 items-center justify-center text-sm font-semibold tabular-nums">{i + 1}</div>
                               </td>
                               <td className={COL.item}>
-                                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,1.7fr)] gap-1.5">
+                                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.9fr)_minmax(0,1.3fr)] gap-1.5">
                                   {f.category}
                                   {f.subcategory}
                                   {f.code}
@@ -2747,7 +2751,7 @@ export function SalesOrderDialog({
                                 <td className="sticky left-0 z-10 bg-inherit" />
                                 <td colSpan={9} className="px-2 pb-3 pt-0">
                                   <div className="border-border bg-card rounded-lg border">
-                                    <div className="bg-primary/[0.05] flex flex-wrap items-end gap-x-4 gap-y-2 rounded-t-lg px-3 py-2.5">
+                                    <div className="bg-secondary/40 flex flex-wrap items-end gap-x-4 gap-y-2 rounded-t-lg px-3 py-3">
                                       <div className="w-48 shrink-0">
                                         <span className="text-primary mb-1 block text-xs font-semibold">Size Run</span>
                                         {f.runPicker}
@@ -3060,7 +3064,11 @@ export function SalesOrderDialog({
         {/* Footer — stays put, so Save never has to be hunted for. */}
         <div className="border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-3.5">
           {blocker && !loadingLists ? (
-            <p className="warn-text mr-auto flex max-w-xl basis-full items-start gap-1.5 text-xs sm:basis-auto">
+            <p
+              className={`mr-auto flex max-w-xl basis-full items-start gap-1.5 text-xs sm:basis-auto ${triedSave ? 'font-medium text-red-400' : 'warn-text'}`}
+              role={triedSave ? 'alert' : undefined}
+              data-save-problem
+            >
               <AlertCircle size={13} className="mt-px shrink-0" />
               <span>{blocker}</span>
             </p>
@@ -3091,7 +3099,7 @@ export function SalesOrderDialog({
               type="button"
               className="btn-secondary"
               onClick={() => attempt(false)}
-              disabled={busy || !!blocker}
+              disabled={busy}
               data-hotkey="save"
               aria-keyshortcuts="Control+S Meta+S"
               title="Save as draft (Ctrl+S)"

@@ -13,6 +13,7 @@ import { assertPackCartonsOn, stickerAddress } from '../services/sticker/site'
 import { draftPackingList, packingListDoc } from '../services/packingList.service'
 import { scanOntoChallan } from '../services/garmentMove.service'
 import { looseOnChallan } from '../services/fgCartonHooks.service'
+import { editCarton, mergeCartons, repackChallan, repackView, splitCarton } from '../services/fgCartonEdit.service'
 import { ownBrandOrder } from '../services/garment.service'
 import {
   cartonCodeCandidates,
@@ -75,6 +76,8 @@ function shape(c: CartonFull) {
     challan: c.dc,
     notes: c.notes,
     printCount: c.printCount,
+    /** Printed once, then its contents changed: the sticker on it is out of date (28 Dec 2026). */
+    reprint: c.printCount === 0 && !!c.lastPrintedAt,
     lastPrintedAt: c.lastPrintedAt,
     dispatchedAt: c.dispatchedAt,
     openedAt: c.openedAt,
@@ -328,6 +331,54 @@ router.post('/:id/take-out', requirePermission(MODULE, 'edit'), async (req: Auth
   const out = await prisma.$transaction((tx) => takeOut(tx, req.params.id, data, req.user!.id), { timeout: 60_000 })
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'FgCarton', entityId: req.params.id, after: { takeOut: data, ...out } })
   res.json({ success: true, message: `${out.out} pcs taken out of ${out.code}; ${out.inside ? `${out.inside} still inside` : 'it is empty now'}.`, data: out })
+})
+
+// ─── Cartons stay flexible until the invoice (28 Dec 2026, the owner) ─────────
+const cartonLines = z
+  .array(z.object({ itemId: z.string().min(1), sizeId: z.string().min(1), grade: z.enum(['A', 'B']).default('A'), qty: z.number().int().min(0) }))
+  .max(500)
+const note = z.string().trim().max(300).optional().nullable()
+
+/** A carton's contents changed: each item and size to how many there should be, in the store or on a draft challan. */
+router.post('/:id/edit', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const data = z.object({ lines: cartonLines, note }).parse(req.body)
+  const out = await prisma.$transaction((tx) => editCarton(tx, req.params.id, data, req.user!.id), { timeout: 60_000 })
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'FgCarton', entityId: req.params.id, after: { edit: data, ...out } })
+  const said = [out.putIn ? `${out.putIn} pcs put in` : '', out.takenOut ? `${out.takenOut} pcs back in the store` : '', out.challan ? `${out.challan} updated` : ''].filter(Boolean).join(' · ')
+  res.json({ success: true, message: out.inside ? `${out.code} now holds ${out.inside} pcs${said ? ` · ${said}` : ''}. Print its new sticker.` : `${out.code} is empty now${said ? ` · ${said}` : ''}.`, data: out })
+})
+
+/** Part of a carton moved into a new carton, with its own number and sticker. */
+router.post('/:id/split', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const data = z.object({ lines: cartonLines.min(1, 'Say which pieces go into the new carton'), note }).parse(req.body)
+  const out = await prisma.$transaction((tx) => splitCarton(tx, req.params.id, data, req.user!.id), { timeout: 60_000 })
+  await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'FgCarton', entityId: out.toId, after: { split: data, ...out } })
+  res.json({ success: true, message: `${out.moved} pcs moved from ${out.from} into a new carton, ${out.to}. Print new stickers for both.`, data: out })
+})
+
+/** Everything in a carton moved into another one. */
+router.post('/:id/merge', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const data = z.object({ intoId: z.string().min(1, 'Pick the carton it goes into'), note }).parse(req.body)
+  const out = await prisma.$transaction((tx) => mergeCartons(tx, req.params.id, data.intoId, data, req.user!.id), { timeout: 60_000 })
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'FgCarton', entityId: req.params.id, after: { merge: data, ...out } })
+  res.json({ success: true, message: `${out.from} merged into ${out.into}: ${out.into} now holds ${out.inside} pcs and ${out.from} is empty. Print ${out.into}'s new sticker.`, data: out })
+})
+
+/** A dispatched challan's cartons, for re-packing before its invoice. */
+router.get('/repack/:dcId', requirePermission('sales', 'view'), async (req, res) => {
+  res.json({ success: true, data: await repackView(prisma, req.params.dcId) })
+})
+
+/** A dispatched challan's cartons re-packed before its invoice: each size's total as dispatched. */
+router.post('/repack/:dcId', requirePermission('sales', 'edit'), async (req: AuthRequest, res) => {
+  const data = z.object({ cartons: z.array(z.object({ id: z.string().min(1).nullable(), lines: cartonLines })).min(1).max(500), note }).parse(req.body)
+  const out = await prisma.$transaction((tx) => repackChallan(tx, req.params.dcId, data, req.user!.id), { timeout: 60_000 })
+  await writeAuditLog(req, { module: 'sales', action: 'UPDATE', entityType: 'DeliveryChallan', entityId: req.params.dcId, after: { repack: data, ...out } })
+  res.json({
+    success: true,
+    message: `${out.dcNumber} re-packed: ${out.cartons} ${out.cartons === 1 ? 'carton' : 'cartons'}${out.made.length ? `, new ${out.made.join(', ')}` : ''}${out.packingList ? `; packing list ${out.packingList} drawn again` : ''}.`,
+    data: out,
+  })
 })
 
 /** A carton moved whole to another store, without opening it. */

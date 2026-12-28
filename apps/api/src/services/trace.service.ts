@@ -1291,7 +1291,7 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
       packedAtStep: true,
       createdBy: { select: { name: true } },
       lines: { select: { qty: true } },
-      moves: { orderBy: { createdAt: 'asc' }, select: { kind: true, createdAt: true, lines: true, createdBy: { select: { name: true } }, fromWarehouse: { select: { name: true } }, toWarehouse: { select: { name: true } } } },
+      moves: { orderBy: { createdAt: 'asc' }, select: { kind: true, createdAt: true, lines: true, note: true, createdBy: { select: { name: true } }, fromWarehouse: { select: { name: true } }, toWarehouse: { select: { name: true } } } },
     },
   })
   steps.push(
@@ -1302,7 +1302,15 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
         by: c.createdBy?.name ?? null,
         pieces: c.lines.reduce((s, l) => s + l.qty, 0),
         packedAtStep: c.packedAtStep,
-        moves: c.moves.map((m) => ({ kind: m.kind, at: m.createdAt, by: m.createdBy?.name ?? null, pieces: movePieces(m.lines), to: m.kind === 'MOVE' ? (m.toWarehouse?.name ?? null) : (m.fromWarehouse?.name ?? null) })),
+        moves: c.moves.map((m) => ({
+          kind: m.kind,
+          at: m.createdAt,
+          by: m.createdBy?.name ?? null,
+          // A re-pack saves pieces in as + and out as −: the pieces it moved are the ones put in.
+          pieces: m.kind === 'REPACK' && Array.isArray(m.lines) ? (m.lines as Array<{ qty?: number }>).reduce((s, l) => s + Math.max(0, Number(l?.qty ?? 0)), 0) : movePieces(m.lines),
+          to: m.kind === 'MOVE' || m.kind === 'PUT_IN' ? (m.toWarehouse?.name ?? null) : (m.fromWarehouse?.name ?? null),
+          note: m.note,
+        })),
       })),
     ),
   )

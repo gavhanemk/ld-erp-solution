@@ -143,6 +143,20 @@ export async function issuePackingList(tx: Db, dcId: string, userId: string): Pr
   return { plNumber }
 }
 
+/**
+ * A dispatched challan's cartons re-packed before its invoice (28 Dec 2026): its packing list drawn again from its
+ * cartons, under the same number. Null when it has no issued list.
+ */
+export async function refreshPackingList(tx: Db, dcId: string): Promise<{ plNumber: string } | null> {
+  const pl = await tx.packingList.findUnique({ where: { dcId }, select: { id: true, plNumber: true, status: true } })
+  if (!pl || pl.status !== 'ISSUED') return null
+  const draft = await fromChallan(tx, dcId)
+  if (!draft) return null
+  const doc: PackingListDoc = { ...draft, number: pl.plNumber, status: 'ISSUED' }
+  await tx.packingList.update({ where: { id: pl.id }, data: { snapshot: doc as unknown as Prisma.InputJsonValue } })
+  return { plNumber: pl.plNumber }
+}
+
 /** A dispatched challan cancelled: its packing list too, keeping its number. */
 export async function cancelPackingList(tx: Db, dcId: string, reason: string, userId: string): Promise<void> {
   await tx.packingList.updateMany({ where: { dcId, status: 'ISSUED' }, data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: userId, cancelReason: reason } })

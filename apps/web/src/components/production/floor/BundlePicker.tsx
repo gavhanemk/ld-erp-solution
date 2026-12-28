@@ -1,7 +1,7 @@
 'use client'
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
-import { Camera, CameraOff, Check, ChevronDown, ChevronRight, Loader2, QrCode, ScanLine, Settings2, X } from 'lucide-react'
+import { Camera, CameraOff, Check, ChevronDown, ChevronRight, CircleHelp, Loader2, QrCode, ScanLine, X } from 'lucide-react'
 import { bundleMoShort, bundleTail, shortBundleNo } from '@ld-erp/shared'
 import { ApiError } from '@/lib/api'
 import { codeFromScan } from '@/lib/stickerLink'
@@ -202,6 +202,9 @@ export function BundlePicker({
   const hasCamera = useHasCamera()
   const [scannerMode, setScannerMode] = useState(false)
   const [settings, setSettings] = useState(false)
+  // The keyboard switch matters on a phone or tablet only: at a desk a scanner simply types into the box.
+  const [touch, setTouch] = useState(false)
+  useEffect(() => setTouch(!!window.matchMedia?.('(pointer: coarse)').matches), [])
   const rootRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -559,18 +562,26 @@ export function BundlePicker({
         </div>
         {besideScan}
         <div className="relative">
-          <button type="button" className="btn-ghost h-10 w-10 justify-center p-0" onClick={() => setSettings((s) => !s)} aria-label="Scanner settings" title="Scanner settings" aria-expanded={settings}>
-            <Settings2 size={16} />
+          <button type="button" className="btn-ghost h-10 w-10 justify-center p-0" onClick={() => setSettings((s) => !s)} aria-label="How to scan" title="How to scan" aria-expanded={settings}>
+            <CircleHelp size={17} />
           </button>
+          {/* How to scan, in three plain steps (28 Dec 2026, the owner: the scanner switch's words confused people). */}
           {settings && (
-            <div className="border-border bg-card absolute right-0 top-11 z-20 w-72 rounded-lg border p-3 text-sm shadow-lg">
-              <label className="flex items-start gap-2">
-                <input type="checkbox" className="accent-primary mt-0.5 h-4 w-4" checked={scannerMode} onChange={(e) => switchScannerMode(e.target.checked)} />
-                <span>
-                  This device has a scanner (built in or Bluetooth)
-                  <span className="text-muted-foreground block text-xs">The box keeps the cursor and the on-screen keyboard stays shut. Remembered on this device.</span>
-                </span>
-              </label>
+            <div className="border-border bg-card absolute right-0 top-11 z-20 w-80 max-w-[calc(100vw-2rem)] rounded-lg border p-3 text-sm shadow-lg" data-scan-help>
+              <p className="text-foreground font-semibold">How to scan a sticker</p>
+              <ol className="text-muted-foreground mt-2 list-decimal space-y-1.5 pl-4 text-xs leading-relaxed">
+                <li>
+                  Point the scanner{hasCamera ? ' or the phone camera (the camera button in the box)' : ''} at the QR code or the barcode on the bundle&apos;s sticker. Either one works.
+                </li>
+                <li>The bundle is added with all its pieces. If only part of it goes, change the number in its box.</li>
+                <li>No sticker at hand? Tap the bundle, or type its number (e.g. B001) and press Enter. Its sticker opens on the screen to scan there.</li>
+              </ol>
+              {touch && (
+                <label className="border-border mt-3 flex items-start gap-2 border-t pt-3">
+                  <input type="checkbox" className="accent-primary mt-0.5 h-4 w-4" checked={scannerMode} onChange={(e) => switchScannerMode(e.target.checked)} />
+                  <span className="text-xs">Using a scanner with this phone or tablet? Tick this to keep the on-screen keyboard closed.</span>
+                </label>
+              )}
             </div>
           )}
         </div>
