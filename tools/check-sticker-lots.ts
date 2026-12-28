@@ -45,9 +45,18 @@ async function main() {
   check('its stock without a sticker is one lot, the one it came in with', before.length === 1 && before[0].lotNo === LOT && Math.abs(before[0].qty - 144) < 1e-6, JSON.stringify(before))
 
   const mr = await prisma.materialRequisition.findFirstOrThrow({ where: { notes: 'Test requisition for the new issue window', status: 'APPROVED' }, orderBy: { createdAt: 'desc' }, select: { id: true } })
-  const facts = await stickerFacts(prisma, mr.id)
-  const butLoose = facts.loose.filter((x) => x.qty > 100)
-  check("the requisition's stock without a sticker names its lot", butLoose.some((x) => x.lotNo === LOT), JSON.stringify(butLoose))
+  // Make stickers is offered for items scanned one by one (28 Dec 2026): buttons set to Scan each, for this check only.
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.itemCategory.updateMany({ where: { name: 'Buttons & Fasteners' }, data: { issueMode: 'SCAN' } })
+      const facts = await stickerFacts(tx, mr.id)
+      const butLoose = facts.loose.filter((x) => x.qty > 100)
+      check("the requisition's stock without a sticker names its lot", butLoose.some((x) => x.lotNo === LOT), JSON.stringify(butLoose))
+      throw new Rollback()
+    })
+  } catch (e) {
+    if (!(e instanceof Rollback)) throw e
+  }
 
   const user = await prisma.user.findFirstOrThrow({ where: { email: 'test.admin@ldcm.test' }, select: { id: true } })
   try {

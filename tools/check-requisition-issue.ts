@@ -50,9 +50,10 @@ async function main() {
 
   // ── Task 1: which lines go by sticker, and the stock with none ──
   const facts = await stickerFacts(prisma, mr.id)
-  check('a sticker item whose stock has no sticker is issued by sticker', facts.bySticker.includes(loose.id))
+  // Buttons are issued by quantity (28 Dec 2026): their stock without a sticker needs no stickers to go.
+  check('a quantity item whose stock has no sticker is issued by quantity', facts.byQuantity.includes(loose.id) && !facts.bySticker.includes(loose.id))
   const looseHere = facts.loose.filter((x) => x.lineId === loose.id)
-  check('its stock with no sticker is named, with its store', looseHere.length === 1 && Math.abs(looseHere[0].qty - 144) < 1e-6 && looseHere[0].store === 'LD COTTON', JSON.stringify(looseHere))
+  check('…and is not offered Make stickers', looseHere.length === 0, JSON.stringify(looseHere))
   check('an item with stickers is issued by sticker', facts.bySticker.includes(stickered.id))
   check('…and has no stock without a sticker', !facts.loose.some((x) => x.lineId === stickered.id))
   check('an item whose category is not by sticker is typed', !facts.bySticker.includes(typed.id) && !facts.loose.some((x) => x.lineId === typed.id))
@@ -120,8 +121,8 @@ async function main() {
           return issueAll(tx, mr.id, { stickers: go.stickers, lines: [] }, asAdmin)
         })
         check('a held sticker stops the whole go', held.code === 'HELD', String(held.code))
-        const typedSticker = await codeOf(() => issueAll(tx, mr.id, { stickers: [], lines: [{ lineId: loose.id, warehouseId: store.id, issueQty: 8 }] }, asAdmin))
-        check('a sticker item still cannot be typed', typedSticker.code === 'SCAN_TO_ISSUE', String(typedSticker.code))
+        const typedSticker = await codeOf(() => issueAll(tx, mr.id, { stickers: [], lines: [{ lineId: stickered.id, warehouseId: store.id, issueQty: 8 }] }, asAdmin))
+        check('a fabric roll still cannot be typed', typedSticker.code === 'SCAN_TO_ISSUE' || typedSticker.code === 'SCAN_ROLLS', String(typedSticker.code))
         throw new Rollback()
       },
       { timeout: 120_000, maxWait: 20_000 },

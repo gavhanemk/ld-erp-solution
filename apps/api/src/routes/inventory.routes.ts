@@ -95,7 +95,12 @@ import { assertNoVariantParents } from '../lib/variants'
 import { afterChallanRollsBack, afterChallanRollsSent, assertNoRollsOnFloor, onFloorRules, rollsSentOn, undoEndBitReturns } from '../services/sticker/custody.service'
 import { lotTakenBy, moveBackMoved, PUT_BACK_REF, putBackOnStickers, takeBackPutBacks } from '../services/sticker/putBack.service'
 import { assertNoExpenseItems } from '../services/itemGroups.service'
-import { checkSticker, issueAll, stickerFacts } from '../services/requisitionIssue.service'
+import { checkSticker, issueAll, issueTyped, stickerFacts } from '../services/requisitionIssue.service'
+
+/** The slip's pick list: each sticker going out, its quantity and its rack, as the store finds the boxes. */
+function pickListOf(rows: Array<{ code: string; item?: string | null; qty?: number | null; unit?: string | null; rack?: string | null }>) {
+  return rows.map((p) => ({ code: p.code, item: p.item ?? null, qty: p.qty ?? null, unit: p.unit ?? null, rack: p.rack ?? null }))
+}
 import { dryRun } from '../lib/dryRun'
 import { receiveOf, unnumbered } from '../services/jobWork/receive.service'
 import { PREVIEW_NUMBER } from '@ld-erp/shared'
@@ -2827,8 +2832,20 @@ export async function issueRequisition(
       }
       if (stickerRule) {
         const pos = await positionOf(tx, { itemId: line.itemId, warehouseId: a.warehouseId, ownership: line.ownership, ownerCustomerId: line.ownerCustomerId ?? null })
-        const tracked = pos.inPackages > 0 || (line.item.categoryId ? stickerRule(line.item.categoryId).tracked : false)
-        if (tracked) {
+        const r = line.item.categoryId ? stickerRule(line.item.categoryId) : null
+        const tracked = pos.inPackages > 0 || !!r?.tracked
+        // Issued by quantity (28 Dec 2026): typed, its stickers taken oldest first before this (issueTyped);
+        // what reaches here is its stock without a sticker, and no more than that.
+        const byQuantity = (r?.issueMode ?? 'QUANTITY') === 'QUANTITY'
+        if (tracked && byQuantity && a.qty > Math.max(0, pos.loose) + 1e-9) {
+          throw new AppError(
+            `${nameWithShade(line.item)}: only ${qtyText(Math.max(0, pos.loose))} ${unit} of it in ${storeNames.get(a.warehouseId) ?? 'that store'} is without a sticker; the rest is taken from its stickers, oldest first. Issue it from the requisition window.`.replace(/\s+/g, ' '),
+            400,
+            'FROM_STICKERS',
+            scanData,
+          )
+        }
+        if (tracked && !byQuantity) {
           const loose = Math.max(0, pos.loose)
           throw new AppError(
             `${nameWithShade(line.item)} is issued by its sticker, not a typed quantity: scan it, or pick the exact sticker from its list.` +
@@ -3001,8 +3018,9 @@ router.post('/requisitions/:id/issue/preview', requirePermission(MODULE, 'edit')
   const body = issueRequisitionSchema.parse(req.body ?? {})
   await assertNotSavedAlready(req.body, 'MR_ISSUE')
   const sheet = await dryRun(async (tx) => {
-    await issueRequisition(tx, req.params.id, body, req.user)
-    return requisitionPrintData(tx, req.params.id)
+    const { picked } = await issueTyped(tx, req.params.id, { lines: body.lines ?? [], ...(body.issueDate ? { issueDate: body.issueDate } : {}) }, req.user)
+    const data = await requisitionPrintData(tx, req.params.id)
+    return data ? { ...data, pickList: pickListOf(picked) } : null
   })
   if (!sheet) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
   res.json({ success: true, data: sheet })
@@ -3014,10 +3032,15 @@ router.post(
   async (req: AuthRequest, res) => {
     const body = issueRequisitionSchema.parse(req.body ?? {})
 
-    let first: Awaited<ReturnType<typeof issueRequisition>> | null = null
+    let first: { after: { id: string }; handedOver: string[] } | null = null
     const once = await prisma.$transaction((tx) =>
       onceFor(tx, body.requestId, 'MR_ISSUE', req.user?.id ?? null, async () => {
-        const result = await issueRequisition(tx, req.params.id, body, req.user)
+        // An item issued by quantity takes its stickers oldest first (28 Dec 2026); the rest as typed.
+        const { typed, picked } = await issueTyped(tx, req.params.id, { lines: body.lines ?? [], ...(body.issueDate ? { issueDate: body.issueDate } : {}) }, req.user)
+        const after = await tx.materialRequisition.findUniqueOrThrow({ where: { id: req.params.id }, include: mrInclude })
+        const stillOwed = after.lines.filter((l) => Number(l.requestedQty) - Number(l.issuedQty) > 0.0005).length
+        const handedOver = [...picked.flatMap((x) => (Array.isArray(x.audit.handedOver) ? (x.audit.handedOver as string[]) : [])), ...(typed?.handedOver ?? [])]
+        const result = { after, handedOver, stillOwed }
         first = result
         return {
           message:
@@ -3029,7 +3052,7 @@ router.post(
     )
 
     if (first) {
-      const r = first as Awaited<ReturnType<typeof issueRequisition>>
+      const r = first as { after: { id: string }; handedOver: string[] }
       await writeAuditLog(req, {
         module: MODULE,
         action: 'UPDATE',
@@ -3058,8 +3081,10 @@ router.post('/requisitions/:id/issue-all/preview', requirePermission(MODULE, 'ed
   const body = issueAllSchema.parse(req.body ?? {})
   await assertNotSavedAlready(req.body, 'MR_ISSUE_ALL')
   const sheet = await dryRun(async (tx) => {
-    await issueAll(tx, req.params.id, body, req.user)
-    return requisitionPrintData(tx, req.params.id)
+    const r = await issueAll(tx, req.params.id, body, req.user)
+    const data = await requisitionPrintData(tx, req.params.id)
+    // Which stickers go — scanned, and taken by quantity — so the store hands over those boxes.
+    return data ? { ...data, pickList: pickListOf(r.stickers.map((x) => ({ code: x.code, item: (x as { item?: string }).item ?? null, qty: (x as { qty?: number }).qty ?? null, unit: (x as { unit?: string }).unit ?? null, rack: (x as { rack?: string | null }).rack ?? null }))) } : null
   })
   if (!sheet) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
   res.json({ success: true, data: sheet })
