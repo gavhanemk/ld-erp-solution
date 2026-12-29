@@ -506,6 +506,54 @@ export async function issueTyped(
   return { typed, picked }
 }
 
+/**
+ * Several stickers onto the list in one go (29 Dec 2026, the owner: Issue now "taking too much time" on live — a call a
+ * sticker): the oldest first, in the order the window shows them, each through the very check a scan gets — its own
+ * issue run and undone — until the quantity is covered, the last only in part. One request, one transaction rolled
+ * back; nothing is issued. Stops at the first sticker refused, with why, as the one-by-one loop did.
+ */
+export async function checkStickersInOrder(
+  mrId: string,
+  input: { lineId: string; qty: number; candidates: string[]; picked: Array<{ packageId: string; lineId: string; qty: number }> },
+  user: AuthRequest['user'],
+): Promise<StickerCheck[]> {
+  return dryRun(async (tx) => {
+    const line = await tx.materialRequisitionLine.findUnique({ where: { id: input.lineId }, select: { mrId: true, requestedQty: true, issuedQty: true } })
+    if (!line || line.mrId !== mrId) return [{ ok: false, packageId: null, code: '', lineId: input.lineId, problem: { code: 'WRONG_LINE', message: 'That line is not on this requisition.' } }]
+    const onList = input.picked.filter((p) => p.lineId === input.lineId).reduce((t, p) => t + p.qty, 0)
+    let left = round3(Math.min(input.qty, Number(line.requestedQty) - Number(line.issuedQty) - onList))
+    const floor = await onFloorRules(tx)
+    const taken = new Set(input.picked.map((p) => p.packageId))
+    const out: StickerCheck[] = []
+    for (const id of input.candidates) {
+      if (left <= 0.0005) break
+      if (taken.has(id)) continue
+      const pkg = await tx.stockPackage.findUnique({
+        where: { id },
+        select: { id: true, code: true, qty: true, item: { select: { name: true, categoryId: true, uom: { select: { symbol: true } } } }, warehouse: { select: { name: true } } },
+      })
+      if (!pkg) continue
+      const qty = round3(Math.min(left, Number(pkg.qty)))
+      if (!(qty > 0)) continue
+      // Its own check, as a scan of it alone would be: run, then undone.
+      await tx.$executeRawUnsafe('SAVEPOINT fill_one')
+      try {
+        await issueFromPackage(tx, pkg.id, { mrId, lineId: input.lineId, qty }, user, { exclude: [...taken] })
+        await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT fill_one')
+      } catch (e) {
+        await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT fill_one')
+        if (!(e instanceof AppError)) throw e
+        out.push({ ok: false, packageId: pkg.id, code: pkg.code, lineId: input.lineId, problem: { code: e.code ?? 'REFUSED', message: e.message } })
+        break
+      }
+      taken.add(pkg.id)
+      out.push({ ok: true, packageId: pkg.id, code: pkg.code, lineId: input.lineId, qty, max: Number(pkg.qty), unit: pkg.item.uom?.symbol ?? '', item: pkg.item.name, store: pkg.warehouse?.name ?? '', onFloor: floor(pkg.item.categoryId) })
+      left = round3(left - qty)
+    }
+    return out
+  })
+}
+
 /** A sticker scanned into the window's list: where it goes, how much of it, or why it cannot. */
 export type StickerCheck =
   | { ok: true; packageId: string; code: string; lineId: string; qty: number; max: number; unit: string; item: string; store: string; onFloor: boolean }

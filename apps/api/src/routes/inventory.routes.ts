@@ -96,7 +96,7 @@ import { assertNoVariantParents } from '../lib/variants'
 import { afterChallanRollsBack, afterChallanRollsSent, assertNoRollsOnFloor, onFloorRules, rollsSentOn, undoEndBitReturns } from '../services/sticker/custody.service'
 import { lotTakenBy, moveBackMoved, PUT_BACK_REF, putBackOnStickers, takeBackPutBacks } from '../services/sticker/putBack.service'
 import { assertNoExpenseItems } from '../services/itemGroups.service'
-import { checkSticker, claimIssueList, issueAll, issueListsOf, issueTyped, readIssueList, recordIssueList, saveIssueList, stickerFacts } from '../services/requisitionIssue.service'
+import { checkSticker, checkStickersInOrder, claimIssueList, issueAll, issueListsOf, issueTyped, readIssueList, recordIssueList, saveIssueList, stickerFacts } from '../services/requisitionIssue.service'
 import { stickerAddress } from '../services/sticker/site'
 
 /** The slip's pick list: each sticker going out, its quantity and its rack, as the store finds the boxes. */
@@ -3163,6 +3163,19 @@ const checkStickerSchema = zod.object({
   code: zod.string().trim().min(1, 'Scan a sticker, or type its code').max(400),
   picked: zod.array(zod.object({ packageId: zod.string().min(1), lineId: zod.string().min(1), qty: zod.number().min(0) })).max(200).default([]),
   fifoReason: zod.string().trim().max(200).nullish(),
+})
+
+const checkStickersSchema = zod.object({
+  lineId: zod.string().min(1),
+  qty: zod.number().positive(),
+  candidates: zod.array(zod.string().min(1)).max(500),
+  picked: zod.array(zod.object({ packageId: zod.string().min(1), lineId: zod.string().min(1), qty: zod.number().min(0) })).max(500).default([]),
+})
+
+/** POST /requisitions/:id/check-stickers — the oldest stickers for a quantity, all checked in one go; nothing is issued. */
+router.post('/requisitions/:id/check-stickers', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const body = checkStickersSchema.parse(req.body ?? {})
+  res.json({ success: true, data: await checkStickersInOrder(req.params.id, body, req.user) })
 })
 
 /** POST /requisitions/:id/check-sticker — a sticker scanned or picked in the window, checked at once; nothing is issued. */

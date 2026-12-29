@@ -150,6 +150,57 @@ export function useIssueCart(mrId: string) {
     [mrId],
   )
 
+  /**
+   * The oldest stickers for a quantity, onto the list in one go (29 Dec 2026, the owner: "too much time" a sticker at a
+   * time on live): one call checks them in order, each as a scan would; all that pass go on together. Stops at the
+   * first refused, saying why. The order is the window's: oldest first.
+   */
+  const fill = async (
+    lineId: string,
+    candidates: string[],
+    qty: number,
+    opts: { via: AddVia; unscannedReason?: string | null },
+  ): Promise<{ added: number; total: number; problem: StickerCheck | null }> => {
+    setBusy(true)
+    try {
+      const picked = latest.current.map((p) => ({ packageId: p.packageId, lineId: p.lineId, qty: num(p.qty) }))
+      const res = await api.post<{ data: StickerCheck[] }>(`/inventory/requisitions/${mrId}/check-stickers`, { lineId, qty, candidates, picked })
+      const ok = res.data.filter((c): c is Extract<StickerCheck, { ok: true }> => c.ok)
+      const problem = res.data.find((c) => !c.ok) ?? null
+      const adds: Pick[] = ok.map((c) => ({
+        packageId: c.packageId,
+        code: c.code,
+        lineId: c.lineId,
+        qty: String(c.qty),
+        max: c.max,
+        unit: c.unit,
+        item: c.item,
+        store: c.store,
+        onFloor: c.onFloor,
+        fifoReason: null,
+        via: opts.via,
+        unscannedReason: opts.via === 'noscan' ? (opts.unscannedReason ?? null) : null,
+      }))
+      if (adds.length) {
+        latest.current = [...latest.current, ...adds]
+        setPicks(latest.current)
+        setSelectedAll((s) => (s[lineId] ? s : { ...s, [lineId]: true }))
+        setWayAll((w) => (w[lineId] === 'multi' || w[lineId] === 'sticker' ? w : { ...w, [lineId]: 'sticker' }))
+        setTypedAll((t) => (t[lineId] ? { ...t, [lineId]: '' } : t))
+      }
+      const total = ok.reduce((t, c) => t + c.qty, 0)
+      if (problem && !problem.ok) setSay({ tone: problem.problem.code === 'FIFO_OLDER' ? 'fifo' : 'bad', text: `${adds.length ? `${adds.length} on the list (${fmt(total)} ${ok[0].unit}); then ` : ''}${problem.problem.message}`, code: problem.code })
+      else if (adds.length)
+        setSay({ tone: 'ok', text: `${adds.length} ${adds.length === 1 ? 'sticker' : 'stickers'} on the list, oldest first: ${fmt(total)} ${ok[0].unit}${opts.via === 'noscan' ? ', added without scanning' : ''}.` })
+      return { added: adds.length, total, problem }
+    } catch (err) {
+      setSay({ tone: 'bad', text: err instanceof ApiError ? err.message : 'Could not check the stickers. Try again.' })
+      return { added: 0, total: 0, problem: null }
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const remove = (packageId: string) => {
     latest.current = latest.current.filter((p) => p.packageId !== packageId)
     setPicks(latest.current)
@@ -265,7 +316,7 @@ export function useIssueCart(mrId: string) {
     return parts.length <= 2 ? parts.join(' and ') : `${parts.length} items`
   }
 
-  return { picks, typed, receiver, selected, way, busy, say, setSay, scan, remove, setPickQty, setTyped, select, setWay, setReceiver, reset, onList, problemOf, body, summary }
+  return { picks, typed, receiver, selected, way, busy, say, setSay, scan, fill, remove, setPickQty, setTyped, select, setWay, setReceiver, reset, onList, problemOf, body, summary }
 }
 
 export type IssueCart = ReturnType<typeof useIssueCart>
