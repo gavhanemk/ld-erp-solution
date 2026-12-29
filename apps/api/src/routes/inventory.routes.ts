@@ -8802,6 +8802,29 @@ router.post('/opening-stock/count-sheet/check', requirePermission(MODULE, 'creat
   const { file } = zod.object({ file: zod.string().min(10).max(20_000_000), fileName: zod.string().max(200).optional() }).parse(req.body)
   res.json({ success: true, data: await countSheet.checkCountSheet(Buffer.from(file, 'base64')) })
 })
+/*
+ * GET /opening-stock/preview-lots — the OPLOT numbers an entry's materials would be given if saved
+ * right now (29 Dec 2026, the owner: write the real lot number on a roll while counting, not after).
+ * Read only, like /job-work/next-number: nothing is taken, no year's series is opened, and the entry
+ * saved first takes the number shown here — a second one saved after takes the next. `itemIds`, in the
+ * order the sheet lists them, one per row: the same item on two rows (its two colours, say) is one
+ * material and takes one number, in the order it is FIRST seen — matching lotsForInward exactly.
+ */
+router.get('/opening-stock/preview-lots', requirePermission(MODULE, 'create'), async (req, res) => {
+  const date = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? new Date(`${req.query.date}T12:00:00`) : new Date()
+  const itemIds = typeof req.query.itemIds === 'string' ? req.query.itemIds.split(',').filter(Boolean) : []
+  const entryLot = await peekDocumentNumber(prisma, 'OPLOT', date)
+  const lotOf: Record<string, string> = {}
+  if (entryLot) {
+    let seq = 0
+    for (const itemId of itemIds) {
+      if (lotOf[itemId]) continue
+      seq += 1
+      lotOf[itemId] = `${entryLot}-${String(seq).padStart(2, '0')}`
+    }
+  }
+  res.json({ success: true, data: { entryLot, lotOf } })
+})
 const draftBody = zod.object({ kind: zod.enum(['RM']), data: zod.record(zod.string(), zod.unknown()) })
 router.get('/opening-stock/drafts', requirePermission(MODULE, 'create'), async (req, res) => {
   res.json({ success: true, data: await countSheet.listDrafts(String(req.query.kind ?? 'RM')) })

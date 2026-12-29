@@ -242,6 +242,7 @@ export function CountSheet({
   storeId,
   noRates,
   problems,
+  date,
 }: {
   sheet: SheetState
   onChange: (next: SheetState) => void
@@ -251,6 +252,8 @@ export function CountSheet({
   noRates: boolean
   /** What the Review found, by stock code (item id). */
   problems: Map<string, string[]>
+  /** The entry's opening date, for the lot numbers a fabric roll would be given (preview only). */
+  date: string
 }) {
   const [categories, setCategories] = useState<Category[]>([])
   // The Add items window, and every raw-material stock code it offers (read once, when first opened).
@@ -328,6 +331,31 @@ export function CountSheet({
 
   const byId = useMemo(() => new Map(sheet.items.map((i) => [i.id, i])), [sheet.items])
   const onSheet = useMemo(() => new Set(sheet.rows.map((r) => r.itemId)), [sheet.rows])
+
+  /*
+   * What a roll's lot number WILL be if the entry is saved right now (29 Dec 2026, the owner: write the
+   * real number on the roll while counting, not after) — a preview only; the real one is given on save,
+   * and a draft saved from another tab in between takes it first. Every counted item feeds the same
+   * sequence a save would (lotsForInward dedupes by item, blank rows take no number), so the order here
+   * has to match: every row with something entered, in the sheet's own order, blanks left out.
+   */
+  const countedItemIds = useMemo(() => sheet.rows.filter((r) => rowQty(r) !== null).map((r) => r.itemId), [sheet.rows])
+  const [lotPreview, setLotPreview] = useState<{ entryLot: string | null; lotOf: Record<string, string> }>({ entryLot: null, lotOf: {} })
+  useEffect(() => {
+    if (!countedItemIds.some((id) => byId.get(id)?.fabric)) return
+    const timer = setTimeout(() => {
+      api
+        .get<{ data: { entryLot: string | null; lotOf: Record<string, string> } }>(
+          `/inventory/opening-stock/preview-lots?date=${encodeURIComponent(date)}&itemIds=${countedItemIds.join(',')}`,
+        )
+        .then((r) => setLotPreview(r.data))
+        .catch(() => {
+          // A preview only: shown when it can be, left as it was when it cannot.
+        })
+    }, 500)
+    return () => clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- countedItemIds already reduces sheet.rows to what matters
+  }, [countedItemIds.join(','), date])
 
   /** Stock codes added as rows (each once), the rate starting at the last purchase rate, else the standard rate. */
   const merge = (cur: SheetState, add: Partial<Loaded> & { items: CountItem[] }, fill?: (row: SheetRow, it: CountItem) => SheetRow): SheetState => {
@@ -1091,9 +1119,17 @@ export function CountSheet({
                             <td colSpan={colCount} className="border-border/50 border-b px-3 pb-3 pt-1">
                               <div className="bg-secondary/30 border-border ml-12 rounded-lg border p-2.5" data-rolls={it.code}>
                                 <p className="text-muted-foreground mb-2 text-[11px]">{it.code}: one line per roll. Each roll gets its own sticker; paste a column of metres to add many at once.</p>
+                                {lotPreview.lotOf[it.id] && (
+                                  <p className="text-primary/80 mb-2 text-[11px]" data-lot-preview>
+                                    Will be counted as <span className="font-mono font-semibold">{lotPreview.lotOf[it.id]}</span> if saved now — write it on the roll.
+                                  </p>
+                                )}
                                 <div className="space-y-1.5">
                                   {row.rolls.map((r, i) => (
-                                    <div key={r.key} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_2rem] items-center gap-2">
+                                    <div key={r.key} className="grid grid-cols-[1.5rem_minmax(0,1fr)_minmax(0,1fr)_8rem_2rem] items-center gap-2">
+                                      <span className="text-muted-foreground text-center text-[11px] tabular-nums" aria-hidden title={`Roll ${i + 1} of this item`}>
+                                        {i + 1}
+                                      </span>
                                       <input
                                         className="form-input h-8 py-1 text-xs"
                                         value={r.lot}

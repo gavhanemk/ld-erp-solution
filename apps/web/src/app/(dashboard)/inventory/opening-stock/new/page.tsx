@@ -712,7 +712,7 @@ function AddOpeningStock() {
               if (kind === 'FG') return <FinishedGoods {...shared} garments={draft.garments} onChange={(garments) => set({ garments })} />
               if (kind === 'SFG') return <SemiFinished {...shared} garments={draft.garments} onChange={(garments) => set({ garments })} />
               if (kind === 'RM')
-                return <CountSheet sheet={draft.sheet ?? emptySheet()} onChange={(sheet) => set({ sheet })} storeId={draft.storeId} noRates={Boolean(customerName)} problems={problems} />
+                return <CountSheet sheet={draft.sheet ?? emptySheet()} onChange={(sheet) => set({ sheet })} storeId={draft.storeId} noRates={Boolean(customerName)} problems={problems} date={draft.date} />
               return <RawMaterials {...shared} asset={kind === 'FA'} materials={draft.materials} onChange={(materials) => set({ materials })} />
             })()}
           </fieldset>
