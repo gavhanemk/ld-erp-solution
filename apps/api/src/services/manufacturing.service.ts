@@ -528,7 +528,8 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       : Promise.resolve([]),
     db.warehouse.findMany({ where: { isActive: true, ...issuingStore }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     db.materialRequisitionLine.findMany({
-      where: { mr: { moId: mo.id, status: { not: 'REJECTED' } } },
+      // A refused material is not asked for (29 Dec 2026): it shows again as still to ask for.
+      where: { approval: { not: 'REJECTED' }, mr: { moId: mo.id, status: { not: 'REJECTED' } } },
       select: {
         itemId: true,
         ownership: true,
@@ -555,7 +556,8 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
     // actually approved.
     itemIds.length
       ? db.materialRequisitionLine.findMany({
-          where: { itemId: { in: itemIds }, ownership: 'OWNED', mr: { status: 'PENDING', OR: [{ moId: null }, { moId: { not: mo.id } }] } },
+          // Each material still waiting (29 Dec 2026): on a waiting requisition, or a part approved one.
+          where: { itemId: { in: itemIds }, ownership: 'OWNED', approval: 'PENDING', mr: { status: { not: 'REJECTED' }, closedAt: null, OR: [{ moId: null }, { moId: { not: mo.id } }] } },
           select: { itemId: true, warehouseId: true, requestedQty: true, issuedQty: true },
         })
       : Promise.resolve([]),

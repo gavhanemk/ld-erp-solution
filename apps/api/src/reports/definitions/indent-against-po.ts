@@ -139,6 +139,7 @@ export const indentAgainstPo: ReportDefinition = {
 
     const where: Prisma.MaterialRequisitionLineWhereInput = {
       fulfilment: 'PURCHASE',
+      approval: 'APPROVED',
       // A cancelled or closed requisition is no longer asking for anything — the indent picker's own rule.
       mr: { status: 'APPROVED', closedAt: null, ...(range ? { requestDate: range } : {}) },
       ...(itemIds ? { itemId: { in: itemIds } } : {}),

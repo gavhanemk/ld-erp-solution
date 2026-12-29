@@ -86,9 +86,10 @@ export async function markNotNeeded(tx: Tx, moId: string, input: NotNeededInput,
   for (const id of mrIds) await lockRow(tx, 'requisition', id)
   const lines = mrIds.length
     ? await tx.materialRequisitionLine.findMany({
-        where: { itemId, mrId: { in: mrIds }, mr: { closedAt: null, status: { not: 'REJECTED' } } },
+        where: { itemId, mrId: { in: mrIds }, approval: { not: 'REJECTED' }, mr: { closedAt: null, status: { not: 'REJECTED' } } },
         select: {
           id: true,
+          approval: true,
           requestedQty: true,
           issuedQty: true,
           fulfilment: true,
@@ -111,7 +112,7 @@ export async function markNotNeeded(tx: Tx, moId: string, input: NotNeededInput,
   for (const l of open) {
     const qty = r3(n(l.requestedQty) - n(l.issuedQty))
     // A pending requisition's line, with nothing against it, comes off; else it asks for what was issued.
-    const untouched = l.mr.status === 'PENDING' && n(l.issuedQty) <= EPS && Object.values(l._count).every((c) => c === 0)
+    const untouched = l.approval === 'PENDING' && n(l.issuedQty) <= EPS && Object.values(l._count).every((c) => c === 0)
     if (untouched) await tx.materialRequisitionLine.delete({ where: { id: l.id } })
     else {
       await tx.materialRequisitionLine.update({ where: { id: l.id }, data: { requestedQty: n(l.issuedQty) } })
@@ -121,7 +122,7 @@ export async function markNotNeeded(tx: Tx, moId: string, input: NotNeededInput,
   }
   // A requisition left with nothing to give: closed, or done when all of it was issued.
   for (const id of new Set(open.map((l) => l.mr.id))) {
-    const left = await tx.materialRequisitionLine.findMany({ where: { mrId: id }, select: { requestedQty: true, issuedQty: true } })
+    const left = await tx.materialRequisitionLine.findMany({ where: { mrId: id, approval: { not: 'REJECTED' } }, select: { requestedQty: true, issuedQty: true } })
     if (left.some((l) => n(l.requestedQty) - n(l.issuedQty) > EPS)) continue
     const anyIssued = left.some((l) => n(l.issuedQty) > EPS)
     await tx.materialRequisition.update({

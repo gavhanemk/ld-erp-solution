@@ -1,11 +1,10 @@
-import { assertRequisitionFitsUnits } from '../services/unitQuantity.service'
 import { Router } from 'express'
 import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { isAdmin, requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
-import { decidePending } from '../services/requisition.service'
+import { approveRequisition, refuseRequisition } from '../services/requisition.service'
 import { approveAdjustment, rejectAdjustment } from '../services/stockAdjustment.service'
 import { approveSalesOrder, rejectSalesOrder } from '../services/salesOrder.service'
 import { rejectAdjustmentSchema, rejectRequisitionSchema } from '../schemas/inventory.schemas'
@@ -124,27 +123,9 @@ async function approve(
 
   const before = await prisma.materialRequisition.findUnique({ where: { id } })
   if (!before) throw new AppError('Material requisition not found', 404, 'NOT_FOUND')
-  if (before.status !== 'PENDING') {
-    throw new AppError(`This requisition is already ${before.status.toLowerCase()}`, 409, 'ALREADY_DECIDED')
-  }
-  // Same rule as the inventory screen enforces. Approving from the inbox is a
-  // different door into the same decision, and it cannot be the unlocked one.
-  // The Admin may approve their own, as on the inventory screen.
-  if (before.raisedById && before.raisedById === userId && !admin) {
-    throw new AppError(
-      'You raised this requisition, so somebody else has to approve it.',
-      403,
-      'SELF_APPROVAL',
-    )
-  }
-  // As on the requisitions screen: 2.1 cartons is refused, not approved.
-  await assertRequisitionFitsUnits(prisma, id)
-
-  await decidePending(id, before.mrNumber, {
-    status: 'APPROVED',
-    approvedById: userId,
-    approvedAt: new Date(),
-  })
+  // Every material still waiting, approved, by the requisitions screen's own rules (29 Dec 2026: a status on each
+  // material): nobody approves their own except the Admin, whole units, still waiting.
+  await prisma.$transaction((tx) => approveRequisition(tx, id, {}, { id: userId, superAdmin: admin }), { timeout: 30_000 })
   const after = await prisma.materialRequisition.findUniqueOrThrow({ where: { id } })
   return { entityType: 'MaterialRequisition', number: before.mrNumber, before, after }
 }
@@ -168,17 +149,9 @@ async function reject(type: DocumentType, id: string, reason: string, userId: st
   // The same bar as the inventory screen sets: a reason somebody can act on.
   rejectRequisitionSchema.parse({ reason })
 
-  // Only while it is still pending. This door checked nothing, so a
-  // requisition already handed over could be marked refused here with its
-  // stock still gone; and it did not record who refused.
-  await decidePending(id, before.mrNumber, {
-    status: 'REJECTED',
-    approvedById: userId,
-    approvedAt: new Date(),
-    // The reason has a column of its own, so it can be shown as a reason
-    // rather than as a line appended to whatever the notes already said.
-    rejectionReason: reason,
-  })
+  // Only what is still waiting: every waiting material refused with the reason (any approved stay approved), and who
+  // refused it kept on each (29 Dec 2026: a status on each material).
+  await prisma.$transaction((tx) => refuseRequisition(tx, id, reason, { id: userId }), { timeout: 30_000 })
   const after = await prisma.materialRequisition.findUniqueOrThrow({ where: { id } })
   return { entityType: 'MaterialRequisition', number: before.mrNumber, before, after }
 }

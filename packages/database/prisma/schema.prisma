@@ -857,6 +857,8 @@ model User {
   approvedPOs          PurchaseOrder[]             @relation("POApprovedBy")
   createdMOs           ManufacturingOrder[]        @relation("MOCreatedBy")
   raisedMRs            MaterialRequisition[]       @relation("MRRaisedBy")
+  /// Requisition lines this person approved or refused (29 Dec 2026: a status on each material).
+  mrLinesDecided       MaterialRequisitionLine[]   @relation("MRLineDecidedBy")
   approvedMRs          MaterialRequisition[]       @relation("MRApprovedBy")
   issuedMRs            MaterialRequisition[]       @relation("MRIssuedBy")
   closedMRs            MaterialRequisition[]       @relation("MRClosedBy")
@@ -4222,7 +4224,17 @@ model MaterialRequisitionLine {
   /// What came back from the floor unused (leftover fabric, spare trims).
   /// Issued stays what was handed over; issued − returned is what was used.
   returnedQty  Decimal             @default(0) @db.Decimal(10, 3)
+  /// Each material approved, waiting or refused on its own (29 Dec 2026, the owner: "make it sap like"). The
+  /// requisition follows: Waiting for approval while none is approved, Part approved while some still wait, Refused
+  /// when every one is refused. The store works only on approved lines.
+  approval     ApprovalStatus      @default(PENDING)
+  decidedById  String?
+  decidedBy    User?               @relation("MRLineDecidedBy", fields: [decidedById], references: [id])
+  decidedAt    DateTime?
+  /// Why this material was refused.
+  refuseReason String?
   @@index([fulfilment])
+  @@index([approval])
   reservations StockReservation[]
   floorReturnLines FloorReturnLine[] @relation("FloorReturnLines")
   /// Given to contractors with the bundles' cards (Step 3, 24 Dec 2026).

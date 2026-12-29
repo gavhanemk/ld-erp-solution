@@ -108,6 +108,7 @@ export const requisitionFulfilment: ReportDefinition = {
         requestedQty: true,
         issuedQty: true,
         styleNo: true,
+        approval: true,
         item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
         warehouse: { select: { name: true } },
         mr: {
@@ -139,10 +140,11 @@ export const requisitionFulfilment: ReportDefinition = {
       const owed = Math.max(0, asked - issued)
       const closed = Boolean(l.mr.closedAt)
       let state: State
-      if (l.mr.status === 'REJECTED') state = 'REJECTED'
+      // Each material by its own approval (29 Dec 2026): refused, or still waiting, whatever its requisition says.
+      if (l.mr.status === 'REJECTED' || l.approval === 'REJECTED') state = 'REJECTED'
       else if (owed <= 0.0005) state = 'FULL'
       else if (closed) state = issued > 0.0005 ? 'SHORT' : 'CANCELLED'
-      else if (l.mr.status === 'PENDING') state = 'APPROVAL'
+      else if (l.mr.status === 'PENDING' || l.approval === 'PENDING') state = 'APPROVAL'
       else if (issued > 0) state = 'PART'
       else state = 'WAITING'
       const first = firstIssue.get(`${l.mrId}|${l.itemId}`) ?? null

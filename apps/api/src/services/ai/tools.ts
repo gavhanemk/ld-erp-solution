@@ -375,7 +375,7 @@ export async function executeTool(
             where: { entryDate: { gte: sod, lte: eod } },
             _sum: { achieved: true, target: true, rejection: true },
           }),
-          prisma.materialRequisition.count({ where: { status: 'PENDING', closedAt: null } }),
+          prisma.materialRequisition.count({ where: { status: { not: 'REJECTED' }, closedAt: null, lines: { some: { approval: 'PENDING' } } } }),
           prisma.salesInvoice.aggregate({
             where: { invoiceDate: { gte: som } },
             _sum: { totalAmount: true },
@@ -439,7 +439,7 @@ export async function executeTool(
           take: 15,
         }),
         prisma.materialRequisition.findMany({
-          where: { status: 'PENDING' },
+          where: { status: { not: 'REJECTED' }, closedAt: null, lines: { some: { approval: 'PENDING' } } },
           include: {
             department: { select: { name: true } },
             raisedBy: { select: { name: true } },

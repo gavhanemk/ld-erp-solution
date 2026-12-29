@@ -83,7 +83,7 @@ export async function inventoryDashboard(opts: { warehouseId?: string; days: num
         WHERE s."transactionDate" >= ${since} ${store} AND s.ownership = 'OWNED'
         GROUP BY u.symbol
         ORDER BY COUNT(*) DESC`,
-      prisma.materialRequisition.count({ where: { status: 'PENDING', closedAt: null } }),
+      prisma.materialRequisition.count({ where: { status: { not: 'REJECTED' }, closedAt: null, lines: { some: { approval: 'PENDING' } } } }),
       prisma.materialRequisition.count({
         where: { status: 'APPROVED', closedAt: null, issuedAt: null, lines: { none: { issuedQty: { gt: 0 } } } },
       }),
