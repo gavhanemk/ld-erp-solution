@@ -34,7 +34,13 @@ export interface Pick {
   onFloor: boolean
   /** The store manager's reason for taking it before an older one. */
   fifoReason?: string | null
+  /** How it came onto the list (29 Dec 2026): scanned, picked on the screen, or added without scanning (and why). */
+  via?: AddVia
+  unscannedReason?: string | null
 }
+
+/** How a sticker came onto the list. */
+export type AddVia = 'scan' | 'pick' | 'noscan'
 
 /**
  * How one item goes in this window (28 Dec 2026, the owner): its own way, whatever the others' —
@@ -53,7 +59,7 @@ export interface ScanSay {
 
 /** The body of POST …/issue-all and its preview. */
 export interface IssueAllBody {
-  stickers: Array<{ packageId: string; lineId: string; qty: number; fifoReason?: string | null; toContractorId?: string | null }>
+  stickers: Array<{ packageId: string; lineId: string; qty: number; fifoReason?: string | null; toContractorId?: string | null; unscanned?: boolean; unscannedReason?: string | null }>
   lines: Array<{ lineId: string; warehouseId: string; issueQty: number }>
 }
 
@@ -81,7 +87,7 @@ export function useIssueCart(mrId: string) {
    * Returns the check, so a caller filling a line can carry on or stop.
    */
   const scan = useCallback(
-    async (code: string, reason?: string | null): Promise<StickerCheck | null> => {
+    async (code: string, reason?: string | null, opts: { via?: AddVia; unscannedReason?: string | null; qty?: number } = {}): Promise<StickerCheck | null> => {
       const raw = code.trim()
       if (!raw) return null
       setBusy(true)
@@ -90,14 +96,29 @@ export function useIssueCart(mrId: string) {
         const res = await api.post<{ data: StickerCheck }>(`/inventory/requisitions/${mrId}/check-sticker`, { code: raw, picked, fifoReason: reason ?? null })
         const c = res.data
         if (c.ok) {
-          const pick: Pick = { packageId: c.packageId, code: c.code, lineId: c.lineId, qty: String(c.qty), max: c.max, unit: c.unit, item: c.item, store: c.store, onFloor: c.onFloor, fifoReason: reason ?? null }
+          // Added without scanning for a set quantity: never more of this sticker than that.
+          const qty = opts.qty && opts.qty > 0 ? Math.min(opts.qty, c.qty) : c.qty
+          const pick: Pick = {
+            packageId: c.packageId,
+            code: c.code,
+            lineId: c.lineId,
+            qty: String(qty),
+            max: c.max,
+            unit: c.unit,
+            item: c.item,
+            store: c.store,
+            onFloor: c.onFloor,
+            fifoReason: reason ?? null,
+            via: opts.via ?? 'scan',
+            unscannedReason: opts.via === 'noscan' ? (opts.unscannedReason ?? null) : null,
+          }
           latest.current = [...latest.current, pick]
           setPicks(latest.current)
           // A sticker scanned: its item is ticked and goes by its stickers, never a typed quantity as well.
           setSelectedAll((s) => (s[c.lineId] ? s : { ...s, [c.lineId]: true }))
           setWayAll((w) => (w[c.lineId] === 'multi' || w[c.lineId] === 'sticker' ? w : { ...w, [c.lineId]: 'sticker' }))
           setTypedAll((t) => (t[c.lineId] ? { ...t, [c.lineId]: '' } : t))
-          setSay({ tone: 'ok', text: `${c.code}: ${fmt(c.qty)} ${c.unit} of ${c.item} is on the list.` })
+          setSay({ tone: 'ok', text: `${c.code}: ${fmt(qty)} ${c.unit} of ${c.item} is on the list${opts.via === 'noscan' ? ', added without scanning' : ''}.` })
         } else {
           setSay({ tone: c.problem.code === 'FIFO_OLDER' ? 'fifo' : 'bad', text: c.problem.message, code: c.code })
         }
@@ -201,7 +222,14 @@ export function useIssueCart(mrId: string) {
     return {
       stickers: picks
         .filter((p) => byStickers.has(p.lineId))
-        .map((p) => ({ packageId: p.packageId, lineId: p.lineId, qty: num(p.qty), fifoReason: p.fifoReason ?? null, toContractorId: p.onFloor ? receiver[p.lineId] || null : null })),
+        .map((p) => ({
+          packageId: p.packageId,
+          lineId: p.lineId,
+          qty: num(p.qty),
+          fifoReason: p.fifoReason ?? null,
+          toContractorId: p.onFloor ? receiver[p.lineId] || null : null,
+          ...(p.via === 'noscan' ? { unscanned: true, unscannedReason: p.unscannedReason ?? null } : {}),
+        })),
       lines: go
         .filter((r) => wayOf(r) === 'qty' && num(typed[r.l.id] ?? '') > 0)
         .flatMap((r) => [...spread(r, num(typed[r.l.id] ?? '')).entries()].map(([warehouseId, issueQty]) => ({ lineId: r.l.id, warehouseId, issueQty }))),

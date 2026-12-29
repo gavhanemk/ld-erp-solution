@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState, type ReactNode } from 'react'
-import { AlertTriangle, ArrowLeft, Check, CheckCircle2, Loader2, Plus, Printer, RotateCw, Tags, X } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Check, CheckCircle2, Loader2, PenLine, Plus, Printer, RotateCw, ScanLine, Tags, X } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { itemShade } from '@/lib/items'
 import { roundDownToPlaces } from '@ld-erp/shared'
@@ -12,9 +12,9 @@ import { openPrintTab, printLabels } from '@/components/packages/packageTypes'
 import { SheetModeProvider } from '@/components/print/sheetMode'
 import { SheetFit } from '@/components/print/preview/PreviewConfirmDialog'
 import { MaterialIssueDocument, type MaterialIssuePrint } from '@/components/print/docs/MaterialIssueDocument'
-import { fillLine, pickQuery, type LooseStock, type RackSticker, type Receivers } from './IssueLines'
+import { pickQuery, type LooseStock, type RackSticker, type Receivers } from './IssueLines'
 import { r3, type PlanRow } from './processPlan'
-import type { IssueCart, IssueWay } from './issueCart'
+import type { IssueCart, IssueWay, Pick } from './issueCart'
 
 /*
  * The Material Issue window in three steps (28 Dec 2026, the owner's designs: "Change only the layout,
@@ -44,11 +44,8 @@ function packWord(r: PlanRow) {
   return w
 }
 
-const WAYS: Record<IssueWay, { title: string; sub: string }> = {
-  qty: { title: 'Type quantity', sub: 'How much to hand over' },
-  sticker: { title: 'Scan or tick', sub: 'One sticker at a time' },
-  multi: { title: 'Scan many', sub: 'All together, then add' },
-}
+/** One of them: "roll", "box". */
+const oneOf = (word: string) => (/(x|ch|sh)es$/.test(word) ? word.slice(0, -2) : word.replace(/s$/, ''))
 
 /** How much of an item is on the list now: its typed quantity, or its stickers. */
 export function enteredOf(cart: IssueCart, r: PlanRow, way: IssueWay) {
@@ -176,8 +173,10 @@ export function IssueChoose({
   const [rack, setRack] = useState<Record<string, RackSticker[] | 'loading'>>({})
   const [filling, setFilling] = useState<string | null>(null)
   const [receivers, setReceivers] = useState<Receivers | null>(null)
-  /** Gives Scan many's box the cursor back after a sticker was taken off. */
+  /** Gives the scan box the cursor back after a sticker was added or taken off. */
   const [focusKey, setFocusKey] = useState(0)
+  /** Add without scanning, open for a material: how much, and why (asked for an item issued by scanning). */
+  const [noScan, setNoScan] = useState<{ lineId: string; qty: string; reason: string; tried: boolean } | null>(null)
   const r = rows.find((x) => x.l.id === active) ?? rows[0]
   const way = r ? wayOf(r) : 'qty'
   const stickerStores = (x: PlanRow) => x.stores.filter((s) => s.packN > 0 && s.free > 0)
@@ -225,10 +224,9 @@ export function IssueChoose({
   /** How it goes, under its name in the list. */
   const hintOf = (x: PlanRow) => {
     if (x.owed <= 0) return `${fmt(x.issued)} ${x.unit} issued`
-    const ways = waysOf(x)
-    if (ways.length === 1 && ways[0] === 'qty') return 'Type quantity'
-    if (!ways.includes('qty')) return `Scan or tick ${packWord(x)}`
-    return `Type or scan ${packWord(x)}`
+    if (wayOf(x) === 'qty') return 'By quantity'
+    const n = x.stores.reduce((t, s) => t + (s.free > 0 ? s.packN : 0), 0)
+    return n > 0 ? `${n} ${n === 1 ? oneOf(packWord(x)) : packWord(x)} in store` : 'No sticker in store'
   }
   const live = rows.filter((x) => x.owed > 0)
   const readyCount = live.filter((x) => statusOf(x).key === 'ready').length
@@ -271,15 +269,6 @@ export function IssueChoose({
       onPhoneItem(true)
     }
   }
-  const fill = async (x: PlanRow) => {
-    setFilling(x.l.id)
-    try {
-      await fillLine(mrId, cart, x, stickerStores(x).map((s) => s.id))
-      onSkip(x.l.id, false)
-    } finally {
-      setFilling(null)
-    }
-  }
 
   // ─── The list ───
   const scanningMany = !!r && canIssue && r.owed > 0 && way === 'multi'
@@ -295,7 +284,7 @@ export function IssueChoose({
         (scanningMany ? (
           <p className="mb-3 rounded-lg border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground">Scanning {r.l.item.name} one after another, on the right.</p>
         ) : (
-          <div className="mb-3">
+          <div className="mb-3 md:hidden">
             <Scanner compact onCode={(c) => void scan(c)} busy={cart.busy} placeholder="Scan any sticker to find its material" submitLabel="Find" cameraLabel="Scan sticker" ariaLabel="Scan any sticker" />
           </div>
         ))}
@@ -393,20 +382,6 @@ export function IssueChoose({
         </button>
       </div>
     ) : null
-  const progress = (
-    <div className="rounded-lg bg-secondary/60 px-4 py-3" data-issue-progress>
-      <div className="h-1.5 overflow-hidden rounded-full bg-border" aria-hidden>
-        <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${Math.min(100, r.owed > 0 ? Math.round((Math.min(e, r.owed) / r.owed) * 100) : 0)}%` }} />
-      </div>
-      <p className="mt-2 text-sm text-foreground">
-        {e <= 0
-          ? `Nothing added yet. ${fmt(r.owed)} ${r.unit} to issue.`
-          : e + 1e-9 < r.owed
-            ? `Issuing ${fmt(e)} of ${fmt(r.owed)} ${r.unit}. ${fmt(r3(r.owed - e))} ${r.unit} will still be needed.`
-            : `Issuing all ${fmt(r.owed)} ${r.unit}.`}
-      </p>
-    </div>
-  )
   const goesTo =
     mine.some((p) => p.onFloor) && receivers && receivers.contractors.length > 0 ? (
       <label className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
@@ -433,128 +408,241 @@ export function IssueChoose({
     </div>
   ))
 
-  // Ticked or scanned one at a time: the rolls in store, oldest first, each ticked onto the list.
-  const rolls = (() => {
-    const all = rack[r.l.id]
-    const listed = all && all !== 'loading' ? all : []
-    // Rolls on the list from a scan, not in the rack list read (another store, or read before): shown too.
-    const extra = mine.filter((p) => !listed.some((x) => x.id === p.packageId))
-    return (
-      <div>
-        <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <h4 className="font-semibold text-foreground">
-            {all === 'loading' || !all ? `${packWord(r).replace(/^./, (c) => c.toUpperCase())} in store` : `${listed.length} ${listed.length === 1 ? packWord(r).replace(/s$/, '').replace(/xe$/, 'x') : packWord(r)} in store`}
-          </h4>
-          <span className="flex items-center gap-3 whitespace-nowrap text-sm text-muted-foreground">
-            Oldest first
-            {listed.length > 0 && e + 1e-9 < r.owed && (
-              <button type="button" className="font-medium text-primary hover:underline disabled:opacity-50" onClick={() => void fill(r)} disabled={filling === r.l.id || cart.busy}>
-                {filling === r.l.id ? <Loader2 size={13} className="mr-1 inline animate-spin" /> : <Plus size={13} className="mr-0.5 inline" />}
-                Add oldest first
-              </button>
-            )}
+  // ─── By its stickers (29 Dec 2026, the owner): one list going out, three ways onto it ───
+  // Scanned with the scanner or the camera, picked here with Add, or added without scanning (the oldest taken, with a
+  // reason for an item issued by scanning). Each is a sticker whose quantity goes down when it is issued, so the
+  // stickers always say what is on the racks.
+  const all = rack[r.l.id]
+  const listed = all && all !== 'loading' ? all : []
+  const inStore = listed.filter((x) => !mine.some((p) => p.packageId === x.id))
+  const toGo = r3(Math.max(0, r.owed - e))
+  const full = e + 1e-9 >= r.owed
+  const needsWhy = !byQuantity.has(r.l.id)
+  const word = packWord(r)
+  const noScanOpen = noScan?.lineId === r.l.id
+  const openNoScan = (qty?: number) =>
+    setNoScan({ lineId: r.l.id, qty: String(roundDownToPlaces(r3(Math.min(qty ?? toGo, r.free)), r.places)), reason: '', tried: false })
+  const noScanQty = noScanOpen ? num(noScan!.qty) : 0
+  const noScanProblem = !noScanOpen
+    ? null
+    : !(noScanQty > 0)
+      ? 'Type how much to add.'
+      : noScanQty > toGo + 1e-9
+        ? `Only ${fmt(toGo)} ${r.unit} is still needed.`
+        : needsWhy && noScan!.reason.trim().length < 3
+          ? `Say why it is added without scanning — ${r.l.item.name.trim()} is issued by scanning its ${word}.`
+          : null
+  // The oldest stickers not on the list yet, each through the same check as a scan, until the quantity is covered.
+  const addWithoutScanning = async () => {
+    if (!noScan) return
+    if (noScanProblem) return setNoScan({ ...noScan, tried: true })
+    setFilling(r.l.id)
+    try {
+      let left = r3(noScanQty)
+      for (const x of inStore) {
+        if (left <= 1e-9) break
+        const c = await cart.scan(x.code, null, { via: 'noscan', unscannedReason: noScan.reason.trim() || null, qty: left })
+        if (!c || !c.ok) break
+        left = r3(left - Math.min(left, c.qty))
+      }
+      onSkip(r.l.id, false)
+      setNoScan(null)
+      setFocusKey((k) => k + 1)
+    } finally {
+      setFilling(null)
+    }
+  }
+  const viaTag = (p: Pick) =>
+    p.via === 'noscan' ? (
+      <span className="badge badge-warning" title={p.unscannedReason ?? undefined}>
+        Without scanning{p.unscannedReason ? `: ${p.unscannedReason}` : ''}
+      </span>
+    ) : p.via === 'pick' ? (
+      <span className="badge badge-neutral">Picked on screen</span>
+    ) : (
+      <span className="badge badge-info">Scanned</span>
+    )
+
+  const scanBox = (
+    <Scanner
+      compact
+      onCode={(c) => {
+        onSkip(r.l.id, false)
+        void scan(c)
+        setFocusKey((k) => k + 1)
+      }}
+      busy={cart.busy}
+      focusKey={focusKey}
+      placeholder={`Scan a ${oneOf(word)}'s sticker — with the scanner or the camera`}
+      submitLabel="Add"
+      cameraLabel="Scan sticker"
+      ariaLabel={`Scan ${r.l.item.name} stickers`}
+    />
+  )
+
+  const goingOut = (
+    <div data-going-out>
+      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <h4 className="font-semibold text-foreground">Going out</h4>
+        <span className={`text-sm font-semibold tabular-nums ${full ? 'text-emerald-600' : 'text-foreground'}`} data-going-total>
+          {fmt(e)} of {fmt(r.owed)} {r.unit}
+          {full ? (
+            <Check size={15} className="ml-1 inline" />
+          ) : (
+            <span className="text-muted-foreground font-normal">
+              {' '}
+              · {fmt(toGo)} {r.unit} to go
+            </span>
+          )}
+        </span>
+      </div>
+      {!mine.length ? (
+        <p className="rounded-lg border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
+          Nothing yet. Scan a sticker, press Add on one below, or add without scanning.
+        </p>
+      ) : (
+        <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border" data-going-list>
+          {mine.map((p) => {
+            const part = num(p.qty) + 1e-9 < p.max
+            return (
+              <li key={p.packageId} className="flex flex-wrap items-center gap-x-3 gap-y-2 bg-primary/5 px-3.5 py-2.5" data-going={p.code}>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-semibold text-foreground" title={p.code}>
+                    {ownNumber(p.code, r.l.item.code)}
+                  </span>
+                  <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                    {viaTag(p)}
+                    {p.fifoReason && <span title={p.fifoReason}>Newer, allowed: {p.fifoReason}</span>}
+                    {p.store && <span>{p.store}</span>}
+                  </span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5 text-sm">
+                  <StepInput
+                    decimals
+                    className="form-input h-9 w-24 px-2 text-right text-sm font-semibold tabular-nums"
+                    value={p.qty}
+                    max={p.max}
+                    onValueChange={(v) => cart.setPickQty(p.packageId, v)}
+                    aria-label={`How much of ${p.code}`}
+                  />
+                  <span className="w-24 text-muted-foreground">{part ? `of ${fmt(p.max)} ${r.unit}` : r.unit}</span>
+                </span>
+                <button
+                  type="button"
+                  className="btn-ghost shrink-0 p-1.5 text-muted-foreground hover:text-destructive"
+                  onClick={() => {
+                    cart.remove(p.packageId)
+                    setFocusKey((k) => k + 1)
+                  }}
+                  aria-label={`Take ${p.code} off the list`}
+                  title="Take it off the list"
+                >
+                  <X size={15} />
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+
+  const noScanForm = noScanOpen && (
+    <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3.5" data-no-scan-form>
+      <p className="flex items-center gap-1.5 font-semibold text-foreground">
+        <PenLine size={15} /> Add without scanning
+      </p>
+      <p className="mt-0.5 text-xs text-muted-foreground">
+        The oldest {word} are taken and their stickers go down, as if scanned{needsWhy ? '. The reason is kept on each sticker.' : '.'}
+      </p>
+      <div className="mt-3 flex flex-wrap items-end gap-3">
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-muted-foreground">Quantity</span>
+          <span className="flex items-center gap-1.5">
+            <StepInput
+              decimals={r.places > 0}
+              className="form-input h-9 w-28 px-2 text-right text-sm font-semibold tabular-nums"
+              value={noScan!.qty}
+              max={toGo}
+              autoFocus
+              onValueChange={(v) => setNoScan({ ...noScan!, qty: v })}
+              aria-label="Quantity to add without scanning"
+            />
+            <span className="text-sm text-muted-foreground">{r.unit}</span>
           </span>
-        </div>
-        {all === 'loading' || !all ? (
-          <p className="text-sm text-muted-foreground">Reading what is in store…</p>
-        ) : !listed.length && !extra.length ? (
-          <p className="text-sm text-muted-foreground">No sticker of it is in store now.</p>
-        ) : (
-          <ul className="space-y-2" data-roll-list>
-            {[...listed.slice(0, 30).map((x) => ({ id: x.id, code: x.code, qty: x.qty, sub: [day(x.receivedOn) ? `Received ${day(x.receivedOn)}` : null, x.rack ? `rack ${x.rack}` : null, x.lotNo ? `lot ${x.lotNo}` : null].filter(Boolean).join(' · ') })), ...extra.map((p) => ({ id: p.packageId, code: p.code, qty: p.max, sub: p.store }))].map((x) => {
-              const pick = mine.find((p) => p.packageId === x.id)
-              const part = pick && num(pick.qty) + 1e-9 < pick.max
-              return (
-                <li key={x.id}>
-                  <div className={`flex items-center gap-3 rounded-lg border px-4 py-3 transition-colors ${pick ? 'border-primary bg-primary/5' : 'border-border bg-card'}`}>
-                    <input
-                      type="checkbox"
-                      className="h-5 w-5 shrink-0 cursor-pointer accent-[hsl(var(--primary))]"
-                      checked={!!pick}
-                      disabled={cart.busy || (!pick && e + 1e-9 >= r.owed)}
-                      onChange={(ev) => {
-                        if (ev.target.checked) {
-                          onSkip(r.l.id, false)
-                          void cart.scan(x.code)
-                        } else cart.remove(x.id)
-                      }}
-                      aria-label={`Issue ${x.code}`}
-                      data-roll={x.code}
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium text-foreground" title={x.code}>
-                        {ownNumber(x.code, r.l.item.code)}
-                      </span>
-                      {x.sub && <span className="block truncate text-xs text-muted-foreground">{x.sub}</span>}
-                    </span>
-                    {pick ? (
-                      // Part of a roll can go: what is still needed, or less; the rest stays on its sticker.
-                      <span className="flex shrink-0 items-center gap-1.5 text-sm">
-                        <StepInput
-                          decimals
-                          className="form-input h-8 w-24 px-2 text-right text-sm font-semibold tabular-nums"
-                          value={pick.qty}
-                          max={pick.max}
-                          onValueChange={(v) => cart.setPickQty(pick.packageId, v)}
-                          aria-label={`How much of ${x.code}`}
-                        />
-                        <span className="text-muted-foreground">{part ? `of ${fmt(pick.max)} ${r.unit}` : r.unit}</span>
-                      </span>
-                    ) : (
-                      <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground">
-                        {fmt(x.qty)} {r.unit}
-                      </span>
-                    )}
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
+        </label>
+        {needsWhy && (
+          <label className="block min-w-[14rem] flex-1">
+            <span className="mb-1 block text-xs font-medium text-muted-foreground">Why without scanning</span>
+            <input
+              className="form-input h-9 w-full text-sm"
+              value={noScan!.reason}
+              maxLength={200}
+              onChange={(ev) => setNoScan({ ...noScan!, reason: ev.target.value })}
+              onKeyDown={(ev) => ev.key === 'Enter' && void addWithoutScanning()}
+              placeholder="Sticker torn, scanner not working…"
+              data-no-scan-reason
+            />
+          </label>
+        )}
+        <button type="button" className="btn-primary h-9" onClick={() => void addWithoutScanning()} disabled={filling === r.l.id || cart.busy} data-no-scan-add>
+          {filling === r.l.id ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />} Add
+        </button>
+        <button type="button" className="btn-ghost h-9 text-sm" onClick={() => setNoScan(null)}>
+          Cancel
+        </button>
+      </div>
+      {noScan!.tried && noScanProblem && <p className="warn-text mt-2 text-xs">{noScanProblem}</p>}
+    </div>
+  )
+
+  const storeList = (
+    <div>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <h4 className="font-semibold text-foreground">
+          {word.replace(/^./, (c) => c.toUpperCase())} in store <span className="text-sm font-normal text-muted-foreground">· oldest first</span>
+        </h4>
+        {!full && inStore.length > 0 && !noScanOpen && (
+          <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => openNoScan()} data-no-scan-open>
+            <PenLine size={13} /> Add without scanning
+          </button>
         )}
       </div>
-    )
-  })()
-
-  // Scan many: one box that keeps the cursor, each sticker added as it is scanned, a wrong one taken off.
-  const many = (
-    <div className="space-y-3">
-      <Scanner
-        compact
-        onCode={(c) => {
-          onSkip(r.l.id, false)
-          void cart.scan(c)
-        }}
-        busy={cart.busy}
-        focusKey={focusKey}
-        placeholder={`Scan ${r.l.item.name} stickers one after another`}
-        submitLabel="Add"
-        cameraLabel="Scan sticker"
-        ariaLabel={`Scan ${r.l.item.name} stickers`}
-      />
-      <p className={`text-sm font-semibold tabular-nums ${e + 1e-9 >= r.owed ? 'text-emerald-600' : 'text-foreground'}`} data-scan-progress>
-        {fmt(e)} of {fmt(r.owed)} {r.unit} scanned · {e + 1e-9 >= r.owed ? 'all scanned' : `${fmt(r3(r.owed - e))} ${r.unit} to go`}
-      </p>
-      {mine.length > 0 && (
-        <ul className="divide-y divide-border rounded-lg border border-border">
-          {mine.map((p, i) => (
-            <li key={p.packageId} className="flex items-center gap-2 px-3 py-2 text-sm">
-              <span className="w-5 text-right tabular-nums text-muted-foreground">{i + 1}</span>
-              <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={p.code}>
-                {ownNumber(p.code, r.l.item.code)}
+      {noScanForm && <div className="mb-3">{noScanForm}</div>}
+      {all === 'loading' || !all ? (
+        <p className="text-sm text-muted-foreground">Reading what is in store…</p>
+      ) : !inStore.length ? (
+        <p className="text-sm text-muted-foreground">{listed.length ? `Every ${oneOf(word)} in store is on the list.` : `No ${oneOf(word)} of it is in store now.`}</p>
+      ) : (
+        <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border" data-store-list>
+          {inStore.slice(0, 30).map((x, k) => (
+            <li key={x.id} className="flex items-center gap-3 px-3.5 py-2.5" data-in-store={x.code}>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-2">
+                  <span className="truncate font-medium text-foreground" title={x.code}>
+                    {ownNumber(x.code, r.l.item.code)}
+                  </span>
+                  {k === 0 && <span className="badge badge-success">Oldest</span>}
+                </span>
+                <span className="block truncate text-xs text-muted-foreground">
+                  {[day(x.receivedOn) ? `Received ${day(x.receivedOn)}` : null, x.rack ? `rack ${x.rack}` : null, x.lotNo ? `lot ${x.lotNo}` : null].filter(Boolean).join(' · ')}
+                </span>
               </span>
-              <StepInput decimals className="form-input h-8 w-24 px-2 text-right text-sm tabular-nums" value={p.qty} max={p.max} onValueChange={(v) => cart.setPickQty(p.packageId, v)} aria-label={`How much of ${p.code}`} />
-              <span className="text-muted-foreground">{r.unit}</span>
+              <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground">
+                {fmt(x.qty)} <span className="font-normal text-muted-foreground">{r.unit}</span>
+              </span>
               <button
                 type="button"
-                className="btn-ghost p-1 text-muted-foreground hover:text-destructive"
+                className="btn-secondary h-8 shrink-0 px-3 text-xs"
+                disabled={cart.busy || full}
                 onClick={() => {
-                  cart.remove(p.packageId)
-                  setFocusKey((k) => k + 1)
+                  onSkip(r.l.id, false)
+                  void cart.scan(x.code, null, { via: 'pick' })
                 }}
-                aria-label={`Take ${p.code} off the list`}
-                title="Take it off the list"
+                title={full ? 'Everything needed is on the list' : 'Add it as if scanned'}
+                data-add={x.code}
               >
-                <X size={14} />
+                <Plus size={13} /> Add
               </button>
             </li>
           ))}
@@ -660,36 +748,19 @@ export function IssueChoose({
                 </button>
               </p>
             )}
-            {r.free > 0 && ways.length > 1 && (
-              <div>
-                <h4 className="mb-2 font-semibold text-foreground">How do you want to issue it?</h4>
-                <div className={`grid gap-3 ${ways.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`} role="radiogroup" aria-label={`How ${r.l.item.name} is issued`}>
-                  {ways.map((w) => (
-                    <button
-                      key={w}
-                      type="button"
-                      role="radio"
-                      aria-checked={way === w}
-                      onClick={() => {
-                        if (way === w) return
-                        cart.setWay(r.l.id, w)
-                        onSkip(r.l.id, false)
-                      }}
-                      className={`rounded-xl border px-4 py-3 text-left transition-colors ${way === w ? 'border-primary bg-primary/5' : 'border-border bg-card hover:bg-secondary/50'}`}
-                      data-way={w}
-                    >
-                      <span className={`block font-semibold ${way === w ? 'text-primary' : 'text-foreground'}`}>{WAYS[w].title}</span>
-                      <span className="block text-sm text-muted-foreground">{w === 'qty' && byQuantity.has(r.l.id) ? 'Oldest stock is taken for you' : WAYS[w].sub}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+            {way === 'qty' ? (
+              r.free > 0 && typedBox
+            ) : (
+              <>
+                {r.free > 0 && scanBox}
+                {say}
+                {goingOut}
+                {goesTo}
+                {r.free > 0 && storeList}
+                {makeStickers}
+              </>
             )}
-            {r.free > 0 && (way === 'qty' ? typedBox : way === 'multi' ? many : rolls)}
-            {way !== 'qty' && makeStickers}
-            {way !== 'qty' && goesTo}
-            {say}
-            {r.free > 0 && progress}
+            {way === 'qty' && say}
             {/* Not enough in store (the owner's messages design): what can go now, and the rest to buy. */}
             {short > 0 &&
               (r.free > 0 ? (
@@ -709,7 +780,7 @@ export function IssueChoose({
                         onClick={() => {
                           onSkip(r.l.id, false)
                           if (way === 'qty') cart.setTyped(r.l.id, String(most))
-                          else void fill(r)
+                          else openNoScan(r.free)
                         }}
                       >
                         Issue {fmt(r.free)} {r.unit}

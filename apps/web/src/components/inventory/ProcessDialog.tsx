@@ -223,9 +223,9 @@ export function ProcessDialog({
   }
   /** How an item goes: the way chosen on its row, else the first its category allows. */
   const wayOf = (r: Row): IssueWay => {
-    const ways = waysOf(r)
-    const chosen = cart.way[r.l.id]
-    return chosen && ways.includes(chosen) ? chosen : ways[0]
+    // Stickers in store, or an item issued by scanning: by its stickers (scanned, picked, or added without scanning).
+    if (r.stores.some((s) => s.packN > 0 && s.free > 0) || bySticker.has(r.l.id)) return 'sticker'
+    return 'qty'
   }
 
   // When an issue here was last saved: a change the next look finds just after is its own, not a phone's.

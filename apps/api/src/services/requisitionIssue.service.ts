@@ -92,6 +92,9 @@ export interface PackageIssueInput {
   fifoReason?: string | null
   /** "To whom" (docs/16 R2): a contractor from the master, for a roll kept tracked on the floor. */
   toContractorId?: string | null
+  /** Added without scanning its sticker (29 Dec 2026), and why: kept on the sticker's history. */
+  unscanned?: boolean
+  unscannedReason?: string | null
 }
 
 /**
@@ -159,7 +162,15 @@ export async function issueFromPackage(tx: Db, packageId: string, input: Package
   if ((await onFloorRules(tx))(category)) {
     const mr = { id: issued.after.id, mrNumber: issued.after.mrNumber, moId: issued.after.moId ?? null }
     const to = await receiverFor(tx, { moId: mr.moId, departmentId: issued.after.departmentId }, input.toContractorId)
-    const went = await issueToFloor(tx, pkg, input.qty, { mr, to, userId: user!.id, unit, scanned: true, fifo })
+    const went = await issueToFloor(tx, pkg, input.qty, {
+      mr,
+      to,
+      userId: user!.id,
+      unit,
+      scanned: !input.unscanned,
+      fifo,
+      note: input.unscanned ? `issued without scanning${input.unscannedReason ? `: ${input.unscannedReason}` : ''}` : null,
+    })
     const audit = { mr: issued.after as unknown, handedOver: issued.handedOver as unknown }
     const stays = went.cutOff ? round3(Number(pkg.qty) - input.qty) : 0
     return {
@@ -186,7 +197,7 @@ export async function issueFromPackage(tx: Db, packageId: string, input: Package
   const { left } = await takeFromPackage(tx, pkg, input.qty, {
     ...ref,
     ...fifo,
-    notes: `To ${issued.after.department?.name ?? 'production'}`,
+    notes: `To ${issued.after.department?.name ?? 'production'}${input.unscanned ? ` · issued without scanning${input.unscannedReason ? `: ${input.unscannedReason}` : ''}` : ''}`,
     userId: user?.id ?? null,
   })
   const audit = { mr: issued.after as unknown, handedOver: issued.handedOver as unknown }
@@ -230,17 +241,35 @@ export async function issueAll(tx: Db, mrId: string, body: IssueAllInput, user: 
   const known = new Map(
     (await tx.stockPackage.findMany({ where: { id: { in: ids } }, select: { id: true, rack: true, item: { select: { name: true, uom: { select: { symbol: true } } } } } })).map((p) => [p.id, p]),
   )
+  // Added without scanning: allowed for every item; one whose category is issued by scanning each sticker says why.
+  if (body.stickers.some((s) => s.unscanned && !(s.unscannedReason ?? '').trim())) {
+    const rule = await packageRules(tx)
+    const lines = await tx.materialRequisitionLine.findMany({ where: { mrId }, select: { id: true, item: { select: { name: true, categoryId: true } } } })
+    for (const s of body.stickers) {
+      if (!s.unscanned || (s.unscannedReason ?? '').trim()) continue
+      const l = lines.find((x) => x.id === s.lineId)
+      if (l?.item.categoryId && rule(l.item.categoryId).issueMode === 'SCAN') {
+        throw new AppError(`${l.item.name.trim()} is issued by scanning its stickers: say why it is added without scanning.`, 400, 'NO_SCAN_REASON')
+      }
+    }
+  }
   const stickers: Array<Awaited<ReturnType<typeof issueFromPackage>> & Partial<PickedSticker>> = []
   for (const s of body.stickers) {
-    const out = await issueFromPackage(tx, s.packageId, { mrId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null, toContractorId: s.toContractorId ?? null }, user, {
-      exclude: ids.filter((id) => id !== s.packageId),
-    })
+    const out = await issueFromPackage(
+      tx,
+      s.packageId,
+      { mrId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null, toContractorId: s.toContractorId ?? null, unscanned: !!s.unscanned, unscannedReason: s.unscannedReason ?? null },
+      user,
+      {
+        exclude: ids.filter((id) => id !== s.packageId),
+      },
+    )
     const k = known.get(s.packageId)
     stickers.push({ ...out, qty: s.qty, unit: k?.item.uom?.symbol ?? '', item: k?.item.name ?? '', rack: k?.rack ?? null })
   }
   // Typed quantities: an item issued by quantity takes its stickers oldest first, never one already in this go.
   const { typed, picked } = body.lines.length ? await issueTyped(tx, mrId, { lines: body.lines }, user, { exclude: ids }) : { typed: null, picked: [] }
-  const after = await tx.materialRequisition.findUniqueOrThrow({ where: { id: mrId }, select: { mrNumber: true, lines: { select: { requestedQty: true, issuedQty: true } } } })
+  const after = await tx.materialRequisition.findUniqueOrThrow({ where: { id: mrId }, select: { mrNumber: true, lines: { where: { approval: 'APPROVED' }, select: { requestedQty: true, issuedQty: true } } } })
   const words = (x: { audit: { handedOver: unknown } }) => (Array.isArray(x.audit.handedOver) ? (x.audit.handedOver as string[]) : [])
   const handedOver = [...stickers.flatMap(words), ...picked.flatMap(words), ...(typed?.handedOver ?? [])]
   const stillOwed = after.lines.filter((l) => Number(l.requestedQty) - Number(l.issuedQty) > 0.0005).length

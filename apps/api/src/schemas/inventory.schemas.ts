@@ -378,6 +378,10 @@ export const issueAllSchema = z
           fifoReason: z.string().trim().max(200).nullish(),
           /** "To whom", for a roll kept tracked on the floor. */
           toContractorId: z.string().nullish(),
+          /** Added without scanning it (29 Dec 2026, the owner): the oldest stickers taken, their quantities going down as if scanned. */
+          unscanned: z.boolean().optional(),
+          /** Why, for an item whose category is issued by scanning each sticker. */
+          unscannedReason: z.string().trim().max(200).nullish(),
         }),
       )
       .max(200)
