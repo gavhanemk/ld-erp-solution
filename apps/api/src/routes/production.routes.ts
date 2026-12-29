@@ -689,7 +689,7 @@ router.get('/plannable', requirePermission(MODULE, 'view'), async (_req, res) =>
       id: true,
       soNumber: true,
       deliveryDate: true,
-      customer: { select: { name: true } },
+      customer: { select: { id: true, name: true } },
       lines: { select: { totalQty: true, moLines: { where: { mo: { status: { not: 'CLOSED' } } }, select: { totalQty: true } } } },
     },
     orderBy: [{ deliveryDate: { sort: 'asc', nulls: 'last' } }, { orderDate: 'asc' }],
@@ -701,7 +701,7 @@ router.get('/plannable', requirePermission(MODULE, 'view'), async (_req, res) =>
       .map((o) => {
         const ordered = o.lines.reduce((s, l) => s + Number(l.totalQty), 0)
         const planned = o.lines.reduce((s, l) => s + l.moLines.reduce((t, m) => t + m.totalQty, 0), 0)
-        return { id: o.id, soNumber: o.soNumber, deliveryDate: o.deliveryDate, customer: o.customer.name, ordered, planned, toPlan: Math.max(0, ordered - planned) }
+        return { id: o.id, soNumber: o.soNumber, deliveryDate: o.deliveryDate, customerId: o.customer.id, customer: o.customer.name, ordered, planned, toPlan: Math.max(0, ordered - planned) }
       })
       .filter((o) => o.toPlan > 0),
   })
