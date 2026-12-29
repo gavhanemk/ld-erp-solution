@@ -111,6 +111,17 @@ try {
   await dialog.locator('input[aria-label="Find an item"]').fill(itemA.body?.data?.code ?? '')
   check('searching to one item hides the button when nothing else is left to tick', !(await tickAll.first().isVisible().catch(() => false)))
 
+  // ── Task 3: Ctrl+S saves the wizard. Add item A as a row, fill it in, reach Review, then Ctrl+S. ──
+  await rowA.locator('button[role="checkbox"]').click()
+  await page.locator('[data-add-picked]').click()
+  await dialog.first().waitFor({ state: 'detached', timeout: 10_000 }).catch(() => {})
+  await page.locator('[data-cell="0:qty"]').fill('5')
+  await page.locator('[data-cell="0:rate"]').fill('1')
+  await page.getByRole('button', { name: /Review stock/ }).click()
+  await visible(page.getByRole('button', { name: /Confirm and save/ }))
+  await page.keyboard.press('Control+s')
+  check('Ctrl+S confirms and saves, the same as clicking "Confirm and save"', await visible(page.locator('[aria-label="Done"]'), 20_000))
+
   await page.context().close()
 } catch (e) {
   check('the run finished', false, String(e?.message ?? e).split(/\r?\n/)[0])
