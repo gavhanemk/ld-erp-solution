@@ -37,6 +37,7 @@ export function FormFrame({
   width = 'max-w-5xl',
   primaryInHeader = true,
   primaryInFooter = true,
+  headerExtra,
   layer = 'z-50',
   sheet = false,
   className = '',
@@ -63,6 +64,8 @@ export function FormFrame({
    * main button is not a save (a sheet's Print), so it is not there twice.
    */
   primaryInFooter?: boolean
+  /** Beside the title, before the main button: a window's own steps (the Issue window, 28 Dec 2026). */
+  headerExtra?: React.ReactNode
   /**
    * How high it sits. A window opened over a window that is not a FormFrame
    * (the packing window over Stickers ready, itself z-50) says z-[60], so it
@@ -118,6 +121,7 @@ export function FormFrame({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            {headerExtra}
             {primaryInHeader && <div className={primaryInFooter ? 'hidden md:block' : ''}>{primary}</div>}
             <button
               type="button"

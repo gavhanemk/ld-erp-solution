@@ -20,8 +20,8 @@ import { LinkMoBox } from './LinkMoBox'
 import { noBuyBox, planRows, r3, shortOf, spread, startingQty, coveredByPo, type FulfilData, type FulfilOrder, type ProcessLine } from './processPlan'
 import { isAdminRole } from '@/lib/access'
 import { itemShade } from '@/lib/items'
-import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
-import { MaterialIssueDocument, type MaterialIssuePrint } from '@/components/print/docs/MaterialIssueDocument'
+import type { MaterialIssuePrint } from '@/components/print/docs/MaterialIssueDocument'
+import { IssueAllDone, IssueCheck, IssueChoose, IssueDone, IssueLoading, IssueStepper, enteredOf, goingRows, type IssueStep } from './IssueSteps'
 import { MoMaterialWarning, useMoMaterialOut } from './MoMaterialWarning'
 import { Section } from '@/components/purchase/Section'
 
@@ -134,6 +134,27 @@ export function ProcessDialog({
   const [labelFor, setLabelFor] = useState<{ r: Row; stock: LooseStock; target: LabelTarget } | null>(null)
   /** After an issue: stickers part used (to print with their balance) and stickers cut off a roll (to print). */
   const [toPrint, setToPrint] = useState<{ balance: string[]; fresh: string[] } | null>(null)
+  /** The Issue tab's step (28 Dec 2026, the owner's designs): choose the material, check the slip, issued. */
+  const [step, setStep] = useState<IssueStep>('choose')
+  /** At Check slip: the slip as it will print, and exactly what goes. */
+  const [slip, setSlip] = useState<{ sheet: MaterialIssuePrint; body: IssueAllBody } | null>(null)
+  /** At Check slip: the issue did not save, so nothing was issued and the list is still here. */
+  const [saveError, setSaveError] = useState<string | null>(null)
+  /** After Issue: what went, and what to print. */
+  const [issued, setIssued] = useState<{ message: string; toPrint: { balance: string[]; fresh: string[] } | null; allDone: boolean } | null>(null)
+  /** The material on the right; on a phone, whether it has the screen rather than the list. */
+  const [activeLine, setActiveLine] = useState<string | null>(null)
+  const [phoneItem, setPhoneItem] = useState(false)
+  /** Materials put aside with Not now, for this issue. */
+  const [skipped, setSkipped] = useState<Set<string>>(new Set())
+  const skip = (lineId: string, on: boolean) =>
+    setSkipped((x) => {
+      if (x.has(lineId) === on) return x
+      const next = new Set(x)
+      if (on) next.add(lineId)
+      else next.delete(lineId)
+      return next
+    })
   const [qty, setQty] = useState<Record<ProcessTab, Record<string, string>>>({ issue: {}, reserve: {}, buy: {} })
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [showHistory, setShowHistory] = useState(false)
@@ -296,7 +317,6 @@ export function ProcessDialog({
   const issueId = useRef(newRequestId())
   /** The slip is being drawn on the server for the preview. */
   const [drawing, setDrawing] = useState(false)
-  const preview = usePreviewConfirm<{ sheet: MaterialIssuePrint; body: IssueAllBody }>()
 
   /**
    * Issue: the checks, then the material issue slip as it will print with
@@ -319,13 +339,23 @@ export function ProcessDialog({
     setError(null)
     setNotice(null)
     setToPrint(null)
-    const wrong = needsMo ? `Link ${mr.mrNumber} to its MO first, at the top.` : !canIssue ? 'You raised or approved this requisition, so somebody else in the store issues it.' : cart.problemOf(rows, wayOf)?.text
+    // Only what has something on the list goes (28 Dec 2026): a material left untouched is simply not in this issue.
+    const going = goingRows(cart, rows, wayOf)
+    const wrong = needsMo
+      ? `Link ${mr.mrNumber} to its MO first, at the top.`
+      : !canIssue
+        ? 'You raised or approved this requisition, so somebody else in the store issues it.'
+        : !going.length
+          ? 'Nothing added yet: type a quantity, or tick or scan a sticker, for at least one material.'
+          : cart.problemOf(going, wayOf)?.text
     if (wrong) return setError(wrong)
-    const body = cart.body(rows, wayOf)
+    const body = cart.body(going, wayOf)
     setDrawing(true)
     try {
       const res = await api.post<{ data: MaterialIssuePrint }>(`/inventory/requisitions/${mr.id}/issue-all/preview`, { ...body, requestId: issueId.current })
-      preview.open({ sheet: res.data, body })
+      setSlip({ sheet: res.data, body })
+      setSaveError(null)
+      setStep('check')
     } catch (err) {
       // Issued already — its answer got lost on the way back: the issue itself answers with it.
       if (err instanceof ApiError && err.code === 'ALREADY_SAVED') return void saveAll(body)
@@ -340,9 +370,10 @@ export function ProcessDialog({
   /** Confirm & Save: the whole list in one save, exactly as previewed. */
   const saveAll = async (body: IssueAllBody) => {
     setError(null)
+    setSaveError(null)
     setSaving(true)
     try {
-      const res = await api.post<{ message?: string; data: { issued: Array<{ pkgId: string; left: number; newSticker: { id: string } | null }> } }>(`/inventory/requisitions/${mr.id}/issue-all`, {
+      const res = await api.post<{ message?: string; data: { stillOwed?: number; issued: Array<{ pkgId: string; left: number; newSticker: { id: string } | null }> } }>(`/inventory/requisitions/${mr.id}/issue-all`, {
         ...body,
         requestId: issueId.current,
       })
@@ -352,17 +383,21 @@ export function ProcessDialog({
       const issued = res.data?.issued ?? []
       const balance = issued.filter((x) => x.left > 0 && !x.newSticker).map((x) => x.pkgId)
       const fresh = issued.flatMap((x) => (x.newSticker ? [x.newSticker.id] : []))
-      setToPrint(balance.length || fresh.length ? { balance, fresh } : null)
+      const printing = balance.length || fresh.length ? { balance, fresh } : null
+      setToPrint(printing)
       // A typed hand-over's own lines, for its labels window; stickers already said which they were.
       const outward: OutwardRef | undefined = body.lines.length
         ? { type: 'MR', id: mr.id, q: body.lines.map((l) => `${l.lineId}:${l.issueQty}:${l.warehouseId}`).join(',') }
         : undefined
       cart.reset()
-      setNotice(message)
+      setSkipped(new Set())
+      setSlip(null)
+      setIssued({ message, toPrint: printing, allDone: (res.data?.stillOwed ?? 1) === 0 })
+      setStep('done')
       onDone(message, outward)
       await read()
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not issue. Nothing was issued; try again.')
+      setSaveError(err instanceof ApiError ? err.message : 'The connection was lost.')
       void read()
     } finally {
       setSaving(false)
@@ -1085,55 +1120,8 @@ export function ProcessDialog({
         ? 'Scan or select the stickered items; type how much of the others and press Review & Issue.'
         : 'Enter a quantity to issue.'
 
-  return (
-    <FormFrame
-      icon={current.icon}
-      title={mr.mrNumber}
-      subtitle={`${mr.department.name} asked for ${mr.lines.length} ${mr.lines.length === 1 ? 'item' : 'items'}${mo ? ` for ${mo.moNumber}` : ''}${mr.so ? ` · ${mr.so.customer.name}` : ''}`}
-      width="max-w-none"
-      sheet
-      primary={saveButton}
-      primaryInHeader={false}
-      footer={
-        <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>
-          Close
-        </button>
-      }
-      footerNote={
-        tab === 'issue' && data
-          ? (() => {
-              const what = cart.summary(rows, wayOf)
-              const stop = cart.problemOf(rows, wayOf)
-              return what && !stop ? `${what} will be issued when you press Review & Issue.` : (stop?.text ?? null)
-            })()
-          : check.problems[0] ??
-        (check.work.length
-          ? `${
-              check.work.length <= 2
-                ? check.work.map((w) => `${w.r.l.item.name}${itemShade(w.r.l.item) ? `, ${itemShade(w.r.l.item)}` : ''} (${fmt(w.v)} ${w.r.unit})`).join(' and ')
-                : `${check.work.length} items`
-            } will be ${tab === 'issue' ? 'issued' : tab === 'reserve' ? 'kept aside' : 'put on the indent'} when you press ${current.button}.`
-          : tab === 'issue'
-            ? nothingTyped
-            : 'Nothing changed yet.')
-      }
-      error={error}
-      onClose={onClose}
-      busy={saving}
-    >
-      {switcher}
-      {needsMo && mr.so && (
-        <LinkMoBox
-          mrId={mr.id}
-          mrNumber={mr.mrNumber}
-          so={mr.so}
-          onLinked={(m, message) => {
-            setLinkedMo(m)
-            setNotice(message)
-            onDone(message)
-          }}
-        />
-      )}
+  const summarySection = (
+    <>
       {/* What it is for, who has had a hand in it, and where it stands — one section, read top to
           bottom, rather than three boxes competing for the eye. */}
       <Section icon={ClipboardList} title="Requisition summary">
@@ -1215,6 +1203,342 @@ export function ProcessDialog({
           )
         })()}
       </Section>
+    </>
+  )
+  const historySection = (
+    <>
+      {/* What has happened so far, folded away. */}
+      {data && data.events.length > 0 && (
+        <div className="rounded-xl border border-border bg-card">
+          <button
+            type="button"
+            onClick={() => setShowHistory((x) => !x)}
+            aria-expanded={showHistory}
+            className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left hover:bg-secondary/40"
+          >
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-primary/20 bg-primary/10">
+              <History size={15} className="text-primary" />
+            </span>
+            <span className="text-[15px] font-semibold text-foreground">History</span>
+            <span className="text-xs font-normal text-muted-foreground">({data.events.length})</span>
+            {showHistory ? (
+              <ChevronUp size={15} className="ml-auto shrink-0 text-muted-foreground" />
+            ) : (
+              <ChevronDown size={15} className="ml-auto shrink-0 text-muted-foreground" />
+            )}
+          </button>
+          {showHistory && (
+            <ol className="space-y-1.5 border-t border-border px-4 py-3">
+              {data.events.map((e, i) => {
+                const what =
+                  e.action === 'CREATE'
+                    ? 'raised it'
+                    : e.action === 'APPROVE'
+                      ? 'approved it'
+                      : e.action === 'REJECT'
+                        ? 'refused it'
+                        : e.linkedMo
+                          ? `linked it to ${e.linkedMo}`
+                        : e.handedOver?.length
+                          ? `issued ${e.handedOver.join(', ')}`
+                          : e.reservedNow?.length
+                            ? `kept aside ${e.reservedNow.join(', ')}`
+                            : e.plan
+                              ? 'changed the indent'
+                              : e.closeReason
+                                ? `closed it: ${e.closeReason}`
+                                : 'updated it'
+                return (
+                  <li key={i} className="flex gap-3 text-xs">
+                    <span className="w-28 shrink-0 tabular-nums text-muted-foreground">{when(e.at)}</span>
+                    <span className="text-foreground">
+                      <b className="font-semibold">{e.who}</b> {what}
+                    </span>
+                  </li>
+                )
+              })}
+            </ol>
+          )}
+        </div>
+      )}
+    </>
+  )
+
+  // ─── The Issue tab: three steps (28 Dec 2026, the owner's designs) ───
+  // Read through a cast, so the other tabs' layout below keeps its own Issue-tab branches as they were.
+  const issueView = (tab as ProcessTab) === 'issue'
+  const materials = (n: number) => `${n} ${n === 1 ? 'material' : 'materials'}`
+  const going = issueView ? goingRows(cart, rows, wayOf) : []
+  /** The footer's line: the next material that still needs something, or what is ready. */
+  const nextNote = (() => {
+    if (!issueView || !data || step !== 'choose' || needsMo || !canIssue) return null
+    const left = (r: Row) => r3(r.owed - enteredOf(cart, r, wayOf(r)))
+    const open = rows.filter((r) => r.owed > 0 && r.free > 0 && !skipped.has(r.l.id))
+    const part = open.find((r) => cart.selected[r.l.id] && enteredOf(cart, r, wayOf(r)) > 0 && left(r) > 1e-9)
+    const todo = open.find((r) => enteredOf(cart, r, wayOf(r)) <= 0)
+    const n = part ?? todo
+    if (n) return `Next: ${n.l.item.name} needs ${fmt(left(n))} ${n.unit}`
+    return going.length ? `${materials(going.length)} ready to issue` : null
+  })()
+  const slipHref = `/print/material-issue/${mr.id}`
+  /** What is still owed once the slip goes: "MESSI 45.4 mtr". */
+  const stillNeeded = (() => {
+    if (!slip) return []
+    const goes = new Map<string, number>()
+    for (const x of slip.body.stickers) goes.set(x.lineId, (goes.get(x.lineId) ?? 0) + x.qty)
+    for (const x of slip.body.lines) goes.set(x.lineId, (goes.get(x.lineId) ?? 0) + x.issueQty)
+    return rows
+      .map((r) => ({ r, left: r3(r.owed - (goes.get(r.l.id) ?? 0)) }))
+      .filter((x) => x.left > 1e-9)
+      .map((x) => `${x.r.l.item.name} ${fmt(x.left)} ${x.r.unit}`)
+  })()
+  const issuePrimary =
+    step === 'done' ? (
+      <button type="button" className="btn-primary" onClick={onClose}>
+        Done
+      </button>
+    ) : (
+      <button type="button" className="btn-primary" onClick={() => void attemptAll()} disabled={saving || drawing || loading || !data} data-issue-check-slip>
+        {drawing ? <Loader2 size={15} className="animate-spin" /> : <current.icon size={15} />}
+        Check slip{going.length ? ` · ${materials(going.length)}` : ''}
+      </button>
+    )
+
+  if (issueView)
+    return (
+      <FormFrame
+        icon={current.icon}
+        title="Issue material"
+        subtitle={`${mr.mrNumber} · asked by ${mr.department.name} · ${materials(mr.lines.length)}${mo ? ` · ${mo.moNumber}` : ''}${mr.so ? ` · ${mr.so.customer.name}` : ''}`}
+        width="max-w-none"
+        sheet
+        headerExtra={<IssueStepper step={step} className="mr-3 hidden lg:flex" />}
+        primary={issuePrimary}
+        primaryInHeader={false}
+        primaryInFooter={step !== 'check'}
+        footerNote={step === 'check' ? 'Check the slip, then press Issue. Nothing has left the store yet.' : nextNote}
+        error={step === 'choose' ? error : null}
+        onClose={onClose}
+        busy={saving}
+      >
+        {switcher}
+        <IssueStepper step={step} className="lg:hidden" />
+        {needsMo && mr.so && (
+          <LinkMoBox
+            mrId={mr.id}
+            mrNumber={mr.mrNumber}
+            so={mr.so}
+            onLinked={(m, message) => {
+              setLinkedMo(m)
+              setNotice(message)
+              onDone(message)
+            }}
+          />
+        )}
+        {notice && step === 'choose' && (
+          <div className="flex items-start gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-sm text-foreground">
+            <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-emerald-600" />
+            <span className="min-w-0 flex-1">{notice}</span>
+          </div>
+        )}
+        {step === 'choose' && data && !needsMo && canIssue && mo && (
+          <MoMaterialWarning moNumber={mo.moNumber} out={moOut.filter((x) => rows.some((r) => r.owed > 0 && r.l.item.id === x.itemId))} about="jobWork" />
+        )}
+        {/* The MO no longer takes stock from the central pool by itself (completed, closed, a draft, or on hold). */}
+        {step === 'choose' && data?.mo && !data.mo.autoMoves && summary.pending > 0 && (
+          <div className="flex flex-wrap items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3" data-issue-mo-rule>
+            <AlertTriangle size={18} className="mt-0.5 shrink-0 text-amber-500" />
+            <div className="min-w-0 flex-1 text-sm text-foreground">
+              {data.mo.onHold ? (
+                <>
+                  <p className="font-semibold">
+                    {data.mo.moNumber} is on hold{data.mo.holdReason ? ` (${data.mo.holdReason})` : ''}.
+                  </p>
+                  <p className="text-muted-foreground">Nothing from the central pool goes to it until the MO is resumed. Stock already assigned to {data.mo.brand} can still be issued.</p>
+                </>
+              ) : (
+                <>
+                  <p className="font-semibold">
+                    {data.mo.moNumber} is {data.mo.words}, so stock from the central pool no longer goes to it by itself.
+                  </p>
+                  <p className="text-muted-foreground">
+                    Stock already assigned to {data.mo.brand} can be issued. For the rest, assign it to {data.mo.brand} in Brand Stock first (someone else approves it), then issue.
+                  </p>
+                </>
+              )}
+            </div>
+            {data.mo.onHold && mo ? (
+              <a href={`/production/orders?open=${mo.id}`} target="_blank" rel="noreferrer" className="btn-secondary h-9 shrink-0">
+                Open {data.mo.moNumber}
+              </a>
+            ) : (
+              <a href="/inventory/brand-stock" target="_blank" rel="noreferrer" className="btn-secondary h-9 shrink-0">
+                Open Brand Stock
+              </a>
+            )}
+          </div>
+        )}
+        {!data ? (
+          <IssueLoading />
+        ) : step === 'check' && slip ? (
+          <IssueCheck
+            sheet={slip.sheet}
+            count={new Set([...slip.body.stickers.map((x) => x.lineId), ...slip.body.lines.map((x) => x.lineId)]).size}
+            stillNeeded={stillNeeded}
+            busy={saving}
+            error={saveError}
+            onIssue={() => void saveAll(slip.body)}
+            onBack={() => {
+              setStep('choose')
+              setSaveError(null)
+            }}
+          />
+        ) : step === 'done' && issued ? (
+          <IssueDone
+            message={issued.message}
+            slipHref={slipHref}
+            toPrint={issued.toPrint}
+            allDone={issued.allDone}
+            count={rows.length}
+            department={mr.department.name}
+            onMore={() => {
+              setIssued(null)
+              setNotice(null)
+              setStep('choose')
+            }}
+          />
+        ) : summary.pending === 0 ? (
+          <IssueAllDone count={rows.length} department={mr.department.name} slipHref={slipHref} />
+        ) : (
+          <IssueChoose
+            mrId={mr.id}
+            rows={rows}
+            cart={cart}
+            byQuantity={byQuantity}
+            wayOf={wayOf}
+            waysOf={waysOf}
+            loose={loose}
+            canIssue={canIssue && !needsMo}
+            blockedWhy={needsMo ? `Link ${mr.mrNumber} to its MO at the top; then it is issued here as usual.` : 'You raised or approved this requisition, so somebody else in the store issues it.'}
+            active={activeLine ?? rows.find((r) => r.owed > 0 && r.free > 0)?.l.id ?? rows.find((r) => r.owed > 0)?.l.id ?? null}
+            onActive={setActiveLine}
+            phoneItem={phoneItem}
+            onPhoneItem={setPhoneItem}
+            skipped={skipped}
+            onSkip={skip}
+            onMakeStickers={(r, stock) =>
+              setLabelFor({
+                r,
+                stock,
+                target: {
+                  itemId: r.l.item.id,
+                  item: r.l.item.name,
+                  itemCode: r.l.item.code,
+                  designNo: r.l.item.designNo,
+                  color: r.l.item.color,
+                  styleId: r.l.item.styleId,
+                  unit: r.unit,
+                  warehouseId: stock.warehouseId,
+                  store: stock.store,
+                  ownership: r.theirs ? 'CUSTOMER_OWNED' : 'OWNED',
+                  ownerCustomerId: r.theirs ? (r.l.ownerCustomer?.id ?? null) : null,
+                  owner: r.theirs ? (r.l.ownerCustomer?.name ?? null) : null,
+                  // The lot it came in with: its stickers carry it, never a typed one.
+                  lotNo: stock.lotNo ?? null,
+                  lotLocked: !!stock.lotNo,
+                  packType: stock.packType,
+                  perPack: stock.perPack,
+                  max: stock.qty,
+                },
+              })
+            }
+            onReserve={() => {
+              setTab('reserve')
+              setError(null)
+            }}
+            onIndent={() => {
+              setTab('buy')
+              setError(null)
+            }}
+          />
+        )}
+        {/* The requisition's own facts and its history, folded away under the work. */}
+        {step === 'choose' && data && (
+          <details className="rounded-xl border border-border bg-card" data-issue-details>
+            <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-foreground">Requisition details and history</summary>
+            <div className="space-y-3 border-t border-border p-3">
+              {summarySection}
+              {historySection}
+            </div>
+          </details>
+        )}
+        {/* Stock with no sticker yet: its stickers made over this window, printed, and put on the line straight after. */}
+        {labelFor && (
+          <InwardStickers
+            targets={[labelFor.target]}
+            onClose={() => setLabelFor(null)}
+            onDone={(message) => {
+              const { r, stock } = labelFor
+              setLabelFor(null)
+              setNotice(message)
+              onDone(message)
+              void read().then(() => fillLine(mr.id, cart, r, [stock.warehouseId]))
+            }}
+          />
+        )}
+      </FormFrame>
+    )
+
+  return (
+    <FormFrame
+      icon={current.icon}
+      title={mr.mrNumber}
+      subtitle={`${mr.department.name} asked for ${mr.lines.length} ${mr.lines.length === 1 ? 'item' : 'items'}${mo ? ` for ${mo.moNumber}` : ''}${mr.so ? ` · ${mr.so.customer.name}` : ''}`}
+      width="max-w-none"
+      sheet
+      primary={saveButton}
+      primaryInHeader={false}
+      footer={
+        <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>
+          Close
+        </button>
+      }
+      footerNote={
+        tab === 'issue' && data
+          ? (() => {
+              const what = cart.summary(rows, wayOf)
+              const stop = cart.problemOf(rows, wayOf)
+              return what && !stop ? `${what} will be issued when you press Review & Issue.` : (stop?.text ?? null)
+            })()
+          : check.problems[0] ??
+        (check.work.length
+          ? `${
+              check.work.length <= 2
+                ? check.work.map((w) => `${w.r.l.item.name}${itemShade(w.r.l.item) ? `, ${itemShade(w.r.l.item)}` : ''} (${fmt(w.v)} ${w.r.unit})`).join(' and ')
+                : `${check.work.length} items`
+            } will be ${tab === 'issue' ? 'issued' : tab === 'reserve' ? 'kept aside' : 'put on the indent'} when you press ${current.button}.`
+          : tab === 'issue'
+            ? nothingTyped
+            : 'Nothing changed yet.')
+      }
+      error={error}
+      onClose={onClose}
+      busy={saving}
+    >
+      {switcher}
+      {needsMo && mr.so && (
+        <LinkMoBox
+          mrId={mr.id}
+          mrNumber={mr.mrNumber}
+          so={mr.so}
+          onLinked={(m, message) => {
+            setLinkedMo(m)
+            setNotice(message)
+            onDone(message)
+          }}
+        />
+      )}
+      {summarySection}
 
       {/* The work: three forms, one tab each, heading the items they act on. */}
       <div className="rounded-xl border border-border bg-card">
@@ -1516,70 +1840,7 @@ export function ProcessDialog({
         </p>
       </div>
 
-      {/* What has happened so far, folded away. */}
-      {data && data.events.length > 0 && (
-        <div className="rounded-xl border border-border bg-card">
-          <button
-            type="button"
-            onClick={() => setShowHistory((x) => !x)}
-            aria-expanded={showHistory}
-            className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left hover:bg-secondary/40"
-          >
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-primary/20 bg-primary/10">
-              <History size={15} className="text-primary" />
-            </span>
-            <span className="text-[15px] font-semibold text-foreground">History</span>
-            <span className="text-xs font-normal text-muted-foreground">({data.events.length})</span>
-            {showHistory ? (
-              <ChevronUp size={15} className="ml-auto shrink-0 text-muted-foreground" />
-            ) : (
-              <ChevronDown size={15} className="ml-auto shrink-0 text-muted-foreground" />
-            )}
-          </button>
-          {showHistory && (
-            <ol className="space-y-1.5 border-t border-border px-4 py-3">
-              {data.events.map((e, i) => {
-                const what =
-                  e.action === 'CREATE'
-                    ? 'raised it'
-                    : e.action === 'APPROVE'
-                      ? 'approved it'
-                      : e.action === 'REJECT'
-                        ? 'refused it'
-                        : e.linkedMo
-                          ? `linked it to ${e.linkedMo}`
-                        : e.handedOver?.length
-                          ? `issued ${e.handedOver.join(', ')}`
-                          : e.reservedNow?.length
-                            ? `kept aside ${e.reservedNow.join(', ')}`
-                            : e.plan
-                              ? 'changed the indent'
-                              : e.closeReason
-                                ? `closed it: ${e.closeReason}`
-                                : 'updated it'
-                return (
-                  <li key={i} className="flex gap-3 text-xs">
-                    <span className="w-28 shrink-0 tabular-nums text-muted-foreground">{when(e.at)}</span>
-                    <span className="text-foreground">
-                      <b className="font-semibold">{e.who}</b> {what}
-                    </span>
-                  </li>
-                )
-              })}
-            </ol>
-          )}
-        </div>
-      )}
-      <PreviewConfirmDialog
-        preview={preview}
-        docName="Material Issue Slip"
-        docType="MR"
-        number={mr.mrNumber}
-        actionNote="Hands the material over: it leaves the store now."
-        onConfirm={(a) => saveAll(a.body)}
-      >
-        {(_header, a) => <MaterialIssueDocument data={a.sheet} />}
-      </PreviewConfirmDialog>
+      {historySection}
       {/* Stock with no sticker yet: its stickers made over this window (26 Dec 2026, the owner), printed,
           and put on the line straight after, oldest first. */}
       {labelFor && (
