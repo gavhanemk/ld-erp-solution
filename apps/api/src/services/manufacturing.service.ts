@@ -1,4 +1,5 @@
 import type { MOStatus, Prisma, PrismaClient } from '@prisma/client'
+import { categoryWords, guessProcess, type ProcessOption } from './processGuess.service'
 import { offeredStock, issuingStore } from './availability.service'
 import { qtyPlaces, roundUpToPlaces } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
@@ -248,7 +249,16 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       customerId: true,
       customer: { select: { name: true } },
       so: { select: { id: true, soNumber: true, customerId: true, isJobWork: true, customer: { select: { name: true } } } },
-      steps: { select: { id: true, kind: true, departmentId: true, sequence: true, sizeChanges: { where: { undoneAt: null }, select: { id: true }, take: 1 } } },
+      steps: {
+        select: {
+          id: true,
+          kind: true,
+          departmentId: true,
+          sequence: true,
+          sizeChanges: { where: { undoneAt: null }, select: { id: true }, take: 1 },
+          operation: { select: { id: true, name: true, kind: true, department: { select: { id: true, name: true } } } },
+        },
+      },
       lines: {
         select: {
           id: true,
@@ -312,6 +322,19 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
         const used = !!s && (s.sequence > at || (s.sequence === at && s.kind === 'CUTTING'))
         return used ? t + o.qty : t
       }, 0)
+  }
+
+  // A BOM line naming no department (29 Dec 2026): the process chosen for it on the order, else the one the screen
+  // guesses for it — the department it is counted for below, never cutting by default.
+  const stepProcesses: ProcessOption[] = [
+    ...new Map([...mo.steps].sort((a, b) => a.sequence - b.sequence).filter((s) => s.operation.kind !== 'QC').map((s) => [s.operation.id, s.operation])).values(),
+  ]
+  const chosenEarly = await db.moMaterialProcess.findMany({ where: { moId: mo.id, bomDepartmentId: '' }, select: { itemId: true, operationId: true } })
+  const deptFor = (b: { department: { id: string; name: string } | null; componentItem: { id: string; name: string; type: string; category: { name: string; parent: { name: string } | null } | null } }) => {
+    if (b.department) return b.department
+    const chosenOp = chosenEarly.find((c) => c.itemId === b.componentItem.id)?.operationId
+    const op = chosenOp ?? guessProcess({ item: { name: b.componentItem.name, type: b.componentItem.type, category: categoryWords(b.componentItem.category) }, department: null }, stepProcesses)
+    return stepProcesses.find((p) => p.id === op)?.department ?? null
   }
 
   // Job work from its sales order or the MO itself: whose material it is made from.
@@ -387,12 +410,14 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       // and whatever Cutting draws, was used before any size changed, in the
       // sizes planned, so it stays on the plan. A material the same for every
       // size comes to the same total either way.
-      const cutBefore = isFabric || /cutting/i.test(b.department?.name ?? '') || (!!b.department && (firstStepOf.get(b.department.id) ?? Infinity) < jumpAt)
+      // The department it is used by: the BOM's, else the process chosen or guessed for it.
+      const usedAt = deptFor(b)
+      const cutBefore = isFabric || /cutting/i.test(usedAt?.name ?? '') || (!!usedAt && (firstStepOf.get(usedAt.id) ?? Infinity) < jumpAt)
       const counts = b.sizes.length && !cutBefore ? revised : line.sizes
       // Less the opening pieces that have used this material already.
       const required = line.sizes.length
-        ? counts.reduce((s, sz) => s + Math.max(0, sz.qty - usedBy(line.id, sz.sizeId, b.department)) * (bySize.get(sz.sizeId) ?? Number(b.effectiveQty)), 0)
-        : Math.max(0, line.totalQty - usedBy(line.id, undefined, b.department)) * Number(b.effectiveQty)
+        ? counts.reduce((s, sz) => s + Math.max(0, sz.qty - usedBy(line.id, sz.sizeId, usedAt)) * (bySize.get(sz.sizeId) ?? Number(b.effectiveQty)), 0)
+        : Math.max(0, line.totalQty - usedBy(line.id, undefined, usedAt)) * Number(b.effectiveQty)
       const baseKey = `${b.componentItem.id}|${b.department?.id ?? ''}`
       const byDefault = !!orderCustomer && (b.customerSupplied || (!!jobWorkFor && (supplied.has(b.componentItem.id) || isFabric)))
       const theirs = !!orderCustomer && (opts.swap?.has(baseKey) ? !byDefault : byDefault)
@@ -528,9 +553,11 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       : Promise.resolve([]),
     db.warehouse.findMany({ where: { isActive: true, ...issuingStore }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     db.materialRequisitionLine.findMany({
-      // A refused material is not asked for (29 Dec 2026): it shows again as still to ask for.
-      where: { approval: { not: 'REJECTED' }, mr: { moId: mo.id, status: { not: 'REJECTED' } } },
+      // Every line, refused ones too (29 Dec 2026): a refused material is not counted as asked — it shows again as
+      // still to ask for — and the screen says it was refused.
+      where: { mr: { moId: mo.id } },
       select: {
+        approval: true,
         itemId: true,
         ownership: true,
         ownerCustomerId: true,
@@ -538,7 +565,7 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
         issuedQty: true,
         returnedQty: true,
         styleId: true,
-        mr: { select: { id: true, mrNumber: true, departmentId: true, closedAt: true } },
+        mr: { select: { id: true, mrNumber: true, departmentId: true, closedAt: true, status: true } },
       },
     }),
     // Held on the racks for anything but this order's own requisitions: not free for it.
@@ -625,7 +652,7 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
     const mk = `${r.item.id}|${r.ownership}|${r.ownerCustomerId ?? ''}`
     const single = rowsOf.get(mk) === 1
     const sharedByStyle = (stylesOf.get(mk)?.size ?? 0) > 1
-    const mine = asked.filter(
+    const mineAll = asked.filter(
       (a) =>
         a.itemId === r.item.id &&
         a.ownership === r.ownership &&
@@ -633,6 +660,11 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
         (single || a.mr.departmentId === (r.department?.id ?? null) || (!!choice && a.mr.departmentId === choice.department.id)) &&
         (!sharedByStyle || a.styleId === r.styleId),
     )
+    // Refused (the line, or its whole requisition): not asked; said apart.
+    const refusedOf = (a: (typeof mineAll)[number]) => a.approval === 'REJECTED' || a.mr.status === 'REJECTED'
+    const mine = mineAll.filter((a) => !refusedOf(a))
+    const waitingApproval = round3(mine.filter((a) => a.approval === 'PENDING' && !a.mr.closedAt).reduce((s, a) => s + Number(a.requestedQty), 0))
+    const refused = round3(mineAll.filter(refusedOf).reduce((s, a) => s + Number(a.requestedQty), 0))
     // A requisition closed part issued counts at what was issued; an open one at what was asked.
     const requested = round3(mine.reduce((s, a) => s + Number(a.mr.closedAt ? a.issuedQty : a.requestedQty), 0))
     // Issued less what came back from the floor unused.
@@ -672,6 +704,10 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       inStock,
       claimedElsewhere,
       requested,
+      /** Of what is asked, still waiting for approval (29 Dec 2026: a status on each material). */
+      waitingApproval,
+      /** Asked for and refused: not counted as asked, so it can be asked for again. */
+      refused,
       toRequest,
       short: round3(Math.max(0, toRequest - inStock)),
       /** Not needed on this order: why, who and when (29 Dec 2026). It asks for nothing more. */

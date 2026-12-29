@@ -171,6 +171,9 @@ interface PlanRow {
   mrs?: Array<{ id: string; mrNumber: string; open: boolean }>
   /** Not needed on this order (29 Dec 2026): why, who and when. It asks for nothing more. */
   notNeeded?: { reason: string; by: string | null; at: string } | null
+  /** Of what is asked, still waiting for approval; and what was refused (not counted as asked). */
+  waitingApproval?: number
+  refused?: number
 }
 
 interface MaterialPlan {
@@ -522,7 +525,9 @@ export function ManufacturingOrderDetailDialog({
         ? null
         : chosen.length === 0
           ? planRows.length > 0 && planRows.every((r) => r.toRequest <= 0)
-            ? 'Everything this order needs has already been asked for: see Requisitions below. More than planned is asked for in Inventory → Requisitions.'
+            ? planRows.some((r) => r.requested > 0)
+              ? 'Everything this order needs has already been asked for: see Requisition status. More than planned is asked for in Inventory → Requisitions.'
+              : 'Nothing more is needed from the store for this order: its pieces have used their materials already.'
             : firstTicked
               ? `Type how much to ask for under Ask now for ${firstTicked.item.code}.`
               : 'Tick the materials to ask for, or tick the box at the top for all of them.'
@@ -1177,8 +1182,14 @@ export function ManufacturingOrderDetailDialog({
                                                         {r.notNeeded.by ? ` — ${r.notNeeded.by}` : ''}, {formatDate(r.notNeeded.at)}
                                                       </span>
                                                       {live && mayDrop && (
-                                                        <button type="button" className="text-primary font-medium hover:underline" onClick={() => void neededAgain(r)} data-needed-again={r.item.code}>
-                                                          Needed again
+                                                        <button
+                                                          type="button"
+                                                          className="border-border bg-card text-foreground hover:border-primary hover:text-primary inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium no-underline transition-colors"
+                                                          onClick={() => void neededAgain(r)}
+                                                          title="The order asks for it again; raise its requisition from this table"
+                                                          data-needed-again={r.item.code}
+                                                        >
+                                                          <Undo2 size={12} className="shrink-0" /> Needed again
                                                         </button>
                                                       )}
                                                     </div>
@@ -1252,7 +1263,14 @@ export function ManufacturingOrderDetailDialog({
                                                     </span>
                                                   )}
                                                 </td>
-                                                <td className="text-right text-xs tabular-nums">{r.requested > 0 ? qty(r.requested) : '—'}</td>
+                                                <td className="text-right text-xs tabular-nums">
+                                                  {r.requested > 0 ? qty(r.requested) : '—'}
+                                                  {(r.waitingApproval ?? 0) > 0 && (
+                                                    <div className="warn-text text-[10px]" title="Asked for, not approved yet">
+                                                      {qty(r.waitingApproval!)} waiting approval
+                                                    </div>
+                                                  )}
+                                                </td>
                                                 <td className={`text-right text-xs tabular-nums ${r.issued > 0 && r.issued >= r.required - 1e-9 ? 'text-primary' : ''}`} title={r.required > 0 ? `${Math.round((r.issued / r.required) * 100)}% of what is needed` : undefined}>
                                                   {r.issued > 0 ? qty(r.issued) : '—'}
                                                 </td>
@@ -1276,6 +1294,11 @@ export function ManufacturingOrderDetailDialog({
                                                         />
                                                       ) : null}
                                                       {r.toRequest > 0 && <QtyProblem className="w-28 text-left" text={askProblem(r, a?.qty)} />}
+                                                      {r.toRequest > 0 && (r.refused ?? 0) > 0 && (
+                                                        <p className="mt-0.5 w-28 text-left text-[10px] font-medium text-red-500" data-refused-note>
+                                                          {qty(r.refused!)} refused earlier — ask again
+                                                        </p>
+                                                      )}
                                                       {r.toRequest > 0 ? null : r.notNeeded ? (
                                                         <span className="text-muted-foreground text-xs">Not needed</span>
                                                       ) : (
@@ -1664,8 +1687,21 @@ function IssueStatus({ r }: { r: PlanRow }) {
   const q = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
   const mr = r.mrs?.find((m) => m.open) ?? r.mrs?.[0]
   const all = r.issued >= r.requested - 1e-9 && r.requested > 0
-  const text = all ? 'Fully issued' : r.issued > 1e-9 ? `Partially issued: ${q(r.issued)} of ${q(r.requested)}` : 'Pending'
-  const cls = all ? 'text-emerald-600' : 'warn-text'
+  // Where it stands with approval and the store (29 Dec 2026: a status on each material); nothing asked, nothing to say.
+  const waiting = (r.waitingApproval ?? 0) > 1e-9
+  const text =
+    r.requested <= 0
+      ? 'Nothing needed'
+      : all
+        ? 'Fully issued'
+        : waiting
+          ? r.issued > 1e-9
+            ? `Part issued · ${q(r.waitingApproval!)} waiting approval`
+            : 'Waiting for approval'
+          : r.issued > 1e-9
+            ? `Partially issued: ${q(r.issued)} of ${q(r.requested)}`
+            : 'Approved · to issue'
+  const cls = r.requested <= 0 ? 'text-muted-foreground' : all ? 'text-emerald-600' : waiting ? 'warn-text' : 'text-primary'
   return mr ? (
     <a href={`/inventory/requisitions?open=${encodeURIComponent(mr.id)}`} className={`${cls} text-xs font-medium underline-offset-2 hover:underline`} title={`Open ${mr.mrNumber}`} data-issue-status>
       {text}

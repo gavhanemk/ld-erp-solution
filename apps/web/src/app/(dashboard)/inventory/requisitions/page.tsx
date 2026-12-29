@@ -1090,7 +1090,7 @@ function RequisitionsScreen() {
                 onClick={() => setOrderBulk({ action: 'issue', mrs: forIssue })}
                 title="Everything ready to issue across this order's requisitions, in one table"
               >
-                <PackageCheck size={13} /> Issue in stock ({forIssue.length})
+                <PackageCheck size={13} /> Bulk issue ({forIssue.length})
               </button>
             )}
             {forIndent.length > 1 && (
@@ -1100,7 +1100,7 @@ function RequisitionsScreen() {
                 onClick={() => setOrderBulk({ action: 'indent', mrs: forIndent })}
                 title="Every short material across this order's requisitions, in one table"
               >
-                <ShoppingCart size={13} /> Bulk purchase indent ({forIndent.length})
+                <ShoppingCart size={13} /> Bulk purchase ({forIndent.length})
               </button>
             )}
           </span>
@@ -1379,19 +1379,27 @@ function RequisitionsScreen() {
                 <ThumbsUp size={13} /> Approve {together.approve.length}
               </button>
             )}
-            {together.indent.length > 0 && (
+            {/* Always there (29 Dec 2026, the owner: "restore Bulk Issue and Bulk Purchase"): with nothing to act on, each opens and says so. */}
+            {can('inventory', 'edit') && (
+              <button
+                type="button"
+                className="btn-secondary h-8 px-3 text-xs"
+                onClick={() => setBulk('issue')}
+                title="Everything ready to issue across the requisitions shown, in one table — tick and issue in one go"
+                data-bulk-issue
+              >
+                <PackageCheck size={13} /> Bulk issue ({together.issue.length})
+              </button>
+            )}
+            {can('inventory', 'edit') && (
               <button
                 type="button"
                 className="btn-secondary h-8 px-3 text-xs"
                 onClick={() => setBulk('indent')}
-                title="Every short material across these requisitions, in one table — tick what to buy and save it in one go"
+                title="Every short material across the requisitions shown, in one table — tick what to buy and save it in one go"
+                data-bulk-purchase
               >
-                <ShoppingCart size={13} /> Bulk purchase indent ({together.indent.length})
-              </button>
-            )}
-            {together.issue.length > 0 && (
-              <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => setBulk('issue')} title="Several at once, from the list shown">
-                <PackageCheck size={13} /> Issue in stock ({together.issue.length})
+                <ShoppingCart size={13} /> Bulk purchase ({together.indent.length})
               </button>
             )}
             <span className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">

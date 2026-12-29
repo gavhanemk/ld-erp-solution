@@ -23,6 +23,9 @@ export function stickerLink(address: string | null | undefined, code: string): s
  */
 export function codeFromScan(text: string): string {
   let s = text.trim()
+  // The phone's issue QR (29 Dec 2026): kept whole, as the page it opens, so a scanner of ours can open it too.
+  const list = issueListPath(s)
+  if (list) return list
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s) && !s.startsWith(STICKER_PATH)) return s
   s = s.split(/[?#]/)[0]
   const at = s.lastIndexOf(STICKER_PATH)
@@ -34,6 +37,19 @@ export function codeFromScan(text: string): string {
     }
   }
   return (s.split('/').filter(Boolean).pop() ?? s).trim()
+}
+
+/**
+ * The page a phone's issue QR opens (`<address>/inventory/issue-pick?mr=…&p=…`), from a scan of it — so Google
+ * Lens, a QR scanner and the ERP's own Scan screen all reach the same list. Null for anything else.
+ */
+export function issueListPath(text: string): string | null {
+  const m = text.trim().match(/(?:^|\/)inventory\/issue-pick\?([^#\s]*)/)
+  if (!m) return null
+  const q = new URLSearchParams(m[1])
+  const mr = q.get('mr')
+  const p = q.get('p')
+  return mr && p ? `/inventory/issue-pick?mr=${encodeURIComponent(mr)}&p=${encodeURIComponent(p)}` : null
 }
 
 /** The in-app page a code opens: `/s/<code>`. */

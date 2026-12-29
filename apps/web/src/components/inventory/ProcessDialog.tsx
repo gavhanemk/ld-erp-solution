@@ -2,7 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  AlertTriangle, ChevronDown, ChevronRight, ChevronUp, History, Loader2, Lock, Package, PackageCheck, ScanLine, ShoppingCart, CheckCircle2, Warehouse, ShoppingBag,
+  AlertTriangle, ChevronDown, ChevronRight, ChevronUp, History, Loader2, Lock, Package, PackageCheck, ScanLine, ShoppingCart, CheckCircle2, Warehouse, ShoppingBag, Smartphone,
   FileText, CircleAlert, ClipboardList, type LucideIcon,
   Clock,
 } from 'lucide-react'
@@ -23,8 +23,12 @@ import { isAdminRole } from '@/lib/access'
 import { itemShade } from '@/lib/items'
 import type { MaterialIssuePrint } from '@/components/print/docs/MaterialIssueDocument'
 import { IssueAllDone, IssueCheck, IssueChoose, IssueDone, IssueLoading, IssueStepper, enteredOf, goingRows, type IssueStep } from './IssueSteps'
+import { IssuePhoneQr } from './IssuePhoneQr'
+import { pickLinkFor } from './issuePickLink'
 import { MoMaterialWarning, useMoMaterialOut } from './MoMaterialWarning'
 import { Section } from '@/components/purchase/Section'
+import { SidePanel } from '@/components/ui/SidePanel'
+import { IssueListsBlock } from './IssueListsBlock'
 
 /**
  * Working on an approved requisition: three forms in one window, one tab each.
@@ -91,9 +95,9 @@ const TABS: Array<{ key: ProcessTab; label: string; short: string; icon: LucideI
 ]
 
 /** One fact about the requisition: a small label, its value, and a line under it. Never cut short. */
-function Fact({ label, children, sub, bad }: { label: string; children: ReactNode; sub?: ReactNode; bad?: boolean }) {
+function Fact({ label, children, sub, bad, flat = false }: { label: string; children: ReactNode; sub?: ReactNode; bad?: boolean; flat?: boolean }) {
   return (
-    <div className="min-w-0 px-0 lg:px-4 lg:first:pl-0">
+    <div className={`min-w-0 ${flat ? '' : 'px-0 lg:px-4 lg:first:pl-0'}`}>
       <div className="text-xs text-muted-foreground">{label}</div>
       <div className={`mt-0.5 break-words font-semibold ${bad ? 'text-red-500' : 'text-foreground'}`}>{children}</div>
       {sub && <div className="break-words text-sm text-muted-foreground">{sub}</div>}
@@ -126,6 +130,17 @@ export function ProcessDialog({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  /** The issue QR open on the desk (29 Dec 2026): the list, packed into the link the phone opens. */
+  /** The phone's list being kept on the server, before its QR shows. */
+  const [makingList, setMakingList] = useState(false)
+  const [phoneQr, setPhoneQr] = useState<{
+    url: string
+    listRef: string
+    packages: number
+    materials: number
+    stickers: Array<{ code: string; qr?: string; number: string; item: string; qty: number; unit: string; scanned: boolean; store: string }>
+    loose: Array<{ item: string; qty: number; unit: string }>
+  } | null>(null)
   /**
    * The Issue tab's list (26 Dec 2026, the owner: "scan, then confirm once"):
    * stickers scanned or picked, and typed quantities, issued together.
@@ -159,6 +174,8 @@ export function ProcessDialog({
   const [qty, setQty] = useState<Record<ProcessTab, Record<string, string>>>({ issue: {}, reserve: {}, buy: {} })
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [showHistory, setShowHistory] = useState(false)
+  /** The requisition's facts and history, opened from the window's top (29 Dec 2026, the owner: folded at the bottom, nobody found them). */
+  const [showDetails, setShowDetails] = useState(false)
 
   const me = currentUser()
   // Raised, approved and issued by three people; the Admin may do all three.
@@ -223,9 +240,9 @@ export function ProcessDialog({
   }
   /** How an item goes: the way chosen on its row, else the first its category allows. */
   const wayOf = (r: Row): IssueWay => {
-    const ways = waysOf(r)
-    const chosen = cart.way[r.l.id]
-    return chosen && ways.includes(chosen) ? chosen : ways[0]
+    // Stickers in store, or an item issued by scanning: by its stickers (scanned, picked, or added without scanning).
+    if (r.stores.some((s) => s.packN > 0 && s.free > 0) || bySticker.has(r.l.id)) return 'sticker'
+    return 'qty'
   }
 
   // When an issue here was last saved: a change the next look finds just after is its own, not a phone's.
@@ -1138,13 +1155,9 @@ export function ProcessDialog({
         ? 'Scan or select the stickered items; type how much of the others and press Review & Issue.'
         : 'Enter a quantity to issue.'
 
-  const summarySection = (
+  const facts = (flat: boolean) => (
     <>
-      {/* What it is for, who has had a hand in it, and where it stands — one section, read top to
-          bottom, rather than three boxes competing for the eye. */}
-      <Section icon={ClipboardList} title="Requisition summary">
-        <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-3 lg:grid-cols-7 lg:gap-x-0 lg:divide-x lg:divide-border">
-          <Fact label="For order" sub={mr.so?.customer.name}>
+          <Fact flat={flat} label="For order" sub={mr.so?.customer.name}>
             {mr.so ? (
               <a href={`/sales/orders?q=${encodeURIComponent(mr.so.soNumber)}`} target="_blank" rel="noreferrer" className="font-mono text-primary hover:underline">
                 {mr.so.soNumber}
@@ -1153,7 +1166,7 @@ export function ProcessDialog({
               'No sales order'
             )}
           </Fact>
-          <Fact label="Manufacturing order" sub={shared.style ? `style ${shared.style}` : null}>
+          <Fact flat={flat} label="Manufacturing order" sub={shared.style ? `style ${shared.style}` : null}>
             {mo ? (
               <a href={`/production/orders?open=${mo.id}`} target="_blank" rel="noreferrer" className="font-mono text-primary hover:underline">
                 {mo.moNumber}
@@ -1163,28 +1176,25 @@ export function ProcessDialog({
             )}
           </Fact>
           <Fact
+            flat={flat}
             label="Department asking"
             sub={shared.purpose && shared.purpose.toLowerCase() !== mr.department.name.toLowerCase() ? forText(shared.purpose) : null}
           >
             {mr.department.name}
           </Fact>
-          <Fact label="From store">{shared.store ?? 'Different stores — see each item'}</Fact>
-          <Fact label="Raised by" sub={formatDate(mr.requestDate)}>
+          <Fact flat={flat} label="From store">{shared.store ?? 'Different stores — see each item'}</Fact>
+          <Fact flat={flat} label="Raised by" sub={formatDate(mr.requestDate)}>
             {mr.raisedBy?.name ?? '—'}
           </Fact>
-          <Fact label="Approved by">{mr.approvedBy?.name ?? 'Not yet'}</Fact>
-          <Fact label="Needed by" sub={dueIn} bad={late}>
+          <Fact flat={flat} label="Approved by">{mr.approvedBy?.name ?? 'Not yet'}</Fact>
+          <Fact flat={flat} label="Needed by" sub={dueIn} bad={late}>
             {mr.requiredDate ? formatDate(mr.requiredDate) : 'Not given'}
           </Fact>
-        </div>
-        {note && (
-          <p className="mt-3 border-t border-border pt-2 text-sm">
-            <span className="text-muted-foreground">Note: </span>
-            <span className="text-foreground">{note}</span>
-          </p>
-        )}
-        {/* Where it stands, in one line (26 Dec 2026, the owner: one progress line, not five boxes). */}
-        {data && (() => {
+    </>
+  )
+  // Where it stands, in one line (26 Dec 2026, the owner: one progress line, not five boxes).
+  const progressLine = data
+    ? (() => {
           const live = rows.filter((r) => r.owed > 0)
           const needsStickers = live.filter((r) => loose.some((x) => x.lineId === r.l.id) && !r.stores.some((s) => s.packN > 0 && s.free > 0)).length
           const short = live.filter((r) => r.free + 1e-9 < r.owed).length
@@ -1197,7 +1207,7 @@ export function ProcessDialog({
             { n: summary.done, text: 'issued in full', dot: 'bg-primary' },
           ]
           return (
-            <div className="mt-4 border-t border-border pt-3">
+            <>
               <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm">
                 {bits
                   .filter((b, i) => i === 0 || b.n > 0)
@@ -1217,12 +1227,45 @@ export function ProcessDialog({
               <div className="mt-2 h-1 overflow-hidden rounded-full bg-secondary" aria-hidden>
                 <div className="h-full bg-emerald-500" style={{ width: `${Math.min(100, Math.round(bar * 100))}%` }} />
               </div>
-            </div>
+            </>
           )
-        })()}
+        })()
+    : null
+  const summarySection = (
+    <>
+      {/* What it is for, who has had a hand in it, and where it stands — one section, read top to
+          bottom, rather than three boxes competing for the eye. */}
+      <Section icon={ClipboardList} title="Requisition summary">
+        <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-3 lg:grid-cols-7 lg:gap-x-0 lg:divide-x lg:divide-border">{facts(false)}</div>
+        {note && (
+          <p className="mt-3 border-t border-border pt-2 text-sm">
+            <span className="text-muted-foreground">Note: </span>
+            <span className="text-foreground">{note}</span>
+          </p>
+        )}
+        {progressLine && <div className="mt-4 border-t border-border pt-3">{progressLine}</div>}
       </Section>
     </>
   )
+  type MrEvent = NonNullable<typeof data>['events'][number]
+  const eventWhat = (e: MrEvent) =>
+    e.action === 'CREATE'
+      ? 'raised it'
+      : e.action === 'APPROVE'
+        ? 'approved it'
+        : e.action === 'REJECT'
+          ? 'refused it'
+          : e.linkedMo
+            ? `linked it to ${e.linkedMo}`
+            : e.handedOver?.length
+              ? `issued ${e.handedOver.join(', ')}`
+              : e.reservedNow?.length
+                ? `kept aside ${e.reservedNow.join(', ')}`
+                : e.plan
+                  ? 'changed the indent'
+                  : e.closeReason
+                    ? `closed it: ${e.closeReason}`
+                    : 'updated it'
   const historySection = (
     <>
       {/* What has happened so far, folded away. */}
@@ -1248,24 +1291,7 @@ export function ProcessDialog({
           {showHistory && (
             <ol className="space-y-1.5 border-t border-border px-4 py-3">
               {data.events.map((e, i) => {
-                const what =
-                  e.action === 'CREATE'
-                    ? 'raised it'
-                    : e.action === 'APPROVE'
-                      ? 'approved it'
-                      : e.action === 'REJECT'
-                        ? 'refused it'
-                        : e.linkedMo
-                          ? `linked it to ${e.linkedMo}`
-                        : e.handedOver?.length
-                          ? `issued ${e.handedOver.join(', ')}`
-                          : e.reservedNow?.length
-                            ? `kept aside ${e.reservedNow.join(', ')}`
-                            : e.plan
-                              ? 'changed the indent'
-                              : e.closeReason
-                                ? `closed it: ${e.closeReason}`
-                                : 'updated it'
+                const what = eventWhat(e)
                 return (
                   <li key={i} className="flex gap-3 text-xs">
                     <span className="w-28 shrink-0 tabular-nums text-muted-foreground">{when(e.at)}</span>
@@ -1280,6 +1306,74 @@ export function ProcessDialog({
         </div>
       )}
     </>
+  )
+
+  const panelBlock = (title: string, body: ReactNode) => (
+    <section className="border-border border-b px-4 py-4 last:border-b-0">
+      <h4 className="text-muted-foreground mb-3 text-[11px] font-semibold uppercase tracking-wide">{title}</h4>
+      {body}
+    </section>
+  )
+  const detailsPanel = showDetails && data && (
+    <SidePanel icon={ClipboardList} title="Requisition details" subtitle={`${mr.mrNumber} · ${mr.department.name}`} onClose={() => setShowDetails(false)} data-issue-details>
+      {panelBlock('Summary', <div className="grid grid-cols-2 gap-x-4 gap-y-3.5 text-sm">{facts(true)}</div>)}
+      {note && panelBlock('Note', <p className="text-foreground text-sm">{note}</p>)}
+      {progressLine && panelBlock('Where it stands', progressLine)}
+      {panelBlock(`Phone issue lists (${data.issueLists?.length ?? 0})`, <IssueListsBlock lists={data.issueLists ?? []} />)}
+      {panelBlock(
+        `History (${data.events.length})`,
+        data.events.length ? (
+          <ol className="border-border relative ml-1.5 space-y-3 border-l pl-4">
+            {data.events.map((e, i) => (
+              <li key={i} className="relative">
+                <span className="bg-primary ring-card absolute -left-[21px] top-1.5 h-2 w-2 rounded-full ring-4" aria-hidden />
+                <p className="text-foreground text-sm">
+                  <b className="font-semibold">{e.who}</b> {eventWhat(e)}
+                </p>
+                <p className="text-muted-foreground text-xs tabular-nums">{when(e.at)}</p>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="text-muted-foreground text-sm">Nothing yet.</p>
+        ),
+      )}
+    </SidePanel>
+  )
+
+  // The window's three screens, at its top (29 Dec 2026, the owner: "move Not enough in store? Reserve stock, Raise
+  // indent to the top as separate toggleable screens"): the same tabs on each, so any one is a press away.
+  const screenTabs = (
+    <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="What to do with this requisition" data-screen-tabs>
+      {TABS.map((t, i) => {
+        const count = !data ? 0 : t.key === 'issue' ? summary.ready : t.key === 'buy' ? summary.toBuy : 0
+        const on = tab === t.key
+        return (
+          <Fragment key={t.key}>
+            {i === 1 && <span className="text-muted-foreground ml-1 text-sm sm:ml-3">Not enough in store?</span>}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={on}
+              onClick={() => {
+                setTab(t.key)
+                setError(null)
+              }}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-sm font-medium transition-colors ${
+                on ? 'border-primary bg-primary/10 text-primary' : 'border-border bg-card text-foreground hover:border-primary/50'
+              }`}
+              data-screen-tab={t.key}
+            >
+              <t.icon size={15} className="shrink-0" />
+              {t.label}
+              {count > 0 && (
+                <span className={`rounded-full px-1.5 text-[11px] font-semibold tabular-nums ${t.key === 'buy' ? 'bg-red-500/15 text-red-500' : 'bg-emerald-500/15 text-emerald-600'}`}>{count}</span>
+              )}
+            </button>
+          </Fragment>
+        )
+      })}
+    </div>
   )
 
   // ─── The Issue tab: three steps (28 Dec 2026, the owner's designs) ───
@@ -1310,6 +1404,60 @@ export function ProcessDialog({
       .filter((x) => x.left > 1e-9)
       .map((x) => `${x.r.l.item.name} ${fmt(x.left)} ${x.r.unit}`)
   })()
+  // What the store person now collects, and the QR that takes the list to their phone (29 Dec 2026, the owner).
+  const collect = issueView && step === 'choose' && canIssue && !needsMo ? cart.body(rows, wayOf) : null
+  const collectN = collect ? collect.stickers.length + collect.lines.length : 0
+  const scannedN = collect ? cart.picks.filter((p) => p.via === 'scan' && collect.stickers.some((s) => s.packageId === p.packageId)).length : 0
+  const collectBar =
+    collect && collectN > 0 ? (
+      <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5" data-collect-bar>
+        <span className="text-foreground flex items-center gap-1.5 text-sm font-medium">
+          <Package size={15} className="text-primary" /> To collect: {collectN} {collectN === 1 ? 'box' : 'boxes'} · {materials(going.length)}
+        </span>
+        {collect.stickers.length > 0 && (
+          <span className={`badge ${scannedN >= collect.stickers.length ? 'badge-success' : 'badge-neutral'}`}>
+            {scannedN} of {collect.stickers.length} scanned
+          </span>
+        )}
+        {nextNote && <span className="text-muted-foreground">{nextNote}</span>}
+      </span>
+    ) : null
+  // The list taken to the racks on the store phone: each box checked there, and issued from the phone.
+  // The list kept for the phone, and its QR shown (29 Dec 2026, the owner: one QR for the whole issue).
+  const openPhone = async () => {
+    if (!collect || !collectN || makingList) return
+    setMakingList(true)
+    setError(null)
+    try {
+      const res = await api.post<{ data: { id: string; ref: string; qr: Record<string, string> } }>(`/inventory/requisitions/${mr.id}/pick-lists`, collect)
+      const stickers = collect.stickers.flatMap((s) => {
+        const p = cart.picks.find((x) => x.packageId === s.packageId)
+        return p ? [{ code: p.code, qr: res.data.qr?.[s.packageId], number: p.code.match(/\d{4}-\d{5}$/)?.[0] ?? p.code, item: p.item.trim(), qty: s.qty, unit: p.unit, scanned: p.via === 'scan', store: p.store }] : []
+      })
+      const loose = collect.lines.map((l) => {
+        const line = mr.lines.find((x) => x.id === l.lineId)
+        return { item: line?.item.name.trim() ?? '', qty: l.issueQty, unit: rows.find((r) => r.l.id === l.lineId)?.unit ?? '' }
+      })
+      setPhoneQr({ url: pickLinkFor(mr.id, res.data.id), listRef: res.data.ref, packages: collectN, materials: going.length, stickers, loose })
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Could not make the list for the phone. Try again.')
+    } finally {
+      setMakingList(false)
+    }
+  }
+  const phoneButton =
+    collect && collectN > 0 ? (
+      <button
+        type="button"
+        className="btn-secondary"
+        title="Take this list to the racks on the store phone: one QR for the whole list; check the boxes there and press Issue on the phone"
+        onClick={() => void openPhone()}
+        disabled={makingList}
+        data-phone-qr-open
+      >
+        {makingList ? <Loader2 size={15} className="animate-spin" /> : <Smartphone size={15} />} Issue from phone
+      </button>
+    ) : null
   const issuePrimary =
     step === 'done' ? (
       <button type="button" className="btn-primary" onClick={onClose}>
@@ -1329,18 +1477,57 @@ export function ProcessDialog({
         title="Issue material"
         subtitle={`${mr.mrNumber} · asked by ${mr.department.name} · ${materials(mr.lines.length)}${mo ? ` · ${mo.moNumber}` : ''}${mr.so ? ` · ${mr.so.customer.name}` : ''}`}
         width="max-w-none"
+        // The details panel open: the window at full height, so the panel has room whatever is left to issue.
+        className={showDetails ? 'h-full' : ''}
         sheet
-        headerExtra={<IssueStepper step={step} className="mr-3 hidden lg:flex" />}
+        headerExtra={
+          <>
+            <IssueStepper step={step} className="mr-3 hidden lg:flex" />
+            {data && (
+              <button
+                type="button"
+                className={`btn-secondary h-9 ${showDetails ? 'border-primary text-primary' : ''}`}
+                onClick={() => setShowDetails((x) => !x)}
+                aria-expanded={showDetails}
+                data-issue-details-toggle
+              >
+                <ClipboardList size={15} /> <span className="hidden sm:inline">Details &amp; history</span>
+                <ChevronDown size={14} className={`transition-transform ${showDetails ? 'rotate-180' : ''}`} />
+              </button>
+            )}
+          </>
+        }
         primary={issuePrimary}
         primaryInHeader={false}
         primaryInFooter={step !== 'check'}
-        footerNote={step === 'check' ? 'Check the slip, then press Issue. Nothing has left the store yet.' : nextNote}
+        footer={step === 'choose' ? phoneButton : null}
+        footerNote={step === 'check' ? 'Check the slip, then press Issue. Nothing has left the store yet.' : collectBar ?? nextNote}
         error={step === 'choose' ? error : null}
         onClose={onClose}
         busy={saving}
       >
+        <div className="flex items-start gap-4">
+        <div className="min-w-0 flex-1 space-y-4">
         {switcher}
+        {step === 'choose' && screenTabs}
         <IssueStepper step={step} className="lg:hidden" />
+        {phoneQr && (
+          <IssuePhoneQr
+            mrId={mr.id}
+            mrNumber={mr.mrNumber}
+            {...phoneQr}
+            onClose={() => setPhoneQr(null)}
+            onIssued={() => {
+              // Issued on the phone: the list here is done with; the figures read again.
+              setPhoneQr(null)
+              cart.reset()
+              setSkipped(new Set())
+              setNotice('Issued from the phone: each sticker\'s quantity went down.')
+              onDone('Issued from the phone.')
+              void read()
+            }}
+          />
+        )}
         {step === 'choose' && undecidedNote}
         {needsMo && mr.so && (
           <LinkMoBox
@@ -1443,6 +1630,7 @@ export function ProcessDialog({
             onActive={setActiveLine}
             phoneItem={phoneItem}
             onPhoneItem={setPhoneItem}
+            onAllAtOnce={collectN > 1 ? () => void openPhone() : undefined}
             skipped={skipped}
             onSkip={skip}
             onMakeStickers={(r, stock) =>
@@ -1481,16 +1669,6 @@ export function ProcessDialog({
             }}
           />
         )}
-        {/* The requisition's own facts and its history, folded away under the work. */}
-        {step === 'choose' && data && (
-          <details className="rounded-xl border border-border bg-card" data-issue-details>
-            <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-foreground">Requisition details and history</summary>
-            <div className="space-y-3 border-t border-border p-3">
-              {summarySection}
-              {historySection}
-            </div>
-          </details>
-        )}
         {/* Stock with no sticker yet: its stickers made over this window, printed, and put on the line straight after. */}
         {labelFor && (
           <InwardStickers
@@ -1505,6 +1683,9 @@ export function ProcessDialog({
             }}
           />
         )}
+        </div>
+        {detailsPanel}
+        </div>
       </FormFrame>
     )
 
@@ -1545,6 +1726,7 @@ export function ProcessDialog({
       busy={saving}
     >
       {switcher}
+      {screenTabs}
       {undecidedNote}
       {needsMo && mr.so && (
         <LinkMoBox
@@ -1570,38 +1752,6 @@ export function ProcessDialog({
           <span className="ml-auto text-xs text-muted-foreground">
             {mr.lines.length} {mr.lines.length === 1 ? 'item' : 'items'}
           </span>
-        </div>
-        <div className="flex gap-1 border-b border-border bg-secondary/50 px-2" role="tablist">
-          {TABS.map((t) => {
-            const count = !data ? 0 : t.key === 'issue' ? summary.ready : t.key === 'buy' ? summary.toBuy : 0
-            const on = tab === t.key
-            return (
-              <button
-                key={t.key}
-                type="button"
-                role="tab"
-                aria-selected={on}
-                onClick={() => {
-                  setTab(t.key)
-                  setError(null)
-                }}
-                className={`-mb-px flex min-w-0 flex-1 items-center justify-center gap-1.5 border-b-2 px-3 py-2.5 text-sm transition-colors sm:flex-none sm:px-4 ${
-                  on ? 'border-primary font-semibold text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                <t.icon size={15} className={`hidden shrink-0 sm:block ${on ? 'text-primary' : ''}`} />
-                <span className="truncate sm:hidden">{t.short}</span>
-                <span className="hidden truncate sm:inline">{t.label}</span>
-                {count > 0 && (
-                  <span
-                    className={`rounded-full px-1.5 text-[11px] font-semibold tabular-nums ${t.key === 'buy' ? 'bg-red-500/15 text-red-500' : 'bg-emerald-500/15 text-emerald-600'}`}
-                  >
-                    {count}
-                  </span>
-                )}
-              </button>
-            )
-          })}
         </div>
 
         <div className="space-y-3 border-b border-border px-4 py-3">

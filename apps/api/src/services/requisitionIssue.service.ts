@@ -8,6 +8,7 @@ import type { AuthRequest } from '../middleware/auth'
 import { issueRequisition } from '../routes/inventory.routes'
 import { checkFifo, lockPackage, looseByLot, packageRules, positionOf, replacementsOf, round3, scanWhere, stickerDefaultsFrom, takeFromPackage } from './package.service'
 import { issueToFloor, onFloorRules, receiverFor } from './sticker/custody.service'
+import { printedQr } from './sticker/resolve'
 
 type Db = Prisma.TransactionClient
 
@@ -92,7 +93,21 @@ export interface PackageIssueInput {
   fifoReason?: string | null
   /** "To whom" (docs/16 R2): a contractor from the master, for a roll kept tracked on the floor. */
   toContractorId?: string | null
+  /** Added without scanning its sticker (29 Dec 2026), and why: kept on the sticker's history. */
+  unscanned?: boolean
+  unscannedReason?: string | null
+  /** The phone's issue list it went on (29 Dec 2026): named on the sticker's history, for the trail both ways. */
+  viaList?: string | null
 }
+
+/** An issue list's short reference, as the desk and the phone show it and each sticker's history names it: "#HMXFVK". */
+export const listRef = (id: string) => `#${id.slice(-6).toUpperCase()}`
+/** What a sticker's history adds for how it went: without scanning (and why), on the phone's issue list. */
+const issueNotes = (input: PackageIssueInput) =>
+  [
+    input.unscanned ? `issued without scanning${input.unscannedReason ? `: ${input.unscannedReason}` : ''}` : null,
+    input.viaList ? `on the phone's issue list ${listRef(input.viaList)}` : null,
+  ].filter(Boolean) as string[]
 
 /**
  * One sticker issued against a requisition line: every rule of the scan
@@ -159,7 +174,15 @@ export async function issueFromPackage(tx: Db, packageId: string, input: Package
   if ((await onFloorRules(tx))(category)) {
     const mr = { id: issued.after.id, mrNumber: issued.after.mrNumber, moId: issued.after.moId ?? null }
     const to = await receiverFor(tx, { moId: mr.moId, departmentId: issued.after.departmentId }, input.toContractorId)
-    const went = await issueToFloor(tx, pkg, input.qty, { mr, to, userId: user!.id, unit, scanned: true, fifo })
+    const went = await issueToFloor(tx, pkg, input.qty, {
+      mr,
+      to,
+      userId: user!.id,
+      unit,
+      scanned: !input.unscanned,
+      fifo,
+      note: issueNotes(input).join(' · ') || null,
+    })
     const audit = { mr: issued.after as unknown, handedOver: issued.handedOver as unknown }
     const stays = went.cutOff ? round3(Number(pkg.qty) - input.qty) : 0
     return {
@@ -186,7 +209,7 @@ export async function issueFromPackage(tx: Db, packageId: string, input: Package
   const { left } = await takeFromPackage(tx, pkg, input.qty, {
     ...ref,
     ...fifo,
-    notes: `To ${issued.after.department?.name ?? 'production'}`,
+    notes: [`To ${issued.after.department?.name ?? 'production'}`, ...issueNotes(input)].join(' · '),
     userId: user?.id ?? null,
   })
   const audit = { mr: issued.after as unknown, handedOver: issued.handedOver as unknown }
@@ -212,6 +235,18 @@ export async function issueFromPackage(tx: Db, packageId: string, input: Package
 
 export type IssueAllInput = Pick<z.infer<typeof issueAllSchema>, 'stickers' | 'lines'>
 
+/** Each sticker by its id: one named by its code instead (the phone's issue QR carries codes) is looked up. */
+export async function withIds(tx: Db, stickers: IssueAllInput['stickers']) {
+  const codes = [...new Set(stickers.filter((s) => !s.packageId && s.code).map((s) => s.code!))]
+  const found = codes.length ? await tx.stockPackage.findMany({ where: { code: { in: codes } }, select: { id: true, code: true } }) : []
+  const idOf = new Map(found.map((p) => [p.code, p.id]))
+  return stickers.map((s) => {
+    const packageId = s.packageId ?? idOf.get(s.code ?? '')
+    if (!packageId) throw new AppError(`No sticker with the code ${s.code ?? '(none)'}. Scan the QR on the desk again.`, 404, 'NOT_FOUND')
+    return { ...s, packageId }
+  })
+}
+
 /**
  * The requisition window's one issue (26 Dec 2026, the owner: "scan, then
  * confirm once"): every sticker on the list through the same rules as a scan,
@@ -219,7 +254,8 @@ export type IssueAllInput = Pick<z.infer<typeof issueAllSchema>, 'stickers' | 'l
  * a typed quantity for an item issued by sticker. Inside the caller's
  * transaction, so one refusal leaves nothing issued.
  */
-export async function issueAll(tx: Db, mrId: string, body: IssueAllInput, user: AuthRequest['user']) {
+export async function issueAll(tx: Db, mrId: string, input: IssueAllInput, user: AuthRequest['user'], opts: { viaList?: string | null } = {}) {
+  const body = { ...input, stickers: await withIds(tx, input.stickers) }
   const ids = body.stickers.map((s) => s.packageId)
   const twice = ids.find((id, i) => ids.indexOf(id) !== i)
   if (twice) {
@@ -230,21 +266,163 @@ export async function issueAll(tx: Db, mrId: string, body: IssueAllInput, user: 
   const known = new Map(
     (await tx.stockPackage.findMany({ where: { id: { in: ids } }, select: { id: true, rack: true, item: { select: { name: true, uom: { select: { symbol: true } } } } } })).map((p) => [p.id, p]),
   )
+  // Added without scanning: allowed for every item; one whose category is issued by scanning each sticker says why.
+  if (body.stickers.some((s) => s.unscanned && !(s.unscannedReason ?? '').trim())) {
+    const rule = await packageRules(tx)
+    const lines = await tx.materialRequisitionLine.findMany({ where: { mrId }, select: { id: true, item: { select: { name: true, categoryId: true } } } })
+    for (const s of body.stickers) {
+      if (!s.unscanned || (s.unscannedReason ?? '').trim()) continue
+      const l = lines.find((x) => x.id === s.lineId)
+      if (l?.item.categoryId && rule(l.item.categoryId).issueMode === 'SCAN') {
+        throw new AppError(`${l.item.name.trim()} is issued by scanning its stickers: say why it is added without scanning.`, 400, 'NO_SCAN_REASON')
+      }
+    }
+  }
   const stickers: Array<Awaited<ReturnType<typeof issueFromPackage>> & Partial<PickedSticker>> = []
   for (const s of body.stickers) {
-    const out = await issueFromPackage(tx, s.packageId, { mrId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null, toContractorId: s.toContractorId ?? null }, user, {
-      exclude: ids.filter((id) => id !== s.packageId),
-    })
+    const out = await issueFromPackage(
+      tx,
+      s.packageId,
+      { mrId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null, toContractorId: s.toContractorId ?? null, unscanned: !!s.unscanned, unscannedReason: s.unscannedReason ?? null, viaList: opts.viaList ?? null },
+      user,
+      {
+        exclude: ids.filter((id) => id !== s.packageId),
+      },
+    )
     const k = known.get(s.packageId)
     stickers.push({ ...out, qty: s.qty, unit: k?.item.uom?.symbol ?? '', item: k?.item.name ?? '', rack: k?.rack ?? null })
   }
   // Typed quantities: an item issued by quantity takes its stickers oldest first, never one already in this go.
-  const { typed, picked } = body.lines.length ? await issueTyped(tx, mrId, { lines: body.lines }, user, { exclude: ids }) : { typed: null, picked: [] }
-  const after = await tx.materialRequisition.findUniqueOrThrow({ where: { id: mrId }, select: { mrNumber: true, lines: { select: { requestedQty: true, issuedQty: true } } } })
+  const { typed, picked } = body.lines.length ? await issueTyped(tx, mrId, { lines: body.lines }, user, { exclude: ids, viaList: opts.viaList }) : { typed: null, picked: [] }
+  const after = await tx.materialRequisition.findUniqueOrThrow({ where: { id: mrId }, select: { mrNumber: true, lines: { where: { approval: 'APPROVED' }, select: { requestedQty: true, issuedQty: true } } } })
   const words = (x: { audit: { handedOver: unknown } }) => (Array.isArray(x.audit.handedOver) ? (x.audit.handedOver as string[]) : [])
   const handedOver = [...stickers.flatMap(words), ...picked.flatMap(words), ...(typed?.handedOver ?? [])]
   const stillOwed = after.lines.filter((l) => Number(l.requestedQty) - Number(l.issuedQty) > 0.0005).length
   return { mrNumber: after.mrNumber, stickers: [...stickers, ...picked], picked, typed, handedOver, stillOwed }
+}
+
+/*
+ * The issue list for the store phone (29 Dec 2026, the owner: "one consolidated Issue QR … it should only act as a
+ * link to the selected issue transaction"). The desk's list is kept, and the QR carries only its id — small enough
+ * for a phone to read off the screen whatever the number of stickers. It holds nothing and reserves nothing: the
+ * phone runs the issue's own rules when Issue is pressed. Whether the desk added a sticker without scanning is not
+ * kept: the phone checks each box itself.
+ */
+type Reader = Prisma.TransactionClient | typeof prisma
+
+export async function saveIssueList(db: Reader, mrId: string, body: IssueAllInput, userId: string) {
+  const mr = await db.materialRequisition.findUnique({ where: { id: mrId }, select: { id: true, mrNumber: true, lines: { select: { id: true } } } })
+  if (!mr) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
+  const mine = new Set(mr.lines.map((l) => l.id))
+  if ([...body.stickers, ...body.lines].some((x) => !mine.has(x.lineId))) throw new AppError(`One of those lines is not on ${mr.mrNumber}. Reopen it and try again.`, 400, 'WRONG_LINE')
+  const stickers = await withIds(db as Db, body.stickers)
+  const found = await db.stockPackage.count({ where: { id: { in: stickers.map((s) => s.packageId) } } })
+  if (found !== new Set(stickers.map((s) => s.packageId)).size) throw new AppError('One of those stickers no longer exists. Build the list again.', 404, 'NOT_FOUND')
+  const kept = {
+    stickers: stickers.map((s) => ({ packageId: s.packageId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null, toContractorId: s.toContractorId ?? null })),
+    lines: body.lines.map((l) => ({ lineId: l.lineId, warehouseId: l.warehouseId ?? null, issueQty: l.issueQty })),
+  }
+  const list = await db.issuePickList.create({ data: { mrId, body: kept, createdById: userId }, select: { id: true } })
+  // What each sticker's label carries, so the desk can show it on the screen exactly as printed.
+  const [labels, company] = await Promise.all([
+    db.stockPackage.findMany({ where: { id: { in: kept.stickers.map((s) => s.packageId) } }, select: { id: true, code: true, printedLinkAddress: true, printCount: true } }),
+    db.company.findFirst({ select: { stickerLinkAddress: true } }),
+  ])
+  const qr = Object.fromEntries(labels.map((p) => [p.id, printedQr(p, company?.stickerLinkAddress)]))
+  return { id: list.id, ref: listRef(list.id), mrNumber: mr.mrNumber, stickers: kept.stickers.length, lines: kept.lines.length, qr }
+}
+
+/** The list as the phone reads it: each sticker with its code, and whether it has been issued already. */
+export async function readIssueList(db: Reader, mrId: string, id: string) {
+  const list = await db.issuePickList.findFirst({ where: { id, mrId } })
+  if (!list) throw new AppError('This issue list was not found. Scan the QR on the desk again.', 404, 'NOT_FOUND')
+  const body = list.body as unknown as {
+    stickers: Array<{ packageId: string; lineId: string; qty: number; fifoReason: string | null; toContractorId: string | null }>
+    lines: Array<{ lineId: string; warehouseId: string | null; issueQty: number }>
+  }
+  const [codes, maker] = await Promise.all([
+    db.stockPackage.findMany({ where: { id: { in: body.stickers.map((s) => s.packageId) } }, select: { id: true, code: true } }),
+    db.user.findUnique({ where: { id: list.createdById }, select: { name: true } }),
+  ])
+  const codeOf = new Map(codes.map((p) => [p.id, p.code]))
+  const issuer = list.issuedById ? await db.user.findUnique({ where: { id: list.issuedById }, select: { name: true } }) : null
+  return {
+    id: list.id,
+    ref: listRef(list.id),
+    mrId: list.mrId,
+    createdAt: list.createdAt,
+    createdBy: maker?.name ?? null,
+    issuedAt: list.issuedAt,
+    issuedBy: issuer?.name ?? null,
+    /** What each sticker did, once issued. */
+    result: (list.result as { stickers?: Array<{ code: string; item: string; unit: string; qty: number; left: number; issuedAs: string | null }> } | null)?.stickers ?? null,
+    stickers: body.stickers.map((s) => ({ ...s, code: codeOf.get(s.packageId) ?? '' })),
+    lines: body.lines,
+  }
+}
+
+/** What each sticker did on the phone's Issue of a list, kept on the list with who pressed it. */
+export async function recordIssueList(
+  tx: Db,
+  id: string,
+  userId: string | null,
+  stickers: Array<{ code: string; item?: string; unit?: string; qty?: number; left?: number; issuedAs?: string }>,
+) {
+  const result = {
+    stickers: stickers.map((x) => ({ code: x.code, item: x.item ?? '', unit: x.unit ?? '', qty: x.qty ?? 0, left: x.left ?? 0, issuedAs: x.issuedAs && x.issuedAs !== x.code ? x.issuedAs : null })),
+  }
+  await tx.issuePickList.update({ where: { id }, data: { issuedById: userId, result } })
+}
+
+/**
+ * A requisition's issue lists for the phone, newest first, in detail (29 Dec 2026, the owner: "we should have track of
+ * this sticker (one sticker for all) also in detail"): its reference, who made it and when, whether it was issued, by
+ * whom and when, and each sticker on it — how much went, what is left on it, or the sticker made for the part that went.
+ */
+export async function issueListsOf(db: Reader, mrId: string) {
+  const lists = await db.issuePickList.findMany({ where: { mrId }, orderBy: { createdAt: 'desc' }, take: 30 })
+  if (!lists.length) return []
+  type Body = { stickers: Array<{ packageId: string; lineId: string; qty: number }>; lines: Array<{ lineId: string; issueQty: number }> }
+  const ids = [...new Set(lists.flatMap((l) => (l.body as unknown as Body).stickers.map((s) => s.packageId)))]
+  const [packs, people, lines] = await Promise.all([
+    db.stockPackage.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, item: { select: { name: true, uom: { select: { symbol: true } } } } } }),
+    db.user.findMany({ where: { id: { in: [...new Set(lists.flatMap((l) => [l.createdById, l.issuedById].filter((x): x is string => !!x)))] } }, select: { id: true, name: true } }),
+    db.materialRequisitionLine.findMany({ where: { mrId }, select: { id: true, item: { select: { name: true, uom: { select: { symbol: true } } } } } }),
+  ])
+  const pack = new Map(packs.map((p) => [p.id, p]))
+  const who = new Map(people.map((u) => [u.id, u.name]))
+  const line = new Map(lines.map((l) => [l.id, l]))
+  return lists.map((l) => {
+    const body = l.body as unknown as Body
+    const done = (l.result as { stickers?: Array<{ code: string; item: string; unit: string; qty: number; left: number; issuedAs: string | null }> } | null)?.stickers
+    const stickers =
+      done ??
+      body.stickers.map((s) => {
+        const p = pack.get(s.packageId)
+        return { code: p?.code ?? '', item: p?.item.name.trim() ?? '', unit: p?.item.uom?.symbol ?? '', qty: s.qty, left: null as number | null, issuedAs: null as string | null }
+      })
+    return {
+      id: l.id,
+      ref: listRef(l.id),
+      createdAt: l.createdAt,
+      createdBy: who.get(l.createdById) ?? null,
+      issuedAt: l.issuedAt,
+      issuedBy: l.issuedById ? (who.get(l.issuedById) ?? null) : null,
+      stickers,
+      loose: body.lines.map((x) => ({ item: line.get(x.lineId)?.item.name.trim() ?? '', unit: line.get(x.lineId)?.item.uom?.symbol ?? '', qty: x.issueQty })),
+    }
+  })
+}
+
+/** The phone's Issue of a list: issued once. Inside the issue's own transaction, so a refused issue leaves it open. */
+export async function claimIssueList(tx: Db, mrId: string, id: string) {
+  const [list] = await tx.$queryRaw<Array<{ mrId: string; issuedAt: Date | null }>>`SELECT "mrId", "issuedAt" FROM ld_erp.issue_pick_lists WHERE id = ${id} FOR UPDATE`
+  if (!list || list.mrId !== mrId) throw new AppError('This issue list was not found. Scan the QR on the desk again.', 404, 'NOT_FOUND')
+  if (list.issuedAt) {
+    const when = list.issuedAt.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })
+    throw new AppError(`This list was already issued, on ${when}. Nothing more was issued.`, 409, 'LIST_ISSUED')
+  }
+  await tx.issuePickList.update({ where: { id }, data: { issuedAt: new Date() } })
 }
 
 /** A sticker the issue took by itself, for the slip's pick list: which box to hand over, and from where. */
@@ -273,7 +451,7 @@ export async function issueTyped(
   mrId: string,
   body: { lines: Array<{ lineId: string; issueQty: number; warehouseId?: string | null }>; issueDate?: Date },
   user: AuthRequest['user'],
-  opts: { exclude?: string[] } = {},
+  opts: { exclude?: string[]; viaList?: string | null } = {},
 ) {
   const rule = await packageRules(tx)
   const mr = await tx.materialRequisition.findUnique({
@@ -317,7 +495,7 @@ export async function issueTyped(
       if (left <= 0.0005) break
       const qty = round3(Math.min(left, Number(p.qty)))
       taken.add(p.id)
-      const out = await issueFromPackage(tx, p.id, { mrId, lineId: line.id, qty }, user, { exclude: [...taken] })
+      const out = await issueFromPackage(tx, p.id, { mrId, lineId: line.id, qty, viaList: opts.viaList ?? null }, user, { exclude: [...taken] })
       picked.push({ ...out, packageId: p.id, code: p.code, lineId: line.id, item: line.item.name, qty, unit: line.item.uom?.symbol ?? '', rack: p.rack })
       left = round3(left - qty)
     }

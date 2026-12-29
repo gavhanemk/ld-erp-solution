@@ -4117,6 +4117,7 @@ model MaterialRequisition {
   @@index([status])
   reservations StockReservation[]
   floorReturns FloorReturn[] @relation("FloorReturns")
+  pickLists    IssuePickList[] @relation("IssuePickLists")
 
   @@index([soId])
   @@map("material_requisitions")
@@ -5724,6 +5725,28 @@ model MoMaterialNotNeeded {
 
   @@unique([moId, itemId, bomDepartmentId])
   @@map("mo_material_not_needed")
+}
+
+/// An issue list taken to the racks on the store phone (29 Dec 2026, the owner: "one consolidated Issue QR … it should
+/// only act as a link to the selected issue transaction"). The desk's list as it was when the QR was shown: which
+/// stickers, how much of each, and the typed quantities. It holds nothing and reserves nothing — the phone runs the
+/// issue's own rules when Issue is pressed, and every quantity comes off its own sticker. Issued once.
+model IssuePickList {
+  id          String              @id @default(cuid())
+  mrId        String
+  mr          MaterialRequisition @relation("IssuePickLists", fields: [mrId], references: [id], onDelete: Cascade)
+  /// The issue's own body: { stickers: [{ packageId, lineId, qty, fifoReason?, toContractorId? }], lines: [...] }.
+  body        Json
+  createdById String
+  createdAt   DateTime            @default(now())
+  /// When the phone issued it; a second Issue of the same list is refused.
+  issuedAt    DateTime?
+  /// Who pressed Issue, and what each sticker did: { stickers: [{ code, item, unit, qty, left, issuedAs }] }.
+  issuedById  String?
+  result      Json?
+
+  @@index([mrId])
+  @@map("issue_pick_lists")
 }
 
 /// Material already issued to one department handed over to another on the same order, when the item's process

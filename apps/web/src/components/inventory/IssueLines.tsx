@@ -26,6 +26,8 @@ export interface LooseStock {
 export interface RackSticker {
   id: string
   code: string
+  /** What its printed label's QR carries (the company's link, or the bare code on an older print). */
+  qr?: string
   qty: number
   rack: string | null
   lotNo: string | null

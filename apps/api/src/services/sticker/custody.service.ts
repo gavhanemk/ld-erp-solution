@@ -172,6 +172,8 @@ export async function issueToFloor(
     unit: string
     scanned?: boolean
     fifo?: { fifoSkippedId?: string | null; fifoReason?: string | null }
+    /** Added to the sticker's own notes: "issued without scanning: sticker torn" (29 Dec 2026). */
+    note?: string | null
   },
 ) {
   const has = round3(Number(pkg.qty))
@@ -194,7 +196,7 @@ export async function issueToFloor(
       lotNo: pkg.lotNo,
       supplierLot: pkg.supplierLot,
       rack: null,
-      notes: `${qtyWords(t, ctx.unit)} of ${pkg.code}, issued on ${ctx.mr.mrNumber}`,
+      notes: [`${qtyWords(t, ctx.unit)} of ${pkg.code}, issued on ${ctx.mr.mrNumber}`, ctx.note].filter(Boolean).join(' · '),
       sourceType: 'SPLIT',
       sourceId: pkg.sourceId,
       sourceRef: pkg.sourceRef,
@@ -217,7 +219,7 @@ export async function issueToFloor(
       ...ref,
       relatedPackageId: part.id,
       ...(ctx.fifo ?? {}),
-      notes: `${qtyWords(t, ctx.unit)} issued as ${part.code}, tracked on the floor with ${toName}; ${qtyWords(left, ctx.unit)} left on this sticker`,
+      notes: [`${qtyWords(t, ctx.unit)} issued as ${part.code}, tracked on the floor with ${toName}; ${qtyWords(left, ctx.unit)} left on this sticker`, ctx.note].filter(Boolean).join(' · '),
       userId: ctx.userId,
       // The new sticker carries the issue's link: its metres are what went.
       link: false,
@@ -251,7 +253,7 @@ export async function issueToFloor(
     warehouseId: pkg.warehouseId,
     ...ref,
     ...(cutOff ? {} : (ctx.fifo ?? {})),
-    notes: `Issued to ${toName}; theirs once they count it in`,
+    notes: [`Issued to ${toName}; theirs once they count it in`, ctx.note].filter(Boolean).join(' · '),
     userId: ctx.userId,
     holderKind: 'STORE',
     holderId: pkg.warehouseId,

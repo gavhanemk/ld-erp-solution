@@ -368,17 +368,25 @@ export const issueAllSchema = z
   .object({
     /** The screen's id for this one press of Confirm: a repeat of it issues nothing more. */
     requestId: z.string().min(8).max(100).optional(),
+    /** The phone's issue list this is (its QR): issued once, with this issue. */
+    pickListId: z.string().min(1).max(40).optional(),
     stickers: z
       .array(
         z.object({
-          packageId: z.string().min(1),
+          packageId: z.string().min(1).optional(),
+          /** Or the sticker's code, in place of its id: the phone's issue QR carries codes, to stay small enough to read off a screen. */
+          code: z.string().trim().min(1).max(100).optional(),
           lineId: z.string().min(1),
           qty: z.number({ invalid_type_error: 'Quantity has to be a number' }).positive('Each sticker needs a quantity above nothing'),
           /** The store manager's reason for a newer sticker before an older one. */
           fifoReason: z.string().trim().max(200).nullish(),
           /** "To whom", for a roll kept tracked on the floor. */
           toContractorId: z.string().nullish(),
-        }),
+          /** Added without scanning it (29 Dec 2026, the owner): the oldest stickers taken, their quantities going down as if scanned. */
+          unscanned: z.boolean().optional(),
+          /** Why, for an item whose category is issued by scanning each sticker. */
+          unscannedReason: z.string().trim().max(200).nullish(),
+        }).refine((s) => !!s.packageId || !!s.code, { message: 'Each sticker needs its code.' }),
       )
       .max(200)
       .default([]),
