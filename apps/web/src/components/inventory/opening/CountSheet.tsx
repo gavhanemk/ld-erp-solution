@@ -436,8 +436,7 @@ export function CountSheet({
    * "Split equally" (29 Dec 2026, the owner: splitting a fabric's metres into rolls should be as easy as
    * typing how many, not adding each one by hand and doing the arithmetic) — the same even split every
    * packaging screen in the app already offers (components/packages/packageTypes.ts), on the row's
-   * current total (whatever is counted so far, rolls or the plain quantity box). The roll already
-   * batched by a typed Lot label is left alone: splitting only ever replaces the rolls with none.
+   * current total (whatever is counted so far, rolls or the plain quantity box).
    *
    * Never silently does nothing (the owner's rule for every Save button, the same here): a button left
    * enabled with the reason said inline on the click that cannot go through, not a button greyed out
@@ -450,8 +449,7 @@ export function CountSheet({
     if (total === null || !(total > 0)) return 'Enter the quantity first — Split equally divides it, it does not add blank rolls.'
     const qtys = splitEvenly(total, count, it.decimals ?? 2)
     if (!qtys.length) return null
-    const lot = row.rolls[0]?.lot ?? ''
-    setRow(row.itemId, { qty: '', rolls: qtys.map((q) => ({ key: rollKey(), lot, roll: '', metres: String(q) })) })
+    setRow(row.itemId, { qty: '', rolls: qtys.map((q) => ({ key: rollKey(), lot: '', roll: '', metres: String(q) })) })
     return null
   }
 
@@ -464,8 +462,7 @@ export function CountSheet({
   const addBlankRolls = (row: SheetRow, count: number): string | null => {
     if (!(count >= 1)) return 'Say how many rolls first.'
     if (count > 200) return 'At most 200 rolls at a time.'
-    const lot = row.rolls[row.rolls.length - 1]?.lot ?? ''
-    setRow(row.itemId, { qty: '', rolls: [...row.rolls, ...Array.from({ length: count }, () => ({ key: rollKey(), lot, roll: '', metres: '' }))] })
+    setRow(row.itemId, { qty: '', rolls: [...row.rolls, ...Array.from({ length: count }, () => ({ key: rollKey(), lot: '', roll: '', metres: '' }))] })
     return null
   }
 
@@ -1241,24 +1238,33 @@ export function CountSheet({
                                   )
                                 })()}
                                 <div className="space-y-1.5">
-                                  {row.rolls.map((r, i) => (
+                                  {row.rolls.map((r, i) => {
+                                    // Our own number, read before saving (29 Dec 2026, the owner: "we don't have our own
+                                    // separate lot no to add manually" — shown, not typed, so it can be written on the
+                                    // roll straight away). The lot is one for the whole item; the roll no. is its own
+                                    // place under it, the same shape as Job Work In's (OPLOT-2627-00021-01-02).
+                                    const lotNo = lotPreview.lotOf[it.id] ?? ''
+                                    const rollNo = lotNo ? `${lotNo}-${String(i + 1).padStart(2, '0')}` : ''
+                                    return (
                                     <div key={r.key} className="grid grid-cols-[1.5rem_minmax(0,1fr)_minmax(0,1fr)_8rem_2rem] items-center gap-2">
                                       <span className="text-muted-foreground text-center text-[11px] tabular-nums" aria-hidden title={`Roll ${i + 1} of this item`}>
                                         {i + 1}
                                       </span>
                                       <input
-                                        className="form-input h-8 py-1 text-xs"
-                                        value={r.lot}
-                                        placeholder="Lot"
-                                        aria-label={`${it.code} roll ${i + 1} lot`}
-                                        onChange={(e) => setRow(row.itemId, { rolls: row.rolls.map((x) => (x.key === r.key ? { ...x, lot: e.target.value } : x)) }, `${r.key}:lot`)}
+                                        className="form-input text-muted-foreground h-8 cursor-default select-all py-1 font-mono text-[11px]"
+                                        value={lotNo}
+                                        readOnly
+                                        placeholder="Save to get its lot no."
+                                        title="Given automatically when saved; select and copy to write it on the roll now"
+                                        aria-label={`${it.code} roll ${i + 1}: its lot number`}
                                       />
                                       <input
-                                        className="form-input h-8 py-1 text-xs"
-                                        value={r.roll}
-                                        placeholder="Roll no."
-                                        aria-label={`${it.code} roll ${i + 1} number`}
-                                        onChange={(e) => setRow(row.itemId, { rolls: row.rolls.map((x) => (x.key === r.key ? { ...x, roll: e.target.value } : x)) }, `${r.key}:roll`)}
+                                        className="form-input text-muted-foreground h-8 cursor-default select-all py-1 font-mono text-[11px]"
+                                        value={rollNo}
+                                        readOnly
+                                        placeholder="Save to get its roll no."
+                                        title="Given automatically when saved; select and copy to write it on the roll now"
+                                        aria-label={`${it.code} roll ${i + 1}: its roll number`}
                                       />
                                       <StepInput
                                         decimals
@@ -1279,7 +1285,7 @@ export function CountSheet({
                                             .map((v) => v.split('\t')[0].trim().replace(/,/g, ''))
                                             .filter(Boolean)
                                           const rest = row.rolls.slice(i)
-                                          const filled = values.map((v, k) => (rest[k] ? { ...rest[k], metres: v } : { key: rollKey(), lot: r.lot, roll: '', metres: v }))
+                                          const filled = values.map((v, k) => (rest[k] ? { ...rest[k], metres: v } : { key: rollKey(), lot: '', roll: '', metres: v }))
                                           setRow(row.itemId, { qty: '', rolls: [...row.rolls.slice(0, i), ...filled, ...rest.slice(values.length)] })
                                         }}
                                       />
@@ -1287,12 +1293,13 @@ export function CountSheet({
                                         <X size={13} />
                                       </button>
                                     </div>
-                                  ))}
+                                    )
+                                  })}
                                 </div>
                                 <button
                                   type="button"
                                   className="text-primary mt-2 flex items-center gap-1 text-xs font-medium hover:underline"
-                                  onClick={() => setRow(row.itemId, { qty: '', rolls: [...row.rolls, { key: rollKey(), lot: row.rolls[row.rolls.length - 1]?.lot ?? '', roll: '', metres: '' }] })}
+                                  onClick={() => setRow(row.itemId, { qty: '', rolls: [...row.rolls, { key: rollKey(), lot: '', roll: '', metres: '' }] })}
                                 >
                                   <Plus size={12} /> Add a roll
                                 </button>
