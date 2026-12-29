@@ -381,6 +381,8 @@ function RequisitionsScreen() {
   const [outward, setOutward] = useState<OutwardRef | null>(null)
   /** Several requisitions taken through one step together. */
   const [bulk, setBulk] = useState<BulkAction | null>(null)
+  /** One requisition's Approve (29 Dec 2026, the owner): the Approve window for it, to approve all or only some of it. */
+  const [approveOne, setApproveOne] = useState<Requisition | null>(null)
   /** The requisitions of one MO (or sales order) taken through one step together, from its group header. */
   const [orderBulk, setOrderBulk] = useState<{ action: BulkAction; mrs: Requisition[] } | null>(null)
   /** A return from the floor just saved: stickers for what came back, ready to print. */
@@ -768,7 +770,7 @@ function RequisitionsScreen() {
   /** The one thing most likely to be done next to this row, as a button. */
   const primaryAction = (mr: Requisition, r: Facts) =>
     r.canDecide ? (
-      <button className="btn-primary h-7 px-2.5 text-xs" onClick={() => void act(mr, 'approve')} disabled={busy === mr.id}>
+      <button className="btn-primary h-7 px-2.5 text-xs" onClick={() => setApproveOne(mr)} disabled={busy === mr.id}>
         <Check size={13} /> Approve
       </button>
     ) : r.canFulfil ? (
@@ -1629,6 +1631,15 @@ function RequisitionsScreen() {
           action={orderBulk.action}
           mrs={orderBulk.mrs}
           onClose={() => setOrderBulk(null)}
+          onDone={() => void load()}
+          onLabels={(o) => setOutward(o)}
+        />
+      )}
+      {approveOne && (
+        <BulkRequisitionDialog
+          action="approve"
+          mrs={[approveOne]}
+          onClose={() => setApproveOne(null)}
           onDone={() => void load()}
           onLabels={(o) => setOutward(o)}
         />

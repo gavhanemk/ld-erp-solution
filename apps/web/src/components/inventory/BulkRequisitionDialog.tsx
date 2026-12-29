@@ -32,8 +32,9 @@ const WORDS: Record<BulkAction, { title: string; icon: LucideIcon; what: string;
   approve: {
     title: 'Approve requisitions',
     icon: ThumbsUp,
-    what: 'Each ticked requisition is approved, and goes to the store to issue or buy.',
-    button: (n) => `Approve ${n}`,
+    what: 'Each ticked material is approved, and goes to the store to issue or buy.',
+    // n is materials ticked (29 Dec 2026, the owner: approve only some of a requisition's materials).
+    button: (n) => `Approve ${n} ${n === 1 ? 'material' : 'materials'}`,
     none: 'Nothing here is waiting for approval.',
   },
   indent: {
@@ -146,6 +147,10 @@ export function BulkRequisitionDialog({
   // buys is kept per line — several requisitions' short items picked and typed over as one list.
   const [rowTicked, setRowTicked] = useState<Record<string, boolean>>({})
   const [buyQty, setBuyQty] = useState<Record<string, string>>({})
+  // Approve only: each material ticked on its own, at the quantity approved (29 Dec 2026, the owner) — what is left
+  // unticked waits for approval in a new requisition; a quantity typed lower is all that is approved of it.
+  const [lineTicked, setLineTicked] = useState<Record<string, boolean>>({})
+  const [approveQty, setApproveQty] = useState<Record<string, string>>({})
   const [results, setResults] = useState<Record<string, Result>>({})
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -242,6 +247,10 @@ export function BulkRequisitionDialog({
         // to be picked deliberately, not acted on in full unless the person chooses Select all.
         const rows = ps.flatMap((p) => p.buyRows ?? [])
         setBuyQty(Object.fromEntries(rows.map((r) => [r.lineId, String(r.suggested)])))
+        // Approve starts with every material ticked at what was asked: as approving the whole requisition was.
+        const asked = ps.filter((p) => p.call && action === 'approve').flatMap((p) => p.mr.lines)
+        setLineTicked(Object.fromEntries(asked.map((l) => [l.id, true])))
+        setApproveQty(Object.fromEntries(asked.map((l) => [l.id, String(Number(l.requestedQty))])))
       })
     return () => {
       alive = false
@@ -320,12 +329,21 @@ export function BulkRequisitionDialog({
       : []
   })
 
+  const qtyOf = (lineId: string) => Number(approveQty[lineId] || 0)
+  const approveCalls: Array<{ mr: ProcessRequisition; call: NonNullable<Plan['call']> }> = (plans ?? []).flatMap((p) => {
+    if (action !== 'approve' || !p.call) return []
+    const picked = p.mr.lines.filter((l) => lineTicked[l.id])
+    if (!picked.length) return []
+    const whole = picked.length === p.mr.lines.length && picked.every((l) => Math.abs(qtyOf(l.id) - Number(l.requestedQty)) < 1e-9)
+    return [{ mr: p.mr, call: { ...p.call, body: whole ? {} : { lines: picked.map((l) => ({ lineId: l.id, qty: r3(qtyOf(l.id)) })) } } }]
+  })
+
   const chosen: Array<{ mr: ProcessRequisition; call: NonNullable<Plan['call']>; outward?: OutwardRef }> =
     action === 'indent'
       ? indentCalls.filter((c) => !results[c.mr.id])
       : action === 'issue'
         ? issueCalls.filter((c) => !results[c.mr.id])
-        : (plans ?? []).flatMap((p) => (p.call && ticked[p.mr.id] && !results[p.mr.id] ? [{ mr: p.mr, call: p.call, outward: p.outward }] : []))
+        : approveCalls.filter((c) => !results[c.mr.id])
   const ran = Object.keys(results).length > 0
   // The button's own count — materials ticked for indent and issue (several requisitions' items
   // picked as one list), requisitions ticked for approve (there each is the one thing being decided).
@@ -334,7 +352,7 @@ export function BulkRequisitionDialog({
       ? allBuyRows.filter((r) => rowTicked[r.lineId] && r3(Number(buyQty[r.lineId] || 0)) > 0).length
       : action === 'issue'
         ? allIssueRows.filter((r) => rowTicked[r.lineId]).length
-        : chosen.length
+        : (plans ?? []).filter((p) => p.call && !results[p.mr.id]).reduce((n, p) => n + p.mr.lines.filter((l) => lineTicked[l.id]).length, 0)
 
   /**
    * One requisition's issue call, several lines at a time: the server refuses
@@ -381,6 +399,13 @@ export function BulkRequisitionDialog({
 
   // One at a time, in order: each is its own save, and one refused does not stop the rest.
   const run = async () => {
+    if (action === 'approve') {
+      const bad = chosen.flatMap((c) => c.mr.lines).find((l) => lineTicked[l.id] && (qtyOf(l.id) <= 0 || qtyOf(l.id) > Number(l.requestedQty) + 1e-9))
+      if (bad) {
+        setError(`${bad.item.name.trim()}: type how much to approve — more than 0, and no more than the ${fmt(Number(bad.requestedQty))} ${bad.item.uom.symbol} asked for.`)
+        return
+      }
+    }
     setRunning(true)
     setError(null)
     const toScan: ScanBlock[] = []
@@ -419,10 +444,44 @@ export function BulkRequisitionDialog({
     void refreshOne(mrId)
   }
 
-  // Approve: the requisitions by MO, as the indent and issue tables are, each ticked as one.
+  // Approve: the requisitions by MO, as the indent and issue tables are; each material ticked on its own.
   const approvable = (plans ?? []).filter((p) => p.call && !results[p.mr.id])
-  const approveTickedCount = approvable.filter((p) => ticked[p.mr.id]).length
-  const allApproveTicked = approvable.length > 0 && approveTickedCount === approvable.length
+  const approvableLines = approvable.flatMap((p) => p.mr.lines)
+  const approveTickedCount = approvableLines.filter((l) => lineTicked[l.id]).length
+  const allApproveTicked = approvableLines.length > 0 && approveTickedCount === approvableLines.length
+  const tickedOf = (p: Plan) => p.mr.lines.filter((l) => lineTicked[l.id]).length
+  const tickAll = (lines: Array<{ id: string }>, on: boolean) => setLineTicked((t) => ({ ...t, ...Object.fromEntries(lines.map((l) => [l.id, on])) }))
+  // Unticked on a requisition with something ticked: they wait in a new one. Nothing ticked: it is left as it is.
+  const waitCount = approvable.reduce((n, p) => n + (tickedOf(p) ? p.mr.lines.length - tickedOf(p) : 0), 0)
+  const leftCount = approvable.filter((p) => !tickedOf(p)).length
+  // Short enough to sit beside the buttons: what happens to the unticked, else what approving does.
+  const approveNote = [
+    waitCount || leftCount ? '' : w.what,
+    waitCount ? `${waitCount} unticked ${waitCount === 1 ? 'material waits' : 'materials wait'} for approval in a new requisition.` : '',
+    leftCount ? `${leftCount} with nothing ticked ${leftCount === 1 ? 'stays' : 'stay'} waiting as ${leftCount === 1 ? 'it is' : 'they are'}.` : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+  const placesOf = (l: ProcessRequisition['lines'][number]) => l.item.decimalPlaces ?? l.item.uom.decimalPlaces ?? 3
+  const qtyBox = (l: ProcessRequisition['lines'][number], cls = 'h-8 w-24') => {
+    const asked = Number(l.requestedQty)
+    const q = qtyOf(l.id)
+    const bad = !!lineTicked[l.id] && (q <= 0 || q > asked + 1e-9)
+    return (
+      <StepInput
+        decimals={placesOf(l) > 0}
+        max={asked}
+        disabled={!lineTicked[l.id] || running}
+        className={`form-input ${cls} px-2 text-right text-xs tabular-nums ${bad ? 'border-amber-500' : ''}`}
+        value={approveQty[l.id] ?? ''}
+        placeholder="0"
+        onValueChange={(v) => setApproveQty((x) => ({ ...x, [l.id]: v }))}
+        aria-label={`Approve how much ${l.item.name.trim()}`}
+        title={bad ? `More than 0, and no more than the ${fmt(asked)} asked for` : undefined}
+        data-approve-qty={l.id}
+      />
+    )
+  }
   const approveGroups = (() => {
     const m = new Map<string, { key: string; moNumber: string | null; plans: Plan[] }>()
     for (const p of plans ?? []) {
@@ -470,7 +529,7 @@ export function BulkRequisitionDialog({
           {ran || nothingToDo ? 'Close' : 'Cancel'}
         </button>
       }
-      footerNote={ran ? `${okCount} of ${Object.keys(results).length} done.` : nothingToDo ? undefined : w.what}
+      footerNote={ran ? `${okCount} of ${Object.keys(results).length} done.` : nothingToDo ? undefined : action === 'approve' ? approveNote : w.what}
       error={error}
       onClose={onClose}
       busy={running}
@@ -603,12 +662,12 @@ export function BulkRequisitionDialog({
         </Section>
       ) : action === 'approve' && !ran ? (
         // A table like the indent and issue windows' (29 Dec 2026, the owner: "structured professional elegant"):
-        // each requisition a row to tick, its materials under it.
+        // each requisition a row, each of its materials ticked on its own with the quantity approved.
         <Section
           icon={ClipboardList}
           title="Requisitions to approve"
           actions={
-            approvable.length > 1 ? (
+            approvableLines.length > 1 ? (
               <label className="flex cursor-pointer select-none items-center gap-2 text-xs">
                 <input
                   type="checkbox"
@@ -617,130 +676,183 @@ export function BulkRequisitionDialog({
                   ref={(el) => {
                     if (el) el.indeterminate = approveTickedCount > 0 && !allApproveTicked
                   }}
-                  onChange={(e) => setTicked(Object.fromEntries(approvable.map((p) => [p.mr.id, e.target.checked])))}
+                  onChange={(e) => tickAll(approvableLines, e.target.checked)}
                   aria-label="Select all"
                 />
                 <span className="text-muted-foreground">
-                  {approveTickedCount} of {approvable.length} ticked
+                  {approveTickedCount} of {approvableLines.length} {approvableLines.length === 1 ? 'material' : 'materials'} ticked
                 </span>
               </label>
             ) : undefined
           }
         >
           <div className="border-border hidden overflow-x-auto rounded-lg border sm:block">
-            <table className="data-table table-compact w-full min-w-[640px]" data-approve-table>
+            <table className="data-table table-compact w-full min-w-[720px]" data-approve-table>
               <thead>
                 <tr className="bg-secondary divide-border/60 divide-x">
                   <th style={{ width: 36 }} />
                   <th>Material</th>
-                  {anyStyle && <th style={{ width: '20%' }}>Style</th>}
-                  <th style={{ textAlign: 'right', width: '9rem' }}>Requested</th>
+                  {anyStyle && <th style={{ width: '18%' }}>Style</th>}
+                  <th style={{ textAlign: 'right', width: '8rem' }}>Asked</th>
+                  <th style={{ textAlign: 'right', width: '10rem' }}>Approve</th>
                 </tr>
               </thead>
               {approveGroups.map((g) => (
                 <tbody key={g.key} className="border-border border-t-2">
                   <tr className="bg-secondary/60">
-                    <td colSpan={anyStyle ? 4 : 3} className="px-3 py-1.5">
+                    <td colSpan={anyStyle ? 5 : 4} className="px-3 py-1.5">
                       <span className="text-primary font-mono text-xs font-semibold">{g.moNumber ?? 'No manufacturing order'}</span>
                       <span className="text-muted-foreground ml-2 text-[11px]">
                         {g.plans.length} {g.plans.length === 1 ? 'requisition' : 'requisitions'}
                       </span>
                     </td>
                   </tr>
-                  {g.plans.map((p) => (
-                    <Fragment key={p.mr.id}>
-                      <tr className={`bg-card ${p.call ? '' : 'opacity-60'}`} data-approve-mr={p.mr.mrNumber}>
-                        <td>
-                          <input
-                            type="checkbox"
-                            className="accent-primary"
-                            checked={!!ticked[p.mr.id]}
-                            disabled={!p.call || running}
-                            onChange={(e) => setTicked((t) => ({ ...t, [p.mr.id]: e.target.checked }))}
-                            aria-label={`Include ${p.mr.mrNumber}`}
-                          />
-                        </td>
-                        <td colSpan={anyStyle ? 3 : 2}>
-                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-                            <span className="text-foreground font-mono text-[13px] font-semibold">{p.mr.mrNumber}</span>
-                            <span className="badge badge-neutral">{p.mr.department.name}</span>
-                            <span className="text-muted-foreground">
-                              {p.mr.raisedBy ? `Raised by ${p.mr.raisedBy.name} · ` : ''}
-                              {formatDate(p.mr.requestDate)}
-                            </span>
-                            <span className="text-muted-foreground ml-auto">
-                              {p.mr.lines.length} {p.mr.lines.length === 1 ? 'material' : 'materials'}
-                            </span>
-                          </div>
-                          {p.why && <div className="warn-text mt-1 text-[11px]">{p.why}</div>}
-                        </td>
-                      </tr>
-                      {p.call &&
-                        p.mr.lines.map((l) => (
-                          <tr key={l.id}>
-                            <td />
-                            <td className="text-xs">
-                              <span className="text-primary font-mono">{l.item.code}</span> — <span className="text-foreground">{l.item.name}</span>
-                              {l.ownership === 'CUSTOMER_OWNED' && <span className="badge badge-info ml-2">Customer&apos;s</span>}
-                              {itemShade(l.item) && <div className="text-muted-foreground text-[11px]">{itemShade(l.item)}</div>}
-                            </td>
-                            {anyStyle && <td className="text-muted-foreground text-xs">{l.styleNo || '—'}</td>}
-                            <td className="text-right text-xs tabular-nums">
-                              <span className="text-foreground font-semibold">{fmt(Number(l.requestedQty))}</span> <span className="text-muted-foreground">{l.item.uom.symbol}</span>
-                            </td>
-                          </tr>
-                        ))}
-                    </Fragment>
-                  ))}
+                  {g.plans.map((p) => {
+                    const t = tickedOf(p)
+                    const all = t === p.mr.lines.length
+                    return (
+                      <Fragment key={p.mr.id}>
+                        <tr className={`bg-card ${p.call ? '' : 'opacity-60'}`} data-approve-mr={p.mr.mrNumber}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              className="accent-primary"
+                              checked={!!p.call && all}
+                              ref={(el) => {
+                                if (el) el.indeterminate = !!p.call && t > 0 && !all
+                              }}
+                              disabled={!p.call || running}
+                              onChange={(e) => tickAll(p.mr.lines, e.target.checked)}
+                              aria-label={`Include all of ${p.mr.mrNumber}`}
+                            />
+                          </td>
+                          <td colSpan={anyStyle ? 4 : 3}>
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                              <span className="text-foreground font-mono text-[13px] font-semibold">{p.mr.mrNumber}</span>
+                              <span className="badge badge-neutral">{p.mr.department.name}</span>
+                              <span className="text-muted-foreground">
+                                {p.mr.raisedBy ? `Raised by ${p.mr.raisedBy.name} · ` : ''}
+                                {formatDate(p.mr.requestDate)}
+                              </span>
+                              <span className="text-muted-foreground ml-auto">
+                                {p.call && !all ? `${t} of ${p.mr.lines.length} ticked` : `${p.mr.lines.length} ${p.mr.lines.length === 1 ? 'material' : 'materials'}`}
+                              </span>
+                            </div>
+                            {p.why && <div className="warn-text mt-1 text-[11px]">{p.why}</div>}
+                          </td>
+                        </tr>
+                        {p.call &&
+                          p.mr.lines.map((l) => {
+                            const on = !!lineTicked[l.id]
+                            const asked = Number(l.requestedQty)
+                            const cut = on && qtyOf(l.id) > 0 && qtyOf(l.id) < asked - 1e-9
+                            return (
+                              <tr key={l.id} className={on ? '' : 'opacity-70'} data-approve-line={l.item.code}>
+                                <td>
+                                  <input
+                                    type="checkbox"
+                                    className="accent-primary"
+                                    checked={on}
+                                    disabled={running}
+                                    onChange={(e) => setLineTicked((x) => ({ ...x, [l.id]: e.target.checked }))}
+                                    aria-label={`Approve ${l.item.name.trim()}`}
+                                  />
+                                </td>
+                                <td className="text-xs">
+                                  <span className="text-primary font-mono">{l.item.code}</span> — <span className="text-foreground">{l.item.name}</span>
+                                  {l.ownership === 'CUSTOMER_OWNED' && <span className="badge badge-info ml-2">Customer&apos;s</span>}
+                                  {itemShade(l.item) && <div className="text-muted-foreground text-[11px]">{itemShade(l.item)}</div>}
+                                  {!on && tickedOf(p) > 0 && <div className="text-muted-foreground text-[11px] italic">Waits — moves to a new requisition</div>}
+                                </td>
+                                {anyStyle && <td className="text-muted-foreground text-xs">{l.styleNo || '—'}</td>}
+                                <td className="text-right text-xs tabular-nums">
+                                  <span className="text-foreground">{fmt(asked)}</span> <span className="text-muted-foreground">{l.item.uom.symbol}</span>
+                                </td>
+                                <td>
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    {qtyBox(l)}
+                                    <span className="text-muted-foreground w-8 text-xs">{l.item.uom.symbol}</span>
+                                  </div>
+                                  {cut && <div className="text-primary mt-0.5 text-right text-[11px]">{fmt(asked - qtyOf(l.id))} not approved</div>}
+                                </td>
+                              </tr>
+                            )
+                          })}
+                      </Fragment>
+                    )
+                  })}
                 </tbody>
               ))}
             </table>
           </div>
-          {/* On a phone: a card a requisition, its materials and quantities under it. */}
+          {/* On a phone: a card a requisition, each material ticked and its quantity typed under it. */}
           <div className="space-y-3 sm:hidden">
             {approveGroups.map((g) => (
               <div key={g.key} className="space-y-2">
                 <p className="text-primary px-1 font-mono text-xs font-semibold">{g.moNumber ?? 'No manufacturing order'}</p>
-                {g.plans.map((p) => (
-                  <label key={p.mr.id} className={`border-border bg-card block rounded-lg border p-3 ${p.call ? '' : 'opacity-60'}`}>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        className="accent-primary"
-                        checked={!!ticked[p.mr.id]}
-                        disabled={!p.call || running}
-                        onChange={(e) => setTicked((t) => ({ ...t, [p.mr.id]: e.target.checked }))}
-                        aria-label={`Include ${p.mr.mrNumber}`}
-                      />
-                      <span className="text-foreground font-mono text-[13px] font-semibold">{p.mr.mrNumber}</span>
-                      <span className="badge badge-neutral">{p.mr.department.name}</span>
+                {g.plans.map((p) => {
+                  const t = tickedOf(p)
+                  const all = t === p.mr.lines.length
+                  return (
+                    <div key={p.mr.id} className={`border-border bg-card rounded-lg border p-3 ${p.call ? '' : 'opacity-60'}`}>
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          className="accent-primary"
+                          checked={!!p.call && all}
+                          ref={(el) => {
+                            if (el) el.indeterminate = !!p.call && t > 0 && !all
+                          }}
+                          disabled={!p.call || running}
+                          onChange={(e) => tickAll(p.mr.lines, e.target.checked)}
+                          aria-label={`Include all of ${p.mr.mrNumber}`}
+                        />
+                        <span className="text-foreground font-mono text-[13px] font-semibold">{p.mr.mrNumber}</span>
+                        <span className="badge badge-neutral">{p.mr.department.name}</span>
+                      </label>
+                      <p className="text-muted-foreground mt-1 text-[11px]">
+                        {p.mr.raisedBy ? `Raised by ${p.mr.raisedBy.name} · ` : ''}
+                        {formatDate(p.mr.requestDate)}
+                      </p>
+                      {p.why && <p className="warn-text mt-1 text-[11px]">{p.why}</p>}
+                      {p.call && (
+                        <ul className="border-border divide-border mt-2 divide-y border-t">
+                          {p.mr.lines.map((l) => {
+                            const on = !!lineTicked[l.id]
+                            return (
+                              <li key={l.id} className={`flex items-start gap-2 py-2 text-xs ${on ? '' : 'opacity-70'}`}>
+                                <input
+                                  type="checkbox"
+                                  className="accent-primary mt-0.5"
+                                  checked={on}
+                                  disabled={running}
+                                  onChange={(e) => setLineTicked((x) => ({ ...x, [l.id]: e.target.checked }))}
+                                  aria-label={`Approve ${l.item.name.trim()}`}
+                                />
+                                <span className="min-w-0 flex-1">
+                                  <span className="text-foreground block">{l.item.name}</span>
+                                  <span className="text-muted-foreground block text-[11px]">
+                                    <span className="font-mono">{l.item.code}</span>
+                                    {itemShade(l.item) ? ` · ${itemShade(l.item)}` : ''}
+                                    {l.ownership === 'CUSTOMER_OWNED' ? " · Customer's" : ''}
+                                  </span>
+                                  <span className="text-muted-foreground block text-[11px]">
+                                    Asked {fmt(Number(l.requestedQty))} {l.item.uom.symbol}
+                                    {!on && t > 0 ? ' · waits in a new requisition' : ''}
+                                  </span>
+                                </span>
+                                <span className="flex shrink-0 items-center gap-1">
+                                  {qtyBox(l, 'h-8 w-20')}
+                                  <span className="text-muted-foreground text-[11px]">{l.item.uom.symbol}</span>
+                                </span>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      )}
                     </div>
-                    <p className="text-muted-foreground mt-1 text-[11px]">
-                      {p.mr.raisedBy ? `Raised by ${p.mr.raisedBy.name} · ` : ''}
-                      {formatDate(p.mr.requestDate)}
-                    </p>
-                    {p.why && <p className="warn-text mt-1 text-[11px]">{p.why}</p>}
-                    {p.call && (
-                      <ul className="border-border mt-2 divide-border divide-y border-t">
-                        {p.mr.lines.map((l) => (
-                          <li key={l.id} className="flex items-start justify-between gap-3 py-1.5 text-xs">
-                            <span className="min-w-0">
-                              <span className="text-foreground block">{l.item.name}</span>
-                              <span className="text-muted-foreground block text-[11px]">
-                                <span className="font-mono">{l.item.code}</span>
-                                {itemShade(l.item) ? ` · ${itemShade(l.item)}` : ''}
-                                {l.ownership === 'CUSTOMER_OWNED' ? " · Customer's" : ''}
-                              </span>
-                            </span>
-                            <span className="shrink-0 tabular-nums">
-                              <span className="text-foreground font-semibold">{fmt(Number(l.requestedQty))}</span> <span className="text-muted-foreground">{l.item.uom.symbol}</span>
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </label>
-                ))}
+                  )
+                })}
               </div>
             ))}
           </div>
