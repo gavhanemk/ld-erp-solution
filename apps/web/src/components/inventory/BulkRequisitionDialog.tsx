@@ -15,6 +15,7 @@ import { noBuyBox, planRows, r3, shortOf, spread, startingQty, type FulfilData }
 import { isAdminRole } from '@/lib/access'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { otherWayOut, type MoMaterialOut } from './MoMaterialWarning'
+import { NotNeededDialog } from '@/components/production/NotNeededDialog'
 
 /**
  * Several requisitions at once — an MO raises one per department, and taking
@@ -151,6 +152,29 @@ export function BulkRequisitionDialog({
   // unticked waits for approval in a new requisition; a quantity typed lower is all that is approved of it.
   const [lineTicked, setLineTicked] = useState<Record<string, boolean>>({})
   const [approveQty, setApproveQty] = useState<Record<string, string>>({})
+  // A material of an order's requisition being marked not needed on that order (29 Dec 2026, the owner), and what it said.
+  const [dropping, setDropping] = useState<{ mr: ProcessRequisition; line: ProcessRequisition['lines'][number] } | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const dropped = (mrId: string, lineId: string, message: string) => {
+    setDropping(null)
+    setNotice(message)
+    // The line is off the requisition now (or asks for nothing): out of the window; a requisition left empty is closed.
+    setPlans((ps) =>
+      ps
+        ? ps.map((p) => {
+            if (p.mr.id !== mrId) return p
+            const lines = p.mr.lines.filter((l) => l.id !== lineId)
+            return lines.length ? { ...p, mr: { ...p.mr, lines } } : { ...p, mr: { ...p.mr, lines }, call: null, why: 'Nothing left on it: closed.' }
+          })
+        : ps,
+    )
+    setLineTicked((t) => {
+      const n = { ...t }
+      delete n[lineId]
+      return n
+    })
+    onDone()
+  }
   const [results, setResults] = useState<Record<string, Result>>({})
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -534,6 +558,11 @@ export function BulkRequisitionDialog({
       onClose={onClose}
       busy={running}
     >
+      {notice && (
+        <p className="mb-3 flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-foreground" data-approve-notice>
+          <CheckCircle2 size={14} className="mt-px shrink-0 text-emerald-600" /> {notice}
+        </p>
+      )}
       {!plans ? (
         <p className="text-muted-foreground flex items-center gap-2 text-sm">
           <Loader2 size={15} className="animate-spin" /> Working out what each one needs…
@@ -763,6 +792,18 @@ export function BulkRequisitionDialog({
                                   {l.ownership === 'CUSTOMER_OWNED' && <span className="badge badge-info ml-2">Customer&apos;s</span>}
                                   {itemShade(l.item) && <div className="text-muted-foreground text-[11px]">{itemShade(l.item)}</div>}
                                   {!on && tickedOf(p) > 0 && <div className="text-muted-foreground text-[11px] italic">Waits — moves to a new requisition</div>}
+                                  {p.mr.mo && (
+                                    <button
+                                      type="button"
+                                      className="text-muted-foreground hover:text-primary block text-[11px] hover:underline"
+                                      onClick={() => setDropping({ mr: p.mr, line: l })}
+                                      disabled={running}
+                                      title={`${p.mr.mo.moNumber} can be made without it`}
+                                      data-not-needed-line={l.item.code}
+                                    >
+                                      Not needed on this order?
+                                    </button>
+                                  )}
                                 </td>
                                 {anyStyle && <td className="text-muted-foreground text-xs">{l.styleNo || '—'}</td>}
                                 <td className="text-right text-xs tabular-nums">
@@ -840,6 +881,11 @@ export function BulkRequisitionDialog({
                                     Asked {fmt(Number(l.requestedQty))} {l.item.uom.symbol}
                                     {!on && t > 0 ? ' · waits in a new requisition' : ''}
                                   </span>
+                                  {p.mr.mo && (
+                                    <button type="button" className="text-muted-foreground hover:text-primary block text-[11px] hover:underline" onClick={() => setDropping({ mr: p.mr, line: l })} disabled={running}>
+                                      Not needed on this order?
+                                    </button>
+                                  )}
                                 </span>
                                 <span className="flex shrink-0 items-center gap-1">
                                   {qtyBox(l, 'h-8 w-20')}
@@ -1046,6 +1092,17 @@ export function BulkRequisitionDialog({
         </div>
       )}
       {scanning && <ScanIssueModal blocks={scanning} onIssued={scannedOff} onClose={() => setScanning(null)} />}
+      {dropping && dropping.mr.mo && (
+        <NotNeededDialog
+          moId={dropping.mr.mo.id}
+          moNumber={dropping.mr.mo.moNumber}
+          item={dropping.line.item}
+          target={{ mrLineId: dropping.line.id }}
+          still={`${fmt(Math.max(0, Number(dropping.line.requestedQty) - Number(dropping.line.issuedQty)))} ${dropping.line.item.uom.symbol} on ${dropping.mr.mrNumber}`}
+          onClose={() => setDropping(null)}
+          onSaved={(msg) => dropped(dropping.mr.id, dropping.line.id, msg)}
+        />
+      )}
     </FormFrame>
   )
 }

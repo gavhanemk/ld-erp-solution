@@ -603,6 +603,8 @@ export interface MaterialItem {
   forPieces: number
   mrNumbers: string[]
   mustIssue: boolean
+  /** Marked not needed on this order (29 Dec 2026): not waited for. */
+  notNeeded?: boolean
 }
 export interface MaterialPortion {
   of: number

@@ -170,6 +170,7 @@ export function MaterialGate({
 
 /** An item's own word: issued in full, part issued, not issued, or brought by the contractor. */
 function itemStatus(i: MaterialItem): { label: string; cls: string } {
+  if (i.notNeeded) return { label: 'Not needed on this order', cls: 'badge-neutral' }
   if (!i.mustIssue) return { label: 'Contractor brings', cls: 'badge-neutral' }
   if (i.covers >= i.forPieces && i.used <= i.ready + 1e-6) return { label: 'Issued', cls: 'badge-success' }
   if (i.issued + (i.handedOver ?? 0) > 1e-9) return { label: 'Part issued', cls: 'badge-warning' }
