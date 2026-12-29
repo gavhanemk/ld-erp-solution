@@ -180,6 +180,7 @@ export function BulkRequisitionDialog({
     onDone()
   }
   const [results, setResults] = useState<Record<string, Result>>({})
+  const [sent, setSent] = useState<Record<string, Record<string, unknown>>>({})
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // Lines refused because their stock is stickered: issued by scan in a window of their own, over this one.
@@ -443,6 +444,7 @@ export function BulkRequisitionDialog({
     }
     setRunning(true)
     setError(null)
+    setSent((s) => ({ ...s, ...Object.fromEntries(chosen.map((c) => [c.mr.id, c.call.body])) }))
     const toScan: ScanBlock[] = []
     for (const p of chosen) {
       if (action === 'issue') {
@@ -584,6 +586,55 @@ export function BulkRequisitionDialog({
         data-approve-qty={l.id}
       />
     )
+  }
+  /** Done, refused by the server, or not sent. */
+  const resultIcon = (r: Result | undefined) =>
+    r ? (r.ok ? <CheckCircle2 size={16} className="text-emerald-500" /> : <CircleAlert size={16} className="text-red-500" />) : <span className="text-muted-foreground block w-4 text-center">–</span>
+  /** Each material of a requisition with what was done with it, for the results table. */
+  const resultLines = (p: Plan) => {
+    const r = results[p.mr.id]
+    const body = sent[p.mr.id] as { lines?: Array<{ lineId: string; qty?: number; issueQty?: number; buyQty?: number }>; refuse?: Array<{ lineId: string; reason: string }> } | undefined
+    const base = (l: ProcessRequisition['lines'][number]) => ({ id: l.id, code: l.item.code, name: l.item.name.trim(), shade: itemShade(l.item), style: l.styleNo ?? '', asked: Number(l.requestedQty), unit: l.item.uom.symbol })
+    const out = (l: ProcessRequisition['lines'][number], text: string, cls: string) => ({ ...base(l), text, cls })
+    if (action === 'approve') {
+      return p.mr.lines.map((l) => {
+        const asked = Number(l.requestedQty)
+        const unit = l.item.uom.symbol
+        const was = approvalOf(l, p.mr)
+        if (was !== 'PENDING') return out(l, was === 'APPROVED' ? 'Approved earlier' : `Refused earlier${l.refuseReason ? `: ${l.refuseReason}` : ''}`, 'badge-neutral')
+        if (!r || !body) return out(l, 'Still waiting for approval', 'badge-warning')
+        if (!r.ok) return out(l, 'Not saved', 'badge-danger')
+        if (!body.lines && !body.refuse) return out(l, `Approved · ${fmt(asked)} ${unit}`, 'badge-success')
+        const a = body.lines?.find((x) => x.lineId === l.id)
+        const f = body.refuse?.find((x) => x.lineId === l.id)
+        if (a) return out(l, (a.qty ?? asked) < asked - 1e-9 ? `Approved ${fmt(a.qty ?? asked)} of ${fmt(asked)} ${unit}` : `Approved · ${fmt(asked)} ${unit}`, 'badge-success')
+        if (f) return out(l, `Refused: ${f.reason}`, 'badge-danger')
+        return out(l, 'Still waiting for approval', 'badge-warning')
+      })
+    }
+    // Indent and issue: the materials that were ticked for it.
+    const ticked = action === 'indent' ? (p.buyRows ?? []).filter((x) => rowTicked[x.lineId]) : (p.issueRows ?? []).filter((x) => rowTicked[x.lineId])
+    return ticked.flatMap((x) => {
+      const l = p.mr.lines.find((y) => y.id === x.lineId)
+      if (!l) return []
+      if (!r) return [out(l, 'Not sent', 'badge-neutral')]
+      if (!r.ok && !r.blocks?.length) return [out(l, 'Not saved', 'badge-danger')]
+      if (r.blocks?.some((b) => b.lineId === l.id)) return [out(l, 'Scan its sticker to issue', 'badge-warning')]
+      if (action === 'indent') return [out(l, `On the indent · ${fmt(Number(buyQty[l.id] || 0))} ${l.item.uom.symbol}`, 'badge-info')]
+      const issuing = (p.issueRows ?? []).find((y) => y.lineId === l.id)
+      return [out(l, `Issued · ${fmt(issuing?.issuing ?? 0)} ${l.item.uom.symbol}${issuing?.storesText ? ` from ${issuing.storesText}` : ''}`, 'badge-success')]
+    })
+  }
+  /** A saved approval in a word: what its materials now are (the materials say the rest). */
+  const approvalTag = (p: Plan) => {
+    const outs = resultLines(p).map((m) => m.text)
+    const approved = outs.filter((x) => x.startsWith('Approved')).length
+    const waiting = outs.filter((x) => x.startsWith('Still waiting')).length
+    const refused = outs.filter((x) => x.startsWith('Refused')).length
+    if (approved && waiting) return <span className="badge badge-info">Part approved · {waiting} waiting</span>
+    if (approved) return <span className="badge badge-success">{refused ? `Approved · ${refused} refused` : 'Approved'}</span>
+    if (refused && !waiting) return <span className="badge badge-danger">Refused</span>
+    return <span className="badge badge-warning">Still waiting</span>
   }
   const approveGroups = (() => {
     const m = new Map<string, { key: string; moNumber: string | null; plans: Plan[] }>()
@@ -1106,87 +1157,152 @@ export function BulkRequisitionDialog({
           </Section>
         </div>
       ) : (
-        <div className="space-y-2">
-          {plans.map((p) => {
-            const r = results[p.mr.id]
-            return (
-              <div key={p.mr.id} className={`border-border bg-card flex gap-3 rounded-lg border p-3 ${!p.call ? 'opacity-60' : ''}`}>
-                <div className="pt-0.5">
-                  {r ? (
-                    r.ok ? <CheckCircle2 size={16} className="text-emerald-500" /> : <CircleAlert size={16} className="text-red-500" />
-                  ) : (
-                    <input
-                      type="checkbox"
-                      checked={!!ticked[p.mr.id]}
-                      disabled={!p.call || running}
-                      onChange={(e) => setTicked((t) => ({ ...t, [p.mr.id]: e.target.checked }))}
-                      aria-label={`Include ${p.mr.mrNumber}`}
-                    />
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <span className="bg-primary/10 text-primary flex h-6 w-6 shrink-0 items-center justify-center rounded-md">
-                      <ClipboardList size={13} />
-                    </span>
-                    <span className="text-foreground font-mono text-sm font-semibold">{p.mr.mrNumber}</span>
-                    <span className="text-muted-foreground text-xs">
-                      {p.mr.department.name}
-                      {p.mr.mo ? ` · ${p.mr.mo.moNumber}` : ''}
-                    </span>
-                  </div>
-                  <div className="mt-1.5 pl-8">
-                    {r ? (
-                      <>
-                        {r.blocks?.length ? (
-                          <div className="space-y-1.5">
-                            {r.ok && <p className="text-xs text-foreground">{r.message}</p>}
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                              <p className="warn-text text-xs font-medium">
-                                {r.blocks.length === 1 ? `${r.blocks[0].itemName} is` : `${r.blocks.length} items are`} in stickered packages — issued by scanning stickers.
-                              </p>
-                              <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => setScanning(r.blocks!)}>
-                                <ScanLine size={14} /> Scan to issue
-                              </button>
+        // What happened, as a table like the windows' own (29 Dec 2026, the owner: "structured professional elegant"):
+        // each requisition a row with its outcome, each material under it with what was done with it.
+        <Section
+          icon={CheckCircle2}
+          title={action === 'approve' ? 'Decisions saved' : action === 'indent' ? 'Put on the indent' : 'Issued'}
+          actions={
+            <span className="text-muted-foreground text-xs">
+              {okCount} of {Object.keys(results).length} saved{Object.keys(results).length > okCount ? ` · ${Object.keys(results).length - okCount} not saved` : ''}
+            </span>
+          }
+        >
+          <div className="border-border hidden overflow-x-auto rounded-lg border sm:block">
+            <table className="data-table table-compact w-full min-w-[720px]" data-results-table>
+              <thead>
+                <tr className="bg-secondary divide-border/60 divide-x">
+                  <th style={{ width: 36 }} />
+                  <th>Material</th>
+                  {anyStyle && <th style={{ width: '18%' }}>Style</th>}
+                  <th style={{ textAlign: 'right', width: '8rem' }}>Asked</th>
+                  <th style={{ textAlign: 'right', width: '14rem' }}>Result</th>
+                </tr>
+              </thead>
+              {approveGroups.map((g) => (
+                <tbody key={g.key} className="border-border border-t-2">
+                  <tr className="bg-secondary/60">
+                    <td colSpan={anyStyle ? 5 : 4} className="px-3 py-1.5">
+                      <span className="text-primary font-mono text-xs font-semibold">{g.moNumber ?? 'No manufacturing order'}</span>
+                      <span className="text-muted-foreground ml-2 text-[11px]">
+                        {g.plans.length} {g.plans.length === 1 ? 'requisition' : 'requisitions'}
+                      </span>
+                    </td>
+                  </tr>
+                  {g.plans.map((p) => {
+                    const r = results[p.mr.id]
+                    const mats = resultLines(p)
+                    return (
+                      <Fragment key={p.mr.id}>
+                        <tr className={r ? (r.ok ? 'bg-card' : 'bg-red-500/5') : 'bg-card opacity-70'} data-result-mr={p.mr.mrNumber}>
+                          <td>{resultIcon(r)}</td>
+                          <td colSpan={anyStyle ? 4 : 3}>
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                              <span className="text-foreground font-mono text-[13px] font-semibold">{p.mr.mrNumber}</span>
+                              <span className="badge badge-neutral">{p.mr.department.name}</span>
+                              {action === 'approve' && r?.ok ? (
+                                approvalTag(p)
+                              ) : (
+                                <span className={r ? (r.ok ? 'text-foreground' : 'font-medium text-red-500') : 'text-muted-foreground'}>
+                                  {r ? r.message : p.why ?? 'Nothing ticked on it: left as it was.'}
+                                </span>
+                              )}
+                              <span className="ml-auto flex items-center gap-2">
+                                {r?.blocks?.length ? (
+                                  <button type="button" className="btn-primary h-7 px-2.5 text-xs" onClick={() => setScanning(r.blocks!)}>
+                                    <ScanLine size={13} /> Scan to issue
+                                  </button>
+                                ) : null}
+                                {r?.ok && r.outward && (
+                                  <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onClick={() => onLabels(r.outward!)}>
+                                    <Tag size={13} /> Labels
+                                  </button>
+                                )}
+                              </span>
                             </div>
-                          </div>
-                        ) : (
-                          <p className={`text-xs ${r.ok ? 'text-foreground' : 'text-red-500'}`}>{r.message}</p>
-                        )}
-                      </>
-                    ) : p.why ? (
-                      <p className="text-muted-foreground text-xs">{p.why}</p>
-                    ) : (
-                      <>
-                        <ul className="space-y-0.5">
-                          {p.lines.map((t) => {
-                            const { name, detail } = splitLine(t)
-                            return (
-                              <li key={t} className="flex items-baseline justify-between gap-3 text-xs">
-                                <span className="text-muted-foreground min-w-0 truncate">{name}</span>
-                                <span className="text-foreground shrink-0 tabular-nums">{detail}</span>
-                              </li>
-                            )
-                          })}
-                        </ul>
-                        {!!p.warn?.length && (
-                          <p className="mt-1.5 text-xs text-amber-600">
-                            Already sent to a job worker for {p.mr.mo?.moNumber}: {p.warn.join('; ')}. Issuing it as well may send it twice.
-                          </p>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </div>
-                {r?.ok && r.outward && (
-                  <button type="button" className="btn-secondary h-8 shrink-0 px-2.5 text-xs" onClick={() => onLabels(r.outward!)}>
-                    <Tag size={13} /> Labels
-                  </button>
-                )}
+                            {!!r?.blocks?.length && (
+                              <div className="warn-text mt-1 text-[11px]">
+                                {r.blocks.length === 1 ? `${r.blocks[0].itemName} is` : `${r.blocks.length} items are`} in stickered packages — issued by scanning stickers.
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                        {mats.map((m) => (
+                          <tr key={m.id} data-result-line={m.code}>
+                            <td />
+                            <td className="text-xs">
+                              <span className="text-primary font-mono">{m.code}</span> — <span className="text-foreground">{m.name}</span>
+                              {m.shade && <div className="text-muted-foreground text-[11px]">{m.shade}</div>}
+                            </td>
+                            {anyStyle && <td className="text-muted-foreground text-xs">{m.style || '—'}</td>}
+                            <td className="text-right text-xs tabular-nums">
+                              <span className="text-foreground">{fmt(m.asked)}</span> <span className="text-muted-foreground">{m.unit}</span>
+                            </td>
+                            <td className="text-right">
+                              <span className={`badge ${m.cls} whitespace-normal text-left`}>{m.text}</span>
+                            </td>
+                          </tr>
+                        ))}
+                      </Fragment>
+                    )
+                  })}
+                </tbody>
+              ))}
+            </table>
+          </div>
+          {/* On a phone: a card a requisition, each material's result under it. */}
+          <div className="space-y-3 sm:hidden">
+            {approveGroups.map((g) => (
+              <div key={g.key} className="space-y-2">
+                <p className="text-primary px-1 font-mono text-xs font-semibold">{g.moNumber ?? 'No manufacturing order'}</p>
+                {g.plans.map((p) => {
+                  const r = results[p.mr.id]
+                  return (
+                    <div key={p.mr.id} className={`border-border rounded-lg border p-3 ${r ? (r.ok ? 'bg-card' : 'bg-red-500/5') : 'bg-card opacity-70'}`}>
+                      <div className="flex items-center gap-2">
+                        {resultIcon(r)}
+                        <span className="text-foreground font-mono text-[13px] font-semibold">{p.mr.mrNumber}</span>
+                        <span className="badge badge-neutral">{p.mr.department.name}</span>
+                      </div>
+                      {action === 'approve' && r?.ok ? (
+                        <div className="mt-1.5">{approvalTag(p)}</div>
+                      ) : (
+                        <p className={`mt-1 text-[11px] ${r ? (r.ok ? 'text-foreground' : 'font-medium text-red-500') : 'text-muted-foreground'}`}>{r ? r.message : p.why ?? 'Nothing ticked on it: left as it was.'}</p>
+                      )}
+                      <ul className="border-border divide-border mt-2 divide-y border-t">
+                        {resultLines(p).map((m) => (
+                          <li key={m.id} className="flex items-start justify-between gap-2 py-2 text-xs">
+                            <span className="min-w-0">
+                              <span className="text-foreground block">{m.name}</span>
+                              <span className="text-muted-foreground block text-[11px]">
+                                <span className="font-mono">{m.code}</span> · asked {fmt(m.asked)} {m.unit}
+                              </span>
+                            </span>
+                            <span className={`badge ${m.cls} shrink-0`}>{m.text}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      {(r?.blocks?.length || (r?.ok && r.outward)) && (
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {!!r?.blocks?.length && (
+                            <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => setScanning(r.blocks!)}>
+                              <ScanLine size={14} /> Scan to issue
+                            </button>
+                          )}
+                          {r?.ok && r.outward && (
+                            <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => onLabels(r.outward!)}>
+                              <Tag size={13} /> Labels
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
               </div>
-            )
-          })}
-        </div>
+            ))}
+          </div>
+        </Section>
       )}
       {scanning && <ScanIssueModal blocks={scanning} onIssued={scannedOff} onClose={() => setScanning(null)} />}
       {refusing && (
