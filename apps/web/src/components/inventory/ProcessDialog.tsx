@@ -27,6 +27,7 @@ import { IssuePhoneQr } from './IssuePhoneQr'
 import { packPickList, pickLinkFor } from './issuePickLink'
 import { MoMaterialWarning, useMoMaterialOut } from './MoMaterialWarning'
 import { Section } from '@/components/purchase/Section'
+import { SidePanel } from '@/components/ui/SidePanel'
 
 /**
  * Working on an approved requisition: three forms in one window, one tab each.
@@ -93,9 +94,9 @@ const TABS: Array<{ key: ProcessTab; label: string; short: string; icon: LucideI
 ]
 
 /** One fact about the requisition: a small label, its value, and a line under it. Never cut short. */
-function Fact({ label, children, sub, bad }: { label: string; children: ReactNode; sub?: ReactNode; bad?: boolean }) {
+function Fact({ label, children, sub, bad, flat = false }: { label: string; children: ReactNode; sub?: ReactNode; bad?: boolean; flat?: boolean }) {
   return (
-    <div className="min-w-0 px-0 lg:px-4 lg:first:pl-0">
+    <div className={`min-w-0 ${flat ? '' : 'px-0 lg:px-4 lg:first:pl-0'}`}>
       <div className="text-xs text-muted-foreground">{label}</div>
       <div className={`mt-0.5 break-words font-semibold ${bad ? 'text-red-500' : 'text-foreground'}`}>{children}</div>
       {sub && <div className="break-words text-sm text-muted-foreground">{sub}</div>}
@@ -1151,13 +1152,9 @@ export function ProcessDialog({
         ? 'Scan or select the stickered items; type how much of the others and press Review & Issue.'
         : 'Enter a quantity to issue.'
 
-  const summarySection = (
+  const facts = (flat: boolean) => (
     <>
-      {/* What it is for, who has had a hand in it, and where it stands — one section, read top to
-          bottom, rather than three boxes competing for the eye. */}
-      <Section icon={ClipboardList} title="Requisition summary">
-        <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-3 lg:grid-cols-7 lg:gap-x-0 lg:divide-x lg:divide-border">
-          <Fact label="For order" sub={mr.so?.customer.name}>
+          <Fact flat={flat} label="For order" sub={mr.so?.customer.name}>
             {mr.so ? (
               <a href={`/sales/orders?q=${encodeURIComponent(mr.so.soNumber)}`} target="_blank" rel="noreferrer" className="font-mono text-primary hover:underline">
                 {mr.so.soNumber}
@@ -1166,7 +1163,7 @@ export function ProcessDialog({
               'No sales order'
             )}
           </Fact>
-          <Fact label="Manufacturing order" sub={shared.style ? `style ${shared.style}` : null}>
+          <Fact flat={flat} label="Manufacturing order" sub={shared.style ? `style ${shared.style}` : null}>
             {mo ? (
               <a href={`/production/orders?open=${mo.id}`} target="_blank" rel="noreferrer" className="font-mono text-primary hover:underline">
                 {mo.moNumber}
@@ -1176,28 +1173,25 @@ export function ProcessDialog({
             )}
           </Fact>
           <Fact
+            flat={flat}
             label="Department asking"
             sub={shared.purpose && shared.purpose.toLowerCase() !== mr.department.name.toLowerCase() ? forText(shared.purpose) : null}
           >
             {mr.department.name}
           </Fact>
-          <Fact label="From store">{shared.store ?? 'Different stores — see each item'}</Fact>
-          <Fact label="Raised by" sub={formatDate(mr.requestDate)}>
+          <Fact flat={flat} label="From store">{shared.store ?? 'Different stores — see each item'}</Fact>
+          <Fact flat={flat} label="Raised by" sub={formatDate(mr.requestDate)}>
             {mr.raisedBy?.name ?? '—'}
           </Fact>
-          <Fact label="Approved by">{mr.approvedBy?.name ?? 'Not yet'}</Fact>
-          <Fact label="Needed by" sub={dueIn} bad={late}>
+          <Fact flat={flat} label="Approved by">{mr.approvedBy?.name ?? 'Not yet'}</Fact>
+          <Fact flat={flat} label="Needed by" sub={dueIn} bad={late}>
             {mr.requiredDate ? formatDate(mr.requiredDate) : 'Not given'}
           </Fact>
-        </div>
-        {note && (
-          <p className="mt-3 border-t border-border pt-2 text-sm">
-            <span className="text-muted-foreground">Note: </span>
-            <span className="text-foreground">{note}</span>
-          </p>
-        )}
-        {/* Where it stands, in one line (26 Dec 2026, the owner: one progress line, not five boxes). */}
-        {data && (() => {
+    </>
+  )
+  // Where it stands, in one line (26 Dec 2026, the owner: one progress line, not five boxes).
+  const progressLine = data
+    ? (() => {
           const live = rows.filter((r) => r.owed > 0)
           const needsStickers = live.filter((r) => loose.some((x) => x.lineId === r.l.id) && !r.stores.some((s) => s.packN > 0 && s.free > 0)).length
           const short = live.filter((r) => r.free + 1e-9 < r.owed).length
@@ -1210,7 +1204,7 @@ export function ProcessDialog({
             { n: summary.done, text: 'issued in full', dot: 'bg-primary' },
           ]
           return (
-            <div className="mt-4 border-t border-border pt-3">
+            <>
               <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm">
                 {bits
                   .filter((b, i) => i === 0 || b.n > 0)
@@ -1230,12 +1224,45 @@ export function ProcessDialog({
               <div className="mt-2 h-1 overflow-hidden rounded-full bg-secondary" aria-hidden>
                 <div className="h-full bg-emerald-500" style={{ width: `${Math.min(100, Math.round(bar * 100))}%` }} />
               </div>
-            </div>
+            </>
           )
-        })()}
+        })()
+    : null
+  const summarySection = (
+    <>
+      {/* What it is for, who has had a hand in it, and where it stands — one section, read top to
+          bottom, rather than three boxes competing for the eye. */}
+      <Section icon={ClipboardList} title="Requisition summary">
+        <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-3 lg:grid-cols-7 lg:gap-x-0 lg:divide-x lg:divide-border">{facts(false)}</div>
+        {note && (
+          <p className="mt-3 border-t border-border pt-2 text-sm">
+            <span className="text-muted-foreground">Note: </span>
+            <span className="text-foreground">{note}</span>
+          </p>
+        )}
+        {progressLine && <div className="mt-4 border-t border-border pt-3">{progressLine}</div>}
       </Section>
     </>
   )
+  type MrEvent = NonNullable<typeof data>['events'][number]
+  const eventWhat = (e: MrEvent) =>
+    e.action === 'CREATE'
+      ? 'raised it'
+      : e.action === 'APPROVE'
+        ? 'approved it'
+        : e.action === 'REJECT'
+          ? 'refused it'
+          : e.linkedMo
+            ? `linked it to ${e.linkedMo}`
+            : e.handedOver?.length
+              ? `issued ${e.handedOver.join(', ')}`
+              : e.reservedNow?.length
+                ? `kept aside ${e.reservedNow.join(', ')}`
+                : e.plan
+                  ? 'changed the indent'
+                  : e.closeReason
+                    ? `closed it: ${e.closeReason}`
+                    : 'updated it'
   const historySection = (
     <>
       {/* What has happened so far, folded away. */}
@@ -1261,24 +1288,7 @@ export function ProcessDialog({
           {showHistory && (
             <ol className="space-y-1.5 border-t border-border px-4 py-3">
               {data.events.map((e, i) => {
-                const what =
-                  e.action === 'CREATE'
-                    ? 'raised it'
-                    : e.action === 'APPROVE'
-                      ? 'approved it'
-                      : e.action === 'REJECT'
-                        ? 'refused it'
-                        : e.linkedMo
-                          ? `linked it to ${e.linkedMo}`
-                        : e.handedOver?.length
-                          ? `issued ${e.handedOver.join(', ')}`
-                          : e.reservedNow?.length
-                            ? `kept aside ${e.reservedNow.join(', ')}`
-                            : e.plan
-                              ? 'changed the indent'
-                              : e.closeReason
-                                ? `closed it: ${e.closeReason}`
-                                : 'updated it'
+                const what = eventWhat(e)
                 return (
                   <li key={i} className="flex gap-3 text-xs">
                     <span className="w-28 shrink-0 tabular-nums text-muted-foreground">{when(e.at)}</span>
@@ -1293,6 +1303,38 @@ export function ProcessDialog({
         </div>
       )}
     </>
+  )
+
+  const panelBlock = (title: string, body: ReactNode) => (
+    <section className="border-border border-b px-4 py-4 last:border-b-0">
+      <h4 className="text-muted-foreground mb-3 text-[11px] font-semibold uppercase tracking-wide">{title}</h4>
+      {body}
+    </section>
+  )
+  const detailsPanel = showDetails && data && (
+    <SidePanel icon={ClipboardList} title="Requisition details" subtitle={`${mr.mrNumber} · ${mr.department.name}`} onClose={() => setShowDetails(false)} data-issue-details>
+      {panelBlock('Summary', <div className="grid grid-cols-2 gap-x-4 gap-y-3.5 text-sm">{facts(true)}</div>)}
+      {note && panelBlock('Note', <p className="text-foreground text-sm">{note}</p>)}
+      {progressLine && panelBlock('Where it stands', progressLine)}
+      {panelBlock(
+        `History (${data.events.length})`,
+        data.events.length ? (
+          <ol className="border-border relative ml-1.5 space-y-3 border-l pl-4">
+            {data.events.map((e, i) => (
+              <li key={i} className="relative">
+                <span className="bg-primary ring-card absolute -left-[21px] top-1.5 h-2 w-2 rounded-full ring-4" aria-hidden />
+                <p className="text-foreground text-sm">
+                  <b className="font-semibold">{e.who}</b> {eventWhat(e)}
+                </p>
+                <p className="text-muted-foreground text-xs tabular-nums">{when(e.at)}</p>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="text-muted-foreground text-sm">Nothing yet.</p>
+        ),
+      )}
+    </SidePanel>
   )
 
   // ─── The Issue tab: three steps (28 Dec 2026, the owner's designs) ───
@@ -1415,14 +1457,10 @@ export function ProcessDialog({
         onClose={onClose}
         busy={saving}
       >
+        <div className="flex items-start gap-4">
+        <div className="min-w-0 flex-1 space-y-4">
         {switcher}
         <IssueStepper step={step} className="lg:hidden" />
-        {showDetails && data && (
-          <div className="space-y-3" data-issue-details>
-            {summarySection}
-            {historySection}
-          </div>
-        )}
         {phoneQr && (
           <IssuePhoneQr
             mrId={mr.id}
@@ -1594,6 +1632,9 @@ export function ProcessDialog({
             }}
           />
         )}
+        </div>
+        {detailsPanel}
+        </div>
       </FormFrame>
     )
 
