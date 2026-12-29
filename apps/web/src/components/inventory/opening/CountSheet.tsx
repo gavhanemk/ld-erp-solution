@@ -438,6 +438,20 @@ export function CountSheet({
     return null
   }
 
+  /**
+   * "Add N rows" (29 Dec 2026, the owner: "2 rows not get added, I don't want to split evenly") — the
+   * manual side of the same count box: N blank rolls, ready to type each one's own metres, the same as
+   * clicking "+ Add a roll" that many times. Kept as its own action, never folded into Split equally,
+   * which the owner explicitly does not always want.
+   */
+  const addBlankRolls = (row: SheetRow, count: number): string | null => {
+    if (!(count >= 1)) return 'Say how many rolls first.'
+    if (count > 200) return 'At most 200 rolls at a time.'
+    const lot = row.rolls[row.rolls.length - 1]?.lot ?? ''
+    setRow(row.itemId, { qty: '', rolls: [...row.rolls, ...Array.from({ length: count }, () => ({ key: rollKey(), lot, roll: '', metres: '' }))] })
+    return null
+  }
+
   const errorsOf = (row: SheetRow) => [...rowErrors(row, byId.get(row.itemId)), ...(problems.get(row.itemId) ?? [])]
   const lockedOf = (row: SheetRow) => {
     const c = countedIn(byId.get(row.itemId), storeOf(row, storeId))
@@ -1186,6 +1200,15 @@ export function CountSheet({
                                         <button
                                           type="button"
                                           className="btn-secondary h-7 px-2 py-0 text-xs"
+                                          onClick={() => setSplitMsg((s) => ({ ...s, [row.itemId]: addBlankRolls(row, Math.floor(count)) ?? '' }))}
+                                          data-add-blank-rolls={it.code}
+                                        >
+                                          Add rows
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn-secondary h-7 px-2 py-0 text-xs"
+                                          title="Divides the total above evenly into this many rolls"
                                           onClick={() => setSplitMsg((s) => ({ ...s, [row.itemId]: splitRollsEqually(row, it, Math.floor(count)) ?? '' }))}
                                           data-split-equally={it.code}
                                         >
