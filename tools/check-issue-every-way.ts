@@ -10,7 +10,7 @@ import { prisma } from '../packages/database/src/index'
 import { accessFor } from '../apps/api/src/lib/access'
 import { approveRequisition, refuseRequisition } from '../apps/api/src/services/requisition.service'
 import { createRequisition } from '../apps/api/src/routes/inventory.routes'
-import { claimIssueList, issueAll, issueFromPackage, issueListsOf, issueTyped, listRef, readIssueList, recordIssueList, saveIssueList } from '../apps/api/src/services/requisitionIssue.service'
+import { checkStickersInOrder, claimIssueList, issueAll, issueFromPackage, issueListsOf, issueTyped, listRef, readIssueList, recordIssueList, saveIssueList } from '../apps/api/src/services/requisitionIssue.service'
 import { issueAllSchema } from '../apps/api/src/schemas/inventory.schemas'
 
 let pass = 0
@@ -459,6 +459,43 @@ async function main() {
     )
   } catch (e) {
     if (!(e instanceof Rollback)) throw e
+  }
+
+  section('Several stickers checked in one go (Issue now, Add without scanning)')
+  {
+    // Against a committed approved requisition, as the window calls it: its own dry run, nothing kept.
+    const mr = await prisma.materialRequisition.findFirst({
+      where: { notes: 'Audit test: every way to issue (big)', status: 'APPROVED', issuedAt: null },
+      select: { id: true, lines: { select: { id: true, itemId: true, requestedQty: true, issuedQty: true } } },
+    })
+    const bl = mr?.lines.find((l) => l.itemId === button.id)
+    if (!mr || !bl) console.log('   (skipped: no open audit requisition on this copy)')
+    else {
+      const oldest = await prisma.stockPackage.findMany({
+        where: { itemId: button.id, warehouseId: store1.id, ownership: 'OWNED', status: 'IN_STOCK', grade: { notIn: ['R', 'Q'] }, qty: { gt: 0 }, brandId: null },
+        orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
+        select: { id: true, code: true, qty: true },
+        take: 40,
+      })
+      const before = await prisma.stockPackage.findMany({ where: { id: { in: oldest.map((x) => x.id) } }, select: { id: true, qty: true } })
+      const got = await checkStickersInOrder(mr.id, { lineId: bl.id, qty: 300, candidates: oldest.map((x) => x.id), picked: [] }, store as never)
+      const ok = got.filter((x) => x.ok)
+      let need = 300
+      const expect: string[] = []
+      for (const x of oldest) {
+        if (need <= 0) break
+        expect.push(x.code)
+        need -= Number(x.qty)
+      }
+      check(`300 checked in one call: the oldest stickers in order (${ok.length})`, ok.map((x) => x.code).join() === expect.join() && near(ok.reduce((t, x) => t + (x.ok ? x.qty : 0), 0), 300), JSON.stringify(got.map((x) => [x.code, x.ok ? x.qty : x.problem.code])))
+      const newestFirst = await checkStickersInOrder(mr.id, { lineId: bl.id, qty: 300, candidates: [...oldest].reverse().map((x) => x.id), picked: [] }, store as never)
+      check('newest first: stopped by FIFO at once, nothing taken', newestFirst.length === 1 && !newestFirst[0].ok && newestFirst[0].problem.code === 'FIFO_OLDER', JSON.stringify(newestFirst.map((x) => (x.ok ? x.code : x.problem.code))))
+      const owed = Number(bl.requestedQty) - Number(bl.issuedQty)
+      const capped = await checkStickersInOrder(mr.id, { lineId: bl.id, qty: owed + 1000, candidates: oldest.map((x) => x.id), picked: [] }, store as never)
+      check(`never more than is owed (${owed})`, capped.filter((x) => x.ok).reduce((t, x) => t + (x.ok ? x.qty : 0), 0) <= owed + 1e-9)
+      const after = await prisma.stockPackage.findMany({ where: { id: { in: oldest.map((x) => x.id) } }, select: { id: true, qty: true } })
+      check('…and nothing was issued: every sticker as it was', JSON.stringify(after.map((x) => [x.id, Number(x.qty)]).sort()) === JSON.stringify(before.map((x) => [x.id, Number(x.qty)]).sort()))
+    }
   }
 
   section('The issue body')

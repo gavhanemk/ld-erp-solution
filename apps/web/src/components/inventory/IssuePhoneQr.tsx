@@ -87,38 +87,62 @@ export function IssuePhoneQr({
 
   const howItWorks = (
     <Section icon={ListChecks} title="How it works">
-      <ol className="space-y-3.5">
-        {step(1, 'Scan this QR with the store phone', `With its camera or Google Lens, or the ERP's Scan screen. One QR for the whole list: all ${plural(packages, 'box', 'boxes')} open on the phone (signed in first, if it is not).`)}
-        {step(2, 'Collect the boxes from their racks', 'Boxes issued by quantity: one tap, "All collected". Rolls and other scan-each items: scan each sticker, or tick it by hand with a reason.')}
+      <ol className="space-y-3">
+        {step(1, 'Scan this QR with the store phone', `Its camera, Google Lens or the ERP's Scan screen: all ${plural(packages, 'box', 'boxes')} open on the phone (signed in first, if it is not).`)}
+        {step(2, 'Collect the boxes from their racks', 'Issued by quantity: one tap, "All collected". Rolls and other scan-each items: scan each sticker, or tick it by hand with a reason.')}
         {step(3, 'Press Issue on the phone', 'Stock goes down then, each quantity off its own sticker. This window closes by itself.')}
       </ol>
     </Section>
   )
 
+  // What goes, a figure per unit — never added across units.
+  const byUnit = (() => {
+    const m = new Map<string, number>()
+    for (const x of [...stickers, ...loose]) m.set(x.unit, (m.get(x.unit) ?? 0) + x.qty)
+    return [...m.entries()].map(([u, q]) => `${fmt(q)} ${u}`).join(' · ')
+  })()
+  const checkedN = stickers.filter((x) => x.scanned).length
   const viaWords = (x: ScreenSticker) => (x.scanned ? <span className="badge badge-success">Scanned</span> : <span className="text-muted-foreground text-xs">Not yet</span>)
   const toCollect = (
     <Section icon={Package} title="To collect" actions={<span className="text-muted-foreground text-xs">{plural(packages, 'box', 'boxes')} · {plural(materials, 'material', 'materials')}</span>}>
-      <div className="border-border hidden max-h-72 overflow-auto rounded-lg border sm:block">
+      <dl className="mb-3 grid grid-cols-3 gap-3">
+        {[
+          ['Boxes', String(packages)],
+          ['Quantity', byUnit || '—'],
+          ['Scanned at the desk', `${checkedN} of ${stickers.length}`],
+        ].map(([label, value]) => (
+          <div key={label} className="border-border bg-secondary/30 min-w-0 rounded-lg border px-3 py-2">
+            <dt className="text-muted-foreground text-[11px] font-medium uppercase tracking-wide">{label}</dt>
+            <dd className="text-foreground mt-0.5 truncate text-sm font-semibold tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="border-border hidden max-h-[calc(100vh-24rem)] min-h-[12rem] overflow-auto rounded-lg border sm:block">
         <table className="sheet-table w-full text-sm tabular-nums" data-phone-list>
-          <thead className="bg-secondary/60 text-muted-foreground sticky top-0 text-[11px] uppercase tracking-wide">
+          <thead className="bg-secondary text-muted-foreground sticky top-0 z-10 text-[11px] uppercase tracking-wide">
             <tr>
-              <th className="w-10 px-3 py-2.5 text-left font-semibold">#</th>
-              <th className="px-3 py-2.5 text-left font-semibold">Sticker</th>
+              <th className="w-12 px-3 py-2.5 text-left font-semibold">#</th>
+              <th className="w-28 px-3 py-2.5 text-left font-semibold">Sticker</th>
               <th className="px-3 py-2.5 text-left font-semibold">Item</th>
-              <th className="w-28 px-3 py-2.5 text-right font-semibold">Quantity</th>
-              <th className="w-28 px-3 py-2.5 text-left font-semibold">Checked</th>
+              <th className="px-3 py-2.5 text-left font-semibold">Store</th>
+              <th className="w-24 px-3 py-2.5 text-right font-semibold">Quantity</th>
+              <th className="w-24 px-3 py-2.5 text-left font-semibold">Checked</th>
             </tr>
           </thead>
           <tbody>
             {stickers.map((x, i) => (
               <tr key={x.code} className="border-border border-t">
                 <td className="text-muted-foreground px-3 py-2">{i + 1}</td>
-                <td className="text-foreground px-3 py-2 font-mono text-[13px] font-semibold">{x.number}</td>
-                <td className="px-3 py-2">
-                  <div className="text-foreground">{x.item}</div>
-                  {x.store && <div className="text-muted-foreground text-[11px]">{x.store}</div>}
+                <td className="text-foreground whitespace-nowrap px-3 py-2 font-mono text-[13px] font-semibold" title={x.code}>
+                  {x.number}
                 </td>
-                <td className="text-foreground px-3 py-2 text-right font-semibold">
+                <td className="text-foreground min-w-[9rem] px-3 py-2" title={x.item}>
+                  {x.item}
+                </td>
+                <td className="text-muted-foreground max-w-[8rem] truncate px-3 py-2 text-xs" title={x.store ?? undefined}>
+                  {x.store || '—'}
+                </td>
+                <td className="text-foreground whitespace-nowrap px-3 py-2 text-right font-semibold">
                   {fmt(x.qty)} <span className="text-muted-foreground text-xs font-normal">{x.unit}</span>
                 </td>
                 <td className="px-3 py-2">{viaWords(x)}</td>
@@ -128,8 +152,9 @@ export function IssuePhoneQr({
               <tr key={`loose-${i}`} className="border-border border-t">
                 <td className="text-muted-foreground px-3 py-2">{stickers.length + i + 1}</td>
                 <td className="text-muted-foreground px-3 py-2 text-xs">No sticker</td>
-                <td className="text-foreground px-3 py-2">{x.item}</td>
-                <td className="text-foreground px-3 py-2 text-right font-semibold">
+                <td className="text-foreground min-w-[9rem] px-3 py-2">{x.item}</td>
+                <td className="text-muted-foreground px-3 py-2 text-xs">—</td>
+                <td className="text-foreground whitespace-nowrap px-3 py-2 text-right font-semibold">
                   {fmt(x.qty)} <span className="text-muted-foreground text-xs font-normal">{x.unit}</span>
                 </td>
                 <td className="text-muted-foreground px-3 py-2 text-xs">By quantity</td>
@@ -168,7 +193,7 @@ export function IssuePhoneQr({
       icon={Smartphone}
       title={`Issue from the phone · ${mrNumber}`}
       subtitle={`${listRef ? `Issue list ${listRef} · ` : ''}Take this list to the racks on the store phone, check each box there, and issue from the phone.`}
-      width="max-w-5xl"
+      width="max-w-6xl"
       sheet
       layer="z-[60]"
       primary={null}
@@ -198,10 +223,11 @@ export function IssuePhoneQr({
           </div>
         </Section>
       ) : (
-        <div className="grid items-start gap-4 lg:grid-cols-[auto_minmax(0,1fr)]">
+        <div className="grid items-start gap-4 lg:grid-cols-[330px_minmax(0,1fr)] xl:grid-cols-[380px_minmax(0,1fr)]">
+          <div className="min-w-0 space-y-4">
           <Section icon={QrIcon} title="Scan with the store phone">
             <div className="border-border mx-auto w-fit max-w-full rounded-xl border bg-white p-2" data-phone-qr>
-              <QrCode text={url} forScreen={440} />
+              <QrCode text={url} forScreen={290} />
             </div>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="bg-primary/10 text-primary flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium">
@@ -212,10 +238,9 @@ export function IssuePhoneQr({
               </a>
             </div>
           </Section>
-          <div className="min-w-0 space-y-4">
-            {howItWorks}
-            {toCollect}
+          {howItWorks}
           </div>
+          <div className="min-w-0">{toCollect}</div>
         </div>
       )}
       {oneByOne && <StickerScreenQr stickers={stickers} onClose={() => setOneByOne(false)} />}

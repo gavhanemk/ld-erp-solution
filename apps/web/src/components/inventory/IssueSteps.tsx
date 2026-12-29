@@ -471,14 +471,9 @@ export function IssueChoose({
           }
         }
       } else {
-        // More: the oldest stickers in store not on the list yet, until it is made up.
-        let left = r3(target - have)
-        for (const x of inStore) {
-          if (left <= 1e-9) break
-          const c = await cart.scan(x.code, null, { via: 'pick', qty: left })
-          if (!c || !c.ok) break
-          left = r3(left - Math.min(left, c.qty))
-        }
+        // More: the oldest stickers in store not on the list yet, until it is made up — checked in one go.
+        const left = r3(target - have)
+        if (left > 1e-9) await cart.fill(r.l.id, inStore.map((x) => x.id), left, { via: 'pick' })
       }
       setIssueNow((m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== r.l.id)))
       setFocusKey((k) => k + 1)
@@ -544,13 +539,7 @@ export function IssueChoose({
     if (noScanProblem) return setNoScan({ ...noScan, tried: true })
     setFilling(r.l.id)
     try {
-      let left = r3(noScanQty)
-      for (const x of inStore) {
-        if (left <= 1e-9) break
-        const c = await cart.scan(x.code, null, { via: 'noscan', unscannedReason: noScan.reason.trim() || null, qty: left })
-        if (!c || !c.ok) break
-        left = r3(left - Math.min(left, c.qty))
-      }
+      await cart.fill(r.l.id, inStore.map((x) => x.id), r3(noScanQty), { via: 'noscan', unscannedReason: noScan.reason.trim() || null })
       onSkip(r.l.id, false)
       setNoScan(null)
       setFocusKey((k) => k + 1)
