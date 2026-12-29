@@ -134,9 +134,10 @@ export function ProcessDialog({
   const [makingList, setMakingList] = useState(false)
   const [phoneQr, setPhoneQr] = useState<{
     url: string
+    listRef: string
     packages: number
     materials: number
-    stickers: Array<{ code: string; number: string; item: string; qty: number; unit: string; scanned: boolean; store: string }>
+    stickers: Array<{ code: string; qr?: string; number: string; item: string; qty: number; unit: string; scanned: boolean; store: string }>
     loose: Array<{ item: string; qty: number; unit: string }>
   } | null>(null)
   /**
@@ -1426,16 +1427,16 @@ export function ProcessDialog({
     setMakingList(true)
     setError(null)
     try {
-      const res = await api.post<{ data: { id: string } }>(`/inventory/requisitions/${mr.id}/pick-lists`, collect)
+      const res = await api.post<{ data: { id: string; ref: string; qr: Record<string, string> } }>(`/inventory/requisitions/${mr.id}/pick-lists`, collect)
       const stickers = collect.stickers.flatMap((s) => {
         const p = cart.picks.find((x) => x.packageId === s.packageId)
-        return p ? [{ code: p.code, number: p.code.match(/\d{4}-\d{5}$/)?.[0] ?? p.code, item: p.item.trim(), qty: s.qty, unit: p.unit, scanned: p.via === 'scan', store: p.store }] : []
+        return p ? [{ code: p.code, qr: res.data.qr?.[s.packageId], number: p.code.match(/\d{4}-\d{5}$/)?.[0] ?? p.code, item: p.item.trim(), qty: s.qty, unit: p.unit, scanned: p.via === 'scan', store: p.store }] : []
       })
       const loose = collect.lines.map((l) => {
         const line = mr.lines.find((x) => x.id === l.lineId)
         return { item: line?.item.name.trim() ?? '', qty: l.issueQty, unit: rows.find((r) => r.l.id === l.lineId)?.unit ?? '' }
       })
-      setPhoneQr({ url: pickLinkFor(mr.id, res.data.id), packages: collectN, materials: going.length, stickers, loose })
+      setPhoneQr({ url: pickLinkFor(mr.id, res.data.id), listRef: res.data.ref, packages: collectN, materials: going.length, stickers, loose })
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Could not make the list for the phone. Try again.')
     } finally {

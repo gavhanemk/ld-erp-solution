@@ -3099,7 +3099,7 @@ router.post('/requisitions/:id/issue-all', requirePermission(MODULE, 'edit'), as
       onceFor(tx, body.requestId, 'MR_ISSUE_ALL', req.user?.id ?? null, async () => {
         // The phone's issue list: issued once, with this issue.
         if (body.pickListId) await claimIssueList(tx, req.params.id, body.pickListId)
-        const result = await issueAll(tx, req.params.id, body, req.user)
+        const result = await issueAll(tx, req.params.id, body, req.user, { viaList: body.pickListId ?? null })
         first = result
         return {
           message:
@@ -3131,7 +3131,7 @@ router.post('/requisitions/:id/issue-all', requirePermission(MODULE, 'edit'), as
       action: 'UPDATE',
       entityType: 'MaterialRequisition',
       entityId: req.params.id,
-      after: { ...(mrAfter ?? {}), handedOverNow: r.handedOver, byScanOf: r.stickers.map((x) => x.code) },
+      after: { ...(mrAfter ?? {}), handedOverNow: r.handedOver, byScanOf: r.stickers.map((x) => x.code), ...(body.pickListId ? { viaIssueList: body.pickListId } : {}) },
     })
   }
   res.json({

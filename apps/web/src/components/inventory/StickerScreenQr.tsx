@@ -16,6 +16,8 @@ import { QrCode } from '@/components/packages/QrCode'
 
 export interface ScreenSticker {
   code: string
+  /** What its printed label's QR carries — shown the same, so a phone reads the screen as it reads the label. */
+  qr?: string
   /** Its own number, the item's code left off: "2627-00058". */
   number: string
   item: string
@@ -121,7 +123,7 @@ export function StickerScreenQr({
       >
         <div className="grid items-center gap-6 sm:grid-cols-[auto_minmax(0,1fr)]" data-screen-sticker={s.code}>
           <div className="border-border mx-auto w-fit rounded-xl border bg-white p-2">
-            <QrCode text={s.code} forScreen={240} />
+            <QrCode text={s.qr || s.code} forScreen={240} />
           </div>
           <dl className="grid grid-cols-2 gap-x-6 gap-y-4">
             {fact('Sticker no.', <span className="font-mono text-2xl tracking-wide">{s.number}</span>, true)}

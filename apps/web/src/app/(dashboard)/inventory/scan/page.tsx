@@ -87,6 +87,11 @@ function ScanScreen() {
 
   const find = useCallback(
     async (code: string) => {
+      // The phone's issue QR: its list opens, to collect and issue the boxes (29 Dec 2026, the owner).
+      if (code.startsWith('/inventory/issue-pick?')) {
+        router.push(code)
+        return
+      }
       setBusy(true)
       setError(null)
       setMessage(null)

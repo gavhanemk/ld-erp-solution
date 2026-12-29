@@ -18,6 +18,8 @@ export interface PickSticker {
 
 export interface PickList {
   id: string
+  /** Its short reference, named on each sticker's history: "#HMXFVK". */
+  ref: string
   mrId: string
   createdAt: string
   createdBy: string | null

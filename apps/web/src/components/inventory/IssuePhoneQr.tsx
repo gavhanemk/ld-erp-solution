@@ -22,6 +22,7 @@ export function IssuePhoneQr({
   mrId,
   mrNumber,
   url,
+  listRef,
   packages,
   materials,
   stickers = [],
@@ -32,6 +33,8 @@ export function IssuePhoneQr({
   mrId: string
   mrNumber: string
   url: string
+  /** The list's short reference, named on each sticker's history once issued. */
+  listRef?: string
   /** Stickers to collect, and materials going. */
   packages: number
   materials: number
@@ -85,7 +88,7 @@ export function IssuePhoneQr({
   const howItWorks = (
     <Section icon={ListChecks} title="How it works">
       <ol className="space-y-3.5">
-        {step(1, 'Scan this QR with the store phone', `One QR for the whole list: all ${plural(packages, 'box', 'boxes')} open on the phone.`)}
+        {step(1, 'Scan this QR with the store phone', `With its camera or Google Lens, or the ERP's Scan screen. One QR for the whole list: all ${plural(packages, 'box', 'boxes')} open on the phone (signed in first, if it is not).`)}
         {step(2, 'Collect the boxes from their racks', 'Boxes issued by quantity: one tap, "All collected". Rolls and other scan-each items: scan each sticker, or tick it by hand with a reason.')}
         {step(3, 'Press Issue on the phone', 'Stock goes down then, each quantity off its own sticker. This window closes by itself.')}
       </ol>
@@ -164,7 +167,7 @@ export function IssuePhoneQr({
     <FormFrame
       icon={Smartphone}
       title={`Issue from the phone · ${mrNumber}`}
-      subtitle="Take this list to the racks on the store phone, check each box there, and issue from the phone."
+      subtitle={`${listRef ? `Issue list ${listRef} · ` : ''}Take this list to the racks on the store phone, check each box there, and issue from the phone.`}
       width="max-w-5xl"
       sheet
       layer="z-[60]"

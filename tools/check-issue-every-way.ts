@@ -10,7 +10,7 @@ import { prisma } from '../packages/database/src/index'
 import { accessFor } from '../apps/api/src/lib/access'
 import { approveRequisition, refuseRequisition } from '../apps/api/src/services/requisition.service'
 import { createRequisition } from '../apps/api/src/routes/inventory.routes'
-import { claimIssueList, issueAll, issueFromPackage, issueTyped, readIssueList, saveIssueList } from '../apps/api/src/services/requisitionIssue.service'
+import { claimIssueList, issueAll, issueFromPackage, issueTyped, listRef, readIssueList, saveIssueList } from '../apps/api/src/services/requisitionIssue.service'
 import { issueAllSchema } from '../apps/api/src/schemas/inventory.schemas'
 
 let pass = 0
@@ -402,8 +402,10 @@ async function main() {
             const read = await readIssueList(tx, mr.id, saved.id)
             // The phone's Issue, as the route runs it: the list claimed, then the issue, in one transaction.
             await claimIssueList(tx, mr.id, saved.id)
-            await go(mr.id, { stickers: read.stickers.map(({ code: _c, ...x }) => x) })
+            await issueAll(tx, mr.id, issueAllSchema.parse({ stickers: read.stickers.map(({ code: _c, ...x }) => x), lines: [] }), store as never, { viaList: saved.id })
             const after = await readIssueList(tx, mr.id, saved.id)
+            const boxNote = (await lastMove(boxes[0].id))?.notes ?? ''
+            const rollNote = (await tx.stockPackageMove.findFirst({ where: { packageId: rolls[0].id, type: 'HANDED_OVER' }, orderBy: { createdAt: 'desc' }, select: { notes: true } }))?.notes ?? ''
             await tx.$executeRawUnsafe('SAVEPOINT again')
             let second: string | null = null
             try {
@@ -412,10 +414,12 @@ async function main() {
               second = (e as { code?: string }).code ?? 'ERROR'
             }
             await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT again')
-            return { after, second, a: await pkg(boxes[0].id), r: await pkg(rolls[0].id), issued: [await issuedOf(mr.b), await issuedOf(mr.f)] }
+            return { after, second, ref: listRef(saved.id), boxNote, rollNote, a: await pkg(boxes[0].id), r: await pkg(rolls[0].id), issued: [await issuedOf(mr.b), await issuedOf(mr.f)] }
           })
           check('issued from the phone: each box off its own sticker', once.code === null && once.out?.a.status === 'EMPTY' && once.out?.r.status === 'ON_FLOOR' && near(once.out?.issued[0] ?? -1, 2 * box), `${once.code} ${once.message} ${JSON.stringify(once.out)}`)
           check('…the list is marked issued', !!once.out?.after.issuedAt)
+          check(`…each box's and roll's history names the list (${once.out?.ref})`, !!once.out && once.out.boxNote.includes(`issue list ${once.out.ref}`) && once.out.rollNote.includes(`issue list ${once.out.ref}`), JSON.stringify([once.out?.boxNote, once.out?.rollNote]))
+          check("…and the phone's reference is the list's own", once.out?.after.ref === once.out?.ref)
           check('…and a second Issue of the same list is refused', once.out?.second === 'LIST_ISSUED', String(once.out?.second))
           const refused = await attempt(async () => {
             const saved = await saveIssueList(tx, mr.id, body, store.id)

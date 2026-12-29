@@ -90,6 +90,11 @@ export function useIssueCart(mrId: string) {
     async (code: string, reason?: string | null, opts: { via?: AddVia; unscannedReason?: string | null; qty?: number } = {}): Promise<StickerCheck | null> => {
       const raw = code.trim()
       if (!raw) return null
+      // The phone's issue QR scanned into the desk's box: it is for the store phone, not a sticker.
+      if (raw.startsWith('/inventory/issue-pick?')) {
+        setSay({ tone: 'bad', text: "That is the phone's issue QR: scan it with the store phone (its camera, Google Lens or the ERP's Scan screen) to open the list there." })
+        return null
+      }
       if ((opts.via ?? 'scan') === 'scan') {
         const up = raw.toUpperCase()
         const on = latest.current.find((p) => p.code.toUpperCase() === up || p.code.toUpperCase().endsWith(`-${up}`))

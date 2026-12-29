@@ -103,6 +103,8 @@ export default function IssuePickPage() {
   const missing = rows.filter((r) => !marks[r.key])
 
   const onCode = (raw: string) => {
+    // Another issue QR scanned here: its own list opens.
+    if (raw.startsWith('/inventory/issue-pick?')) return void window.location.assign(raw)
     const c = raw.trim().toUpperCase()
     if (!c) return
     const hit = rows.find((r) => r.kind === 'sticker' && (r.code.toUpperCase() === c || r.code.toUpperCase().endsWith(`-${c}`)))
@@ -174,7 +176,7 @@ export default function IssuePickPage() {
           <div className="min-w-0 flex-1">
             <h1 className="text-xl font-semibold text-foreground">Issue{mr ? ` · ${mr.mrNumber}` : ''}</h1>
             <p className="text-sm text-muted-foreground">
-              {mr ? [mr.department.name, mr.mo?.moNumber, list?.createdBy ? `list from ${list.createdBy}` : null].filter(Boolean).join(' · ') : 'Reading the issue…'}
+              {mr ? [list?.ref ? `Issue list ${list.ref}` : null, mr.department.name, mr.mo?.moNumber, list?.createdBy ? `from ${list.createdBy}` : null].filter(Boolean).join(' · ') : 'Reading the issue…'}
             </p>
           </div>
         </div>

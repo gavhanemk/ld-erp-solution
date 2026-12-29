@@ -8,6 +8,7 @@ import type { AuthRequest } from '../middleware/auth'
 import { issueRequisition } from '../routes/inventory.routes'
 import { checkFifo, lockPackage, looseByLot, packageRules, positionOf, replacementsOf, round3, scanWhere, stickerDefaultsFrom, takeFromPackage } from './package.service'
 import { issueToFloor, onFloorRules, receiverFor } from './sticker/custody.service'
+import { printedQr } from './sticker/resolve'
 
 type Db = Prisma.TransactionClient
 
@@ -95,7 +96,18 @@ export interface PackageIssueInput {
   /** Added without scanning its sticker (29 Dec 2026), and why: kept on the sticker's history. */
   unscanned?: boolean
   unscannedReason?: string | null
+  /** The phone's issue list it went on (29 Dec 2026): named on the sticker's history, for the trail both ways. */
+  viaList?: string | null
 }
+
+/** An issue list's short reference, as the desk and the phone show it and each sticker's history names it: "#HMXFVK". */
+export const listRef = (id: string) => `#${id.slice(-6).toUpperCase()}`
+/** What a sticker's history adds for how it went: without scanning (and why), on the phone's issue list. */
+const issueNotes = (input: PackageIssueInput) =>
+  [
+    input.unscanned ? `issued without scanning${input.unscannedReason ? `: ${input.unscannedReason}` : ''}` : null,
+    input.viaList ? `on the phone's issue list ${listRef(input.viaList)}` : null,
+  ].filter(Boolean) as string[]
 
 /**
  * One sticker issued against a requisition line: every rule of the scan
@@ -169,7 +181,7 @@ export async function issueFromPackage(tx: Db, packageId: string, input: Package
       unit,
       scanned: !input.unscanned,
       fifo,
-      note: input.unscanned ? `issued without scanning${input.unscannedReason ? `: ${input.unscannedReason}` : ''}` : null,
+      note: issueNotes(input).join(' · ') || null,
     })
     const audit = { mr: issued.after as unknown, handedOver: issued.handedOver as unknown }
     const stays = went.cutOff ? round3(Number(pkg.qty) - input.qty) : 0
@@ -197,7 +209,7 @@ export async function issueFromPackage(tx: Db, packageId: string, input: Package
   const { left } = await takeFromPackage(tx, pkg, input.qty, {
     ...ref,
     ...fifo,
-    notes: `To ${issued.after.department?.name ?? 'production'}${input.unscanned ? ` · issued without scanning${input.unscannedReason ? `: ${input.unscannedReason}` : ''}` : ''}`,
+    notes: [`To ${issued.after.department?.name ?? 'production'}`, ...issueNotes(input)].join(' · '),
     userId: user?.id ?? null,
   })
   const audit = { mr: issued.after as unknown, handedOver: issued.handedOver as unknown }
@@ -242,7 +254,7 @@ export async function withIds(tx: Db, stickers: IssueAllInput['stickers']) {
  * a typed quantity for an item issued by sticker. Inside the caller's
  * transaction, so one refusal leaves nothing issued.
  */
-export async function issueAll(tx: Db, mrId: string, input: IssueAllInput, user: AuthRequest['user']) {
+export async function issueAll(tx: Db, mrId: string, input: IssueAllInput, user: AuthRequest['user'], opts: { viaList?: string | null } = {}) {
   const body = { ...input, stickers: await withIds(tx, input.stickers) }
   const ids = body.stickers.map((s) => s.packageId)
   const twice = ids.find((id, i) => ids.indexOf(id) !== i)
@@ -271,7 +283,7 @@ export async function issueAll(tx: Db, mrId: string, input: IssueAllInput, user:
     const out = await issueFromPackage(
       tx,
       s.packageId,
-      { mrId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null, toContractorId: s.toContractorId ?? null, unscanned: !!s.unscanned, unscannedReason: s.unscannedReason ?? null },
+      { mrId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null, toContractorId: s.toContractorId ?? null, unscanned: !!s.unscanned, unscannedReason: s.unscannedReason ?? null, viaList: opts.viaList ?? null },
       user,
       {
         exclude: ids.filter((id) => id !== s.packageId),
@@ -281,7 +293,7 @@ export async function issueAll(tx: Db, mrId: string, input: IssueAllInput, user:
     stickers.push({ ...out, qty: s.qty, unit: k?.item.uom?.symbol ?? '', item: k?.item.name ?? '', rack: k?.rack ?? null })
   }
   // Typed quantities: an item issued by quantity takes its stickers oldest first, never one already in this go.
-  const { typed, picked } = body.lines.length ? await issueTyped(tx, mrId, { lines: body.lines }, user, { exclude: ids }) : { typed: null, picked: [] }
+  const { typed, picked } = body.lines.length ? await issueTyped(tx, mrId, { lines: body.lines }, user, { exclude: ids, viaList: opts.viaList }) : { typed: null, picked: [] }
   const after = await tx.materialRequisition.findUniqueOrThrow({ where: { id: mrId }, select: { mrNumber: true, lines: { where: { approval: 'APPROVED' }, select: { requestedQty: true, issuedQty: true } } } })
   const words = (x: { audit: { handedOver: unknown } }) => (Array.isArray(x.audit.handedOver) ? (x.audit.handedOver as string[]) : [])
   const handedOver = [...stickers.flatMap(words), ...picked.flatMap(words), ...(typed?.handedOver ?? [])]
@@ -311,7 +323,13 @@ export async function saveIssueList(db: Reader, mrId: string, body: IssueAllInpu
     lines: body.lines.map((l) => ({ lineId: l.lineId, warehouseId: l.warehouseId ?? null, issueQty: l.issueQty })),
   }
   const list = await db.issuePickList.create({ data: { mrId, body: kept, createdById: userId }, select: { id: true } })
-  return { id: list.id, mrNumber: mr.mrNumber, stickers: kept.stickers.length, lines: kept.lines.length }
+  // What each sticker's label carries, so the desk can show it on the screen exactly as printed.
+  const [labels, company] = await Promise.all([
+    db.stockPackage.findMany({ where: { id: { in: kept.stickers.map((s) => s.packageId) } }, select: { id: true, code: true, printedLinkAddress: true, printCount: true } }),
+    db.company.findFirst({ select: { stickerLinkAddress: true } }),
+  ])
+  const qr = Object.fromEntries(labels.map((p) => [p.id, printedQr(p, company?.stickerLinkAddress)]))
+  return { id: list.id, ref: listRef(list.id), mrNumber: mr.mrNumber, stickers: kept.stickers.length, lines: kept.lines.length, qr }
 }
 
 /** The list as the phone reads it: each sticker with its code, and whether it has been issued already. */
@@ -329,6 +347,7 @@ export async function readIssueList(db: Reader, mrId: string, id: string) {
   const codeOf = new Map(codes.map((p) => [p.id, p.code]))
   return {
     id: list.id,
+    ref: listRef(list.id),
     mrId: list.mrId,
     createdAt: list.createdAt,
     createdBy: maker?.name ?? null,
@@ -375,7 +394,7 @@ export async function issueTyped(
   mrId: string,
   body: { lines: Array<{ lineId: string; issueQty: number; warehouseId?: string | null }>; issueDate?: Date },
   user: AuthRequest['user'],
-  opts: { exclude?: string[] } = {},
+  opts: { exclude?: string[]; viaList?: string | null } = {},
 ) {
   const rule = await packageRules(tx)
   const mr = await tx.materialRequisition.findUnique({
@@ -419,7 +438,7 @@ export async function issueTyped(
       if (left <= 0.0005) break
       const qty = round3(Math.min(left, Number(p.qty)))
       taken.add(p.id)
-      const out = await issueFromPackage(tx, p.id, { mrId, lineId: line.id, qty }, user, { exclude: [...taken] })
+      const out = await issueFromPackage(tx, p.id, { mrId, lineId: line.id, qty, viaList: opts.viaList ?? null }, user, { exclude: [...taken] })
       picked.push({ ...out, packageId: p.id, code: p.code, lineId: line.id, item: line.item.name, qty, unit: line.item.uom?.symbol ?? '', rack: p.rack })
       left = round3(left - qty)
     }
