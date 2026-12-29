@@ -75,8 +75,8 @@ MO, offers "Also take it off the BOM for future orders"). Marked, the MO's row s
   bought (indent, enquiry or PO): change it there first.
 - Its stage stops waiting for it (as "must be issued" off), and open Material pending for it clears, so the order can
   be closed.
-- "Also take it off the BOM": into the BOM's draft (or a new draft version), as the process change does; running orders
-  keep theirs.
+- "Also take it off the BOM" is left out (my call, 29 Dec): a draft made here would keep the old cost, as nothing
+  works BOM costs out again outside the BOM form. The order's BOM summary → Change BOM does it properly.
 - **Needed again** removes the record: the plan asks for it again, its stage checks it again. Lines let go are not
   brought back; they are raised again as usual.
 

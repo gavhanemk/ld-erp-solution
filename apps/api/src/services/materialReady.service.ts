@@ -49,6 +49,8 @@ export interface MaterialItem {
   forPieces: number
   mrNumbers: string[]
   mustIssue: boolean
+  /** Marked not needed on this order (29 Dec 2026): not waited for. */
+  notNeeded?: boolean
 }
 
 export interface MaterialPortion {
@@ -101,6 +103,8 @@ interface Use {
   per: Map<string, number>
   /** Per piece for an order line's size, else its line figure. */
   lineFigure: Map<string, number>
+  /** Marked not needed on this order. */
+  notNeeded?: boolean
 }
 
 async function load(db: Db, moId: string) {
@@ -115,7 +119,7 @@ async function load(db: Db, moId: string) {
     },
   })
   const bomIds = [...new Set(mo.lines.map((l) => l.bomId).filter((x): x is string => !!x))]
-  const [bomLines, mrLines, trims, challanLines, entries, sent, pendingRows, chosenProcesses, handovers] = await Promise.all([
+  const [bomLines, mrLines, trims, challanLines, entries, sent, pendingRows, chosenProcesses, handovers, notNeeded] = await Promise.all([
     db.bOMLine.findMany({
       where: { bomId: { in: bomIds } },
       select: {
@@ -159,6 +163,8 @@ async function load(db: Db, moId: string) {
     // The process chosen for an item on this order (26 Dec 2026), and what was handed over when it changed.
     db.moMaterialProcess.findMany({ where: { moId }, select: { itemId: true, bomDepartmentId: true, operationId: true } }),
     db.materialHandover.findMany({ where: { moId }, select: { itemId: true, fromDepartmentId: true, toDepartmentId: true, qty: true } }),
+    // Not needed on this order (29 Dec 2026): not waited for at its stage.
+    db.moMaterialNotNeeded.findMany({ where: { moId }, select: { itemId: true, bomDepartmentId: true } }),
   ])
 
   const steps = mo.steps.map((s) => ({ ...s }))
@@ -184,9 +190,11 @@ async function load(db: Db, moId: string) {
       }
       if (step.kind === 'CUTTING') continue
       const key = `${step.id}|${L.componentItemId}`
-      const u = uses.get(key) ?? { stepId: step.id, departmentId: step.departmentId, itemId: L.componentItemId, mustIssue: true, per: new Map(), lineFigure: new Map() }
-      // Off on any of its lines: brought by the contractor.
-      u.mustIssue = u.mustIssue && L.mustIssue
+      const u: Use = uses.get(key) ?? { stepId: step.id, departmentId: step.departmentId, itemId: L.componentItemId, mustIssue: true, per: new Map(), lineFigure: new Map() }
+      // Off on any of its lines: brought by the contractor. Not needed on the order: not waited for either.
+      const nn = notNeeded.some((x) => x.itemId === L.componentItemId && x.bomDepartmentId === (L.department?.id ?? ''))
+      u.mustIssue = u.mustIssue && L.mustIssue && !nn
+      u.notNeeded = !!u.notNeeded || nn
       u.lineFigure.set(ml.id, n(u.lineFigure.get(ml.id)) + n(L.effectiveQty))
       for (const z of ml.sizes) {
         const own = L.sizes.find((x) => x.sizeId === z.sizeId)
@@ -264,7 +272,7 @@ function itemFigures(L: Loaded, u: Use, of: number, ready: number, worked: Loade
   const used = worked.reduce((s, w) => s + w.qty * L.perPiece(u, w.moLineId, w.sizeId), 0)
   const workedPieces = worked.reduce((s, w) => s + (L.perPiece(u, w.moLineId, w.sizeId) > 0 ? w.qty : 0), 0)
   const covers = avg > 0 ? Math.min(forPieces, Math.max(0, Math.floor(ready / avg + EPS))) : forPieces
-  return { ...extra, perPiece: r3(avg), needed: r3(avg * forPieces), ready: r3(ready), used: r3(used), covers, workedPieces, forPieces, mustIssue: u.mustIssue }
+  return { ...extra, perPiece: r3(avg), needed: r3(avg * forPieces), ready: r3(ready), used: r3(used), covers, workedPieces, forPieces, mustIssue: u.mustIssue, notNeeded: !!u.notNeeded }
 }
 
 function portion(of: number, items: MaterialItem[]): MaterialPortion {

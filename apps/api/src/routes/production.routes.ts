@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { assertOneBrand } from '../lib/brandRules'
-import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { isAdmin, requireAnyPermission, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { moCostSheet } from '../services/moCostSheet.service'
 import { assertNotSavedAlready, createOnce, requestIdOf } from '../lib/onceFor'
 import { dryRun } from '../lib/dryRun'
@@ -33,6 +33,7 @@ import { laySchema, previewLay, saveLay, undoLay } from '../services/sticker/lay
 import { assertNoRollsOnFloor } from '../services/sticker/custody.service'
 import { assertNoMaterialPending } from '../services/materialReady.service'
 import { changeMaterialProcess, changeProcessSchema, processChangePreview } from '../services/materialProcess.service'
+import { markNotNeeded, notNeededSchema, undoNotNeeded } from '../services/materialNotNeeded.service'
 import { binMo, binnedMos, deleteMoForGood, restoreMo, undoCancelMo } from '../services/moBin.service'
 import { applyTagRule, ownBrandOrder } from '../services/garment.service'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
@@ -1900,6 +1901,30 @@ router.get('/orders/:id/materials/process-preview', requirePermission(MODULE, 'v
   res.json({ success: true, data: { ...preview, mayApprove: userCan(req.user, MODULE, 'approve') } })
 })
 
+/**
+ * A material not needed on this order (29 Dec 2026, the owner): marked from the order's Materials or the Approve window,
+ * with a reason; Needed again takes the mark off. A production manager or a requisition approver decides it.
+ */
+router.post('/orders/:id/materials/not-needed', requireAnyPermission([[MODULE, 'approve'], ['inventory', 'approve']]), async (req: AuthRequest, res) => {
+  const data = notNeededSchema.parse(req.body)
+  const out = await prisma.$transaction((tx) => markNotNeeded(tx, req.params.id, data, req.user!.id), { timeout: 60_000 })
+  await writeAuditLog(req, {
+    module: MODULE,
+    action: 'UPDATE',
+    entityType: 'ManufacturingOrder',
+    entityId: req.params.id,
+    after: { materialNotNeeded: { itemId: out.itemId, bomDepartmentId: out.bomDepartmentId, item: out.item.name, reason: data.reason.trim() }, released: out.released },
+  })
+  res.json({ success: true, message: out.message, data: out })
+})
+
+router.delete('/orders/:id/materials/not-needed', requireAnyPermission([[MODULE, 'approve'], ['inventory', 'approve']]), async (req: AuthRequest, res) => {
+  const key = notNeededSchema.innerType().pick({ itemId: true, bomDepartmentId: true }).required({ itemId: true }).parse(req.query)
+  const out = await prisma.$transaction((tx) => undoNotNeeded(tx, req.params.id, key))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: req.params.id, before: { materialNotNeeded: out.mark }, after: { materialNeededAgain: key } })
+  res.json({ success: true, message: out.message })
+})
+
 router.post('/orders/:id/materials/process', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = changeProcessSchema.parse(req.body)
   const out = await prisma.$transaction((tx) => changeMaterialProcess(tx, req.params.id, data, { id: req.user!.id, mayApprove: userCan(req.user, MODULE, 'approve') }), { timeout: 60_000 })
@@ -2047,6 +2072,9 @@ export async function raiseRequisitions(tx: Prisma.TransactionClient, moId: stri
     const rows = plan.rows.filter((r) => r.item.id === itemId && r.ownership === ownership)
     if (!rows.length) {
       throw new AppError(`One of those materials is not on ${mo.moNumber}'s plan. Refresh the plan and try again.`, 400, 'NOT_IN_PLAN')
+    }
+    if (rows.every((r) => r.notNeeded)) {
+      throw new AppError(`${rows[0].item.name.trim()} is marked not needed on ${mo.moNumber}. Mark it needed again on the order's Materials first.`, 409, 'NOT_NEEDED')
     }
     const left = Math.round(rows.reduce((s, r) => s + r.toRequest, 0) * 1000) / 1000
     if (qty > left + 1e-9) {

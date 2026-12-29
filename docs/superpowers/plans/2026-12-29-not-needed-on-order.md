@@ -28,7 +28,7 @@
 
 ### Task 1: Table, service, plan and stage
 
-**Files:** Create `packages/database/prisma/migrations/20261229150000_mo_material_not_needed/migration.sql`, `apps/api/src/services/materialNotNeeded.service.ts`, `tools/check-not-needed.ts`. Modify `schema.prisma` (model `MoMaterialNotNeeded` + back-relation `materialsNotNeeded` on `ManufacturingOrder`), `services/manufacturing.service.ts` (`materialPlan` rows: `notNeeded`), `services/materialReady.service.ts` (not needed ⇒ not counted; `MaterialItem.notNeeded`), `services/materialProcess.service.ts` (`bomDraftWithProcess` gains removal), `routes/production.routes.ts` (POST/DELETE `/orders/:id/material-not-needed`; Raise refuses a not-needed row with `NOT_NEEDED`).
+**Files:** Create `packages/database/prisma/migrations/20261229150000_mo_material_not_needed/migration.sql`, `apps/api/src/services/materialNotNeeded.service.ts`, `tools/check-not-needed.ts`. Modify `schema.prisma` (model `MoMaterialNotNeeded` + back-relation `materialsNotNeeded` on `ManufacturingOrder`), `services/manufacturing.service.ts` (`materialPlan` rows: `notNeeded`), `services/materialReady.service.ts` (not needed ⇒ not counted; `MaterialItem.notNeeded`), `routes/production.routes.ts` (POST/DELETE `/orders/:id/material-not-needed`; Raise refuses a not-needed row with `NOT_NEEDED`).
 
 **Interfaces:**
 - `notNeededSchema = z.object({ itemId?: string; bomDepartmentId?: string; mrLineId?: string; reason: string(min 3); alsoBom?: boolean })` — by plan row, or by a requisition line (resolved to its row).

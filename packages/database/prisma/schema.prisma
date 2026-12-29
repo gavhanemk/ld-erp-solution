@@ -5673,6 +5673,8 @@ model ManufacturingOrder {
   washLots         WashLot[]         @relation("WashLots")
   materialPending  MaterialPending[] @relation("MaterialPendingMO")
   materialProcesses MoMaterialProcess[] @relation("MoMaterialProcesses")
+  /// Materials not needed on this order (29 Dec 2026, the owner).
+  materialsNotNeeded MoMaterialNotNeeded[] @relation("MoMaterialsNotNeeded")
   materialHandovers MaterialHandover[] @relation("MaterialHandovers")
 }
 
@@ -5691,6 +5693,25 @@ model MoMaterialProcess {
 
   @@unique([moId, itemId, bomDepartmentId])
   @@map("mo_material_processes")
+}
+
+/// A material not needed on one order (29 Dec 2026, the owner: "002 is not necessary for production and we want to
+/// complete production without that item"). The order stops asking for it, what is still asked on its requisitions is
+/// let go, and its stage stops waiting for it. Keyed as the order's process choice: an item and the BOM's department.
+/// Needed again deletes it (the audit log keeps who did what).
+model MoMaterialNotNeeded {
+  id              String             @id @default(cuid())
+  moId            String
+  mo              ManufacturingOrder @relation("MoMaterialsNotNeeded", fields: [moId], references: [id], onDelete: Cascade)
+  itemId          String
+  /// The BOM line's department; empty when the BOM named none.
+  bomDepartmentId String             @default("")
+  reason          String
+  markedById      String
+  markedAt        DateTime           @default(now())
+
+  @@unique([moId, itemId, bomDepartmentId])
+  @@map("mo_material_not_needed")
 }
 
 /// Material already issued to one department handed over to another on the same order, when the item's process
