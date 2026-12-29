@@ -1177,8 +1177,14 @@ export function ManufacturingOrderDetailDialog({
                                                         {r.notNeeded.by ? ` — ${r.notNeeded.by}` : ''}, {formatDate(r.notNeeded.at)}
                                                       </span>
                                                       {live && mayDrop && (
-                                                        <button type="button" className="text-primary font-medium hover:underline" onClick={() => void neededAgain(r)} data-needed-again={r.item.code}>
-                                                          Needed again
+                                                        <button
+                                                          type="button"
+                                                          className="border-border bg-card text-foreground hover:border-primary hover:text-primary inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium no-underline transition-colors"
+                                                          onClick={() => void neededAgain(r)}
+                                                          title="The order asks for it again; raise its requisition from this table"
+                                                          data-needed-again={r.item.code}
+                                                        >
+                                                          <Undo2 size={12} className="shrink-0" /> Needed again
                                                         </button>
                                                       )}
                                                     </div>
