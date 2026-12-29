@@ -34,6 +34,7 @@ import { assertNoRollsOnFloor } from '../services/sticker/custody.service'
 import { assertNoMaterialPending } from '../services/materialReady.service'
 import { changeMaterialProcess, changeProcessSchema, processChangePreview } from '../services/materialProcess.service'
 import { markNotNeeded, notNeededSchema, undoNotNeeded } from '../services/materialNotNeeded.service'
+import { guessProcess, type ProcessOption } from '../services/processGuess.service'
 import { binMo, binnedMos, deleteMoForGood, restoreMo, undoCancelMo } from '../services/moBin.service'
 import { applyTagRule, ownBrandOrder } from '../services/garment.service'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
@@ -1940,8 +1941,6 @@ router.post('/orders/:id/materials/process', requirePermission(MODULE, 'create')
   res.json({ success: true, message: parts.join(' '), data: { handedOver: out.handedOver, moved: out.moved, draft: out.draft } })
 })
 
-type ProcessOption = { id: string; name: string; kind: string; department: { id: string; name: string } }
-
 /**
  * The processes a material can be asked for: the order's own stages once
  * loaded, else its style's routing, else every process — in the order the
@@ -1970,31 +1969,6 @@ async function processesFor(moId: string): Promise<ProcessOption[]> {
   // The routing's steps first, then any other process, should a material be for one off the route.
   const first = workSteps((routing?.steps ?? []).map((s) => s.operation))
   return workSteps([...first, ...all])
-}
-
-/**
- * Which process a material is most likely for, so the plan opens filled in:
- * the process of the BOM line's department where it names one; else fabric
- * to cutting, interlining to fusing, buttons to kaj-button, packing material
- * to packing, and everything else sewn on — thread, labels, trims — to
- * stitching.
- */
-function guessProcess(
-  r: { item: { name: string; type: string; category: string }; department: { id: string } | null },
-  processes: ProcessOption[],
-): string | null {
-  if (r.department) {
-    const own = processes.find((p) => p.department.id === r.department!.id)
-    if (own) return own.id
-  }
-  const what = `${r.item.category} ${r.item.name}`
-  const byKind = (kind: string) => processes.find((p) => p.kind === kind)?.id ?? null
-  const byName = (re: RegExp) => processes.find((p) => re.test(p.name))?.id ?? null
-  if (r.item.type === 'PACKING_MATERIAL' || /pack|poly ?bag|carton|tissue|collar clip|price tag|hang ?tag|barcode/i.test(what)) return byKind('PACKING')
-  if (/interlining|fusing/i.test(what)) return byName(/fusing/i) ?? byKind('CUTTING')
-  if (/button/i.test(what)) return byName(/kaj|button/i) ?? byKind('STITCHING')
-  if (/fabric|cloth|poplin|twill|denim|shirting|suiting/i.test(what)) return byKind('CUTTING')
-  return byKind('STITCHING')
 }
 
 export const raiseSchema = z.object({

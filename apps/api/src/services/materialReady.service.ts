@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { bomStageFor, bomStageOptions } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
+import { categoryWords, guessProcess, type ProcessOption } from './processGuess.service'
 
 /*
  * Material ready by stage (26 Dec 2026, the owner; docs/superpowers/specs/2026-12-26-material-ready-by-stage-design.md).
@@ -125,7 +126,7 @@ async function load(db: Db, moId: string) {
       select: {
         bomId: true,
         componentItemId: true,
-        componentItem: { select: { code: true, name: true, uom: { select: { symbol: true } } } },
+        componentItem: { select: { code: true, name: true, type: true, uom: { select: { symbol: true } }, category: { select: { name: true, parent: { select: { name: true } } } } } },
         department: { select: { id: true, name: true } },
         stageOperationId: true,
         mustIssue: true,
@@ -169,6 +170,8 @@ async function load(db: Db, moId: string) {
 
   const steps = mo.steps.map((s) => ({ ...s }))
   const stageSteps = steps.map((s) => ({ operationId: s.operationId, departmentId: s.departmentId, sequence: s.sequence, name: s.name }))
+  // The order's processes, for the guess of a line naming no department (the step's name is its process's).
+  const stepProcesses: ProcessOption[] = [...new Map(steps.filter((s) => s.kind !== 'QC').map((s) => [s.operationId, { id: s.operationId, name: s.name, kind: s.kind, department: { id: s.departmentId, name: '' } }])).values()]
   const stepOfOp = new Map<string, (typeof steps)[number]>()
   for (const s of steps) stepOfOp.set(s.operationId, s) // the last step of a process, if it is on the route twice
 
@@ -180,9 +183,14 @@ async function load(db: Db, moId: string) {
     for (const L of bomLines.filter((b) => b.bomId === ml.bomId)) {
       if (L.colors.length && !L.colors.some((c) => ck(c) === ck(ml.color))) continue
       items.set(L.componentItemId, { code: L.componentItem.code, name: L.componentItem.name, unit: L.componentItem.uom?.symbol ?? null })
-      // This order's own choice of process for it, else the BOM's stage.
+      // This order's own choice of process for it, else the BOM's stage; a line naming neither its department nor its
+      // stage is checked at the process the screen shows for it (29 Dec 2026: the guess, as on the plan).
       const chosen = chosenProcesses.find((o) => o.itemId === L.componentItemId && o.bomDepartmentId === (L.department?.id ?? ''))
-      const at = chosen ? { operationId: chosen.operationId } : bomStageFor(bomStageOptions(stageSteps, L.department?.id), L.stageOperationId)
+      const guessed =
+        !chosen && !L.department && !L.stageOperationId
+          ? guessProcess({ item: { name: L.componentItem.name, type: L.componentItem.type, category: categoryWords(L.componentItem.category) }, department: null }, stepProcesses)
+          : null
+      const at = chosen ? { operationId: chosen.operationId } : guessed ? { operationId: guessed } : bomStageFor(bomStageOptions(stageSteps, L.department?.id), L.stageOperationId)
       const step = at.operationId ? stepOfOp.get(at.operationId) : undefined
       if (!step) {
         noStage.set(L.componentItemId, { itemId: L.componentItemId, code: L.componentItem.code, name: L.componentItem.name, department: L.department?.name ?? null })
