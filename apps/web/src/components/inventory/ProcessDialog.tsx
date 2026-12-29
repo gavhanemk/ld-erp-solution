@@ -2,7 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  AlertTriangle, ChevronDown, ChevronRight, ChevronUp, History, Loader2, Lock, Package, PackageCheck, ScanLine, ShoppingCart, CheckCircle2, Warehouse, ShoppingBag,
+  AlertTriangle, ChevronDown, ChevronRight, ChevronUp, History, Loader2, Lock, Package, PackageCheck, ScanLine, ShoppingCart, CheckCircle2, Warehouse, ShoppingBag, Smartphone,
   FileText, CircleAlert, ClipboardList, type LucideIcon,
   Clock,
 } from 'lucide-react'
@@ -134,7 +134,8 @@ export function ProcessDialog({
     tooLong: boolean
     packages: number
     materials: number
-    stickers: Array<{ code: string; number: string; item: string; qty: number; unit: string; scanned: boolean }>
+    stickers: Array<{ code: string; number: string; item: string; qty: number; unit: string; scanned: boolean; store: string }>
+    loose: Array<{ item: string; qty: number; unit: string }>
   } | null>(null)
   /**
    * The Issue tab's list (26 Dec 2026, the owner: "scan, then confirm once"):
@@ -169,6 +170,8 @@ export function ProcessDialog({
   const [qty, setQty] = useState<Record<ProcessTab, Record<string, string>>>({ issue: {}, reserve: {}, buy: {} })
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [showHistory, setShowHistory] = useState(false)
+  /** The requisition's facts and history, opened from the window's top (29 Dec 2026, the owner: folded at the bottom, nobody found them). */
+  const [showDetails, setShowDetails] = useState(false)
 
   const me = currentUser()
   // Raised, approved and issued by three people; the Admin may do all three.
@@ -1323,21 +1326,28 @@ export function ProcessDialog({
   // What the store person now collects, and the QR that takes the list to their phone (29 Dec 2026, the owner).
   const collect = issueView && step === 'choose' && canIssue && !needsMo ? cart.body(rows, wayOf) : null
   const collectN = collect ? collect.stickers.length + collect.lines.length : 0
+  const scannedN = collect ? cart.picks.filter((p) => p.via === 'scan' && collect.stickers.some((s) => s.packageId === p.packageId)).length : 0
   const collectBar =
     collect && collectN > 0 ? (
       <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5" data-collect-bar>
-        <span className="text-foreground flex items-center gap-1.5 font-medium">
+        <span className="text-foreground flex items-center gap-1.5 text-sm font-medium">
           <Package size={15} className="text-primary" /> To collect: {collectN} {collectN === 1 ? 'box' : 'boxes'} · {materials(going.length)}
-          {collect.stickers.length > 0 && (
-            <span className={`badge ${cart.picks.filter((p) => p.via === 'scan').length >= collect.stickers.length ? 'badge-success' : 'badge-neutral'}`}>
-              {cart.picks.filter((p) => p.via === 'scan' && collect.stickers.some((s) => s.packageId === p.packageId)).length} scanned
-            </span>
-          )}
         </span>
-        <span className="text-muted-foreground">Scan each box here, or</span>
+        {collect.stickers.length > 0 && (
+          <span className={`badge ${scannedN >= collect.stickers.length ? 'badge-success' : 'badge-neutral'}`}>
+            {scannedN} of {collect.stickers.length} scanned
+          </span>
+        )}
+        {nextNote && <span className="text-muted-foreground">{nextNote}</span>}
+      </span>
+    ) : null
+  // The list taken to the racks on the store phone: each box checked there, and issued from the phone.
+  const phoneButton =
+    collect && collectN > 0 ? (
         <button
           type="button"
-          className="btn-secondary h-8 px-3 text-xs"
+          className="btn-secondary"
+          title="Take this list to the racks on the store phone: check each box there and press Issue on the phone"
           onClick={() => {
             const packed = packPickList(
               collect,
@@ -1346,16 +1356,18 @@ export function ProcessDialog({
             )
             const stickers = collect.stickers.flatMap((s) => {
               const p = cart.picks.find((x) => x.packageId === s.packageId)
-              return p ? [{ code: p.code, number: p.code.match(/\d{4}-\d{5}$/)?.[0] ?? p.code, item: p.item.trim(), qty: s.qty, unit: p.unit, scanned: p.via === 'scan' }] : []
+              return p ? [{ code: p.code, number: p.code.match(/\d{4}-\d{5}$/)?.[0] ?? p.code, item: p.item.trim(), qty: s.qty, unit: p.unit, scanned: p.via === 'scan', store: p.store }] : []
             })
-            setPhoneQr({ ...pickLinkFor(mr.id, packed), packages: collectN, materials: going.length, stickers })
+            const loose = collect.lines.map((l) => {
+              const line = mr.lines.find((x) => x.id === l.lineId)
+              return { item: line?.item.name.trim() ?? '', qty: l.issueQty, unit: rows.find((r) => r.l.id === l.lineId)?.unit ?? '' }
+            })
+            setPhoneQr({ ...pickLinkFor(mr.id, packed), packages: collectN, materials: going.length, stickers, loose })
           }}
           data-phone-qr-open
         >
-          <ScanLine size={13} /> Phone QR
+          <Smartphone size={15} /> Issue from phone
         </button>
-        {nextNote && <span className="text-muted-foreground">{nextNote}</span>}
-      </span>
     ) : null
   const issuePrimary =
     step === 'done' ? (
@@ -1377,10 +1389,27 @@ export function ProcessDialog({
         subtitle={`${mr.mrNumber} · asked by ${mr.department.name} · ${materials(mr.lines.length)}${mo ? ` · ${mo.moNumber}` : ''}${mr.so ? ` · ${mr.so.customer.name}` : ''}`}
         width="max-w-none"
         sheet
-        headerExtra={<IssueStepper step={step} className="mr-3 hidden lg:flex" />}
+        headerExtra={
+          <>
+            <IssueStepper step={step} className="mr-3 hidden lg:flex" />
+            {data && (
+              <button
+                type="button"
+                className={`btn-secondary h-9 ${showDetails ? 'border-primary text-primary' : ''}`}
+                onClick={() => setShowDetails((x) => !x)}
+                aria-expanded={showDetails}
+                data-issue-details-toggle
+              >
+                <ClipboardList size={15} /> <span className="hidden sm:inline">Details &amp; history</span>
+                <ChevronDown size={14} className={`transition-transform ${showDetails ? 'rotate-180' : ''}`} />
+              </button>
+            )}
+          </>
+        }
         primary={issuePrimary}
         primaryInHeader={false}
         primaryInFooter={step !== 'check'}
+        footer={step === 'choose' ? phoneButton : null}
         footerNote={step === 'check' ? 'Check the slip, then press Issue. Nothing has left the store yet.' : collectBar ?? nextNote}
         error={step === 'choose' ? error : null}
         onClose={onClose}
@@ -1388,6 +1417,12 @@ export function ProcessDialog({
       >
         {switcher}
         <IssueStepper step={step} className="lg:hidden" />
+        {showDetails && data && (
+          <div className="space-y-3" data-issue-details>
+            {summarySection}
+            {historySection}
+          </div>
+        )}
         {phoneQr && (
           <IssuePhoneQr
             mrId={mr.id}
@@ -1544,16 +1579,6 @@ export function ProcessDialog({
               setError(null)
             }}
           />
-        )}
-        {/* The requisition's own facts and its history, folded away under the work. */}
-        {step === 'choose' && data && (
-          <details className="rounded-xl border border-border bg-card" data-issue-details>
-            <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-foreground">Requisition details and history</summary>
-            <div className="space-y-3 border-t border-border p-3">
-              {summarySection}
-              {historySection}
-            </div>
-          </details>
         )}
         {/* Stock with no sticker yet: its stickers made over this window, printed, and put on the line straight after. */}
         {labelFor && (

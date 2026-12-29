@@ -600,6 +600,7 @@ export function IssueChoose({
           qty: num(p.qty),
           unit: r.unit,
           rack: listed.find((x) => x.id === p.packageId)?.rack ?? null,
+          store: p.store,
           scanned: p.via === 'scan',
         }))}
       />
