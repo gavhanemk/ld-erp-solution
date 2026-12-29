@@ -1,12 +1,12 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { CheckCircle2, CircleAlert, ClipboardList, Loader2, PackageCheck, ScanLine, ShoppingCart, Tag, ThumbsUp, type LucideIcon } from 'lucide-react'
 import { api, ApiError, currentUser } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { StepInput } from '@/components/ui/StepInput'
 import { Section } from '@/components/purchase/Section'
-import { newRequestId } from '@/lib/utils'
+import { formatDate, newRequestId } from '@/lib/utils'
 import type { OutwardRef } from '@/components/packages/packageTypes'
 import { ScanIssue } from '@/components/packages/ScanIssue'
 import { ScanIssueModal, scanBlockOf, type ScanBlock } from '@/components/packages/ScanIssueModal'
@@ -114,9 +114,9 @@ type Result = { ok: boolean; message: string; outward?: OutwardRef; code?: strin
 const fmt = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 /** An item's name, its design no. and colour beside it when it has them: two "Cotton Twill" lines told apart. */
 const named = (i: ShadeFields & { name: string }) => (itemShade(i) ? `${i.name} (${itemShade(i)})` : i.name)
-/** A plan line is always "item: what happens to it" — split there, so the figure lines up instead of running on after the name. */
+/** A plan line is always "item: what happens to it" — split at the last colon (the item's own colour and size carry theirs), so the figure lines up. */
 const splitLine = (t: string) => {
-  const i = t.indexOf(': ')
+  const i = t.lastIndexOf(': ')
   return i === -1 ? { name: t, detail: '' } : { name: t.slice(0, i), detail: t.slice(i + 2) }
 }
 
@@ -419,6 +419,22 @@ export function BulkRequisitionDialog({
     void refreshOne(mrId)
   }
 
+  // Approve: the requisitions by MO, as the indent and issue tables are, each ticked as one.
+  const approvable = (plans ?? []).filter((p) => p.call && !results[p.mr.id])
+  const approveTickedCount = approvable.filter((p) => ticked[p.mr.id]).length
+  const allApproveTicked = approvable.length > 0 && approveTickedCount === approvable.length
+  const approveGroups = (() => {
+    const m = new Map<string, { key: string; moNumber: string | null; plans: Plan[] }>()
+    for (const p of plans ?? []) {
+      const key = p.mr.mo?.moNumber ?? '\0none'
+      const g = m.get(key) ?? { key, moNumber: p.mr.mo?.moNumber ?? null, plans: [] }
+      g.plans.push(p)
+      m.set(key, g)
+    }
+    return [...m.values()]
+  })()
+  const anyStyle = (plans ?? []).some((p) => p.mr.lines.some((l) => l.styleNo))
+
   const okCount = Object.values(results).filter((r) => r.ok).length
   // Every requisition the window opened with already has nothing to do — most often
   // because it was already issued in full a moment ago. Treated the same as "done,
@@ -438,7 +454,7 @@ export function BulkRequisitionDialog({
             ? `${allIssueRows.length} ${allIssueRows.length === 1 ? 'material' : 'materials'} across ${count} ${count === 1 ? 'requisition' : 'requisitions'}`
             : `${count} ${count === 1 ? 'requisition' : 'requisitions'} from the list`
       }
-      width={action === 'indent' || action === 'issue' ? 'max-w-none' : 'max-w-3xl'}
+      width={action === 'indent' || action === 'issue' ? 'max-w-none' : 'max-w-4xl'}
       // The table below is busy enough without its own action repeated above it too.
       primaryInHeader={false}
       // All done: nothing left to run, so the only button is one Close (and the × in the corner).
@@ -583,6 +599,150 @@ export function BulkRequisitionDialog({
                 </tbody>
               ))}
             </table>
+          </div>
+        </Section>
+      ) : action === 'approve' && !ran ? (
+        // A table like the indent and issue windows' (29 Dec 2026, the owner: "structured professional elegant"):
+        // each requisition a row to tick, its materials under it.
+        <Section
+          icon={ClipboardList}
+          title="Requisitions to approve"
+          actions={
+            approvable.length > 1 ? (
+              <label className="flex cursor-pointer select-none items-center gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  className="accent-primary"
+                  checked={allApproveTicked}
+                  ref={(el) => {
+                    if (el) el.indeterminate = approveTickedCount > 0 && !allApproveTicked
+                  }}
+                  onChange={(e) => setTicked(Object.fromEntries(approvable.map((p) => [p.mr.id, e.target.checked])))}
+                  aria-label="Select all"
+                />
+                <span className="text-muted-foreground">
+                  {approveTickedCount} of {approvable.length} ticked
+                </span>
+              </label>
+            ) : undefined
+          }
+        >
+          <div className="border-border hidden overflow-x-auto rounded-lg border sm:block">
+            <table className="data-table table-compact w-full min-w-[640px]" data-approve-table>
+              <thead>
+                <tr className="bg-secondary divide-border/60 divide-x">
+                  <th style={{ width: 36 }} />
+                  <th>Material</th>
+                  {anyStyle && <th style={{ width: '20%' }}>Style</th>}
+                  <th style={{ textAlign: 'right', width: '9rem' }}>Requested</th>
+                </tr>
+              </thead>
+              {approveGroups.map((g) => (
+                <tbody key={g.key} className="border-border border-t-2">
+                  <tr className="bg-secondary/60">
+                    <td colSpan={anyStyle ? 4 : 3} className="px-3 py-1.5">
+                      <span className="text-primary font-mono text-xs font-semibold">{g.moNumber ?? 'No manufacturing order'}</span>
+                      <span className="text-muted-foreground ml-2 text-[11px]">
+                        {g.plans.length} {g.plans.length === 1 ? 'requisition' : 'requisitions'}
+                      </span>
+                    </td>
+                  </tr>
+                  {g.plans.map((p) => (
+                    <Fragment key={p.mr.id}>
+                      <tr className={`bg-card ${p.call ? '' : 'opacity-60'}`} data-approve-mr={p.mr.mrNumber}>
+                        <td>
+                          <input
+                            type="checkbox"
+                            className="accent-primary"
+                            checked={!!ticked[p.mr.id]}
+                            disabled={!p.call || running}
+                            onChange={(e) => setTicked((t) => ({ ...t, [p.mr.id]: e.target.checked }))}
+                            aria-label={`Include ${p.mr.mrNumber}`}
+                          />
+                        </td>
+                        <td colSpan={anyStyle ? 3 : 2}>
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                            <span className="text-foreground font-mono text-[13px] font-semibold">{p.mr.mrNumber}</span>
+                            <span className="badge badge-neutral">{p.mr.department.name}</span>
+                            <span className="text-muted-foreground">
+                              {p.mr.raisedBy ? `Raised by ${p.mr.raisedBy.name} · ` : ''}
+                              {formatDate(p.mr.requestDate)}
+                            </span>
+                            <span className="text-muted-foreground ml-auto">
+                              {p.mr.lines.length} {p.mr.lines.length === 1 ? 'material' : 'materials'}
+                            </span>
+                          </div>
+                          {p.why && <div className="warn-text mt-1 text-[11px]">{p.why}</div>}
+                        </td>
+                      </tr>
+                      {p.call &&
+                        p.mr.lines.map((l) => (
+                          <tr key={l.id}>
+                            <td />
+                            <td className="text-xs">
+                              <span className="text-primary font-mono">{l.item.code}</span> — <span className="text-foreground">{l.item.name}</span>
+                              {l.ownership === 'CUSTOMER_OWNED' && <span className="badge badge-info ml-2">Customer&apos;s</span>}
+                              {itemShade(l.item) && <div className="text-muted-foreground text-[11px]">{itemShade(l.item)}</div>}
+                            </td>
+                            {anyStyle && <td className="text-muted-foreground text-xs">{l.styleNo || '—'}</td>}
+                            <td className="text-right text-xs tabular-nums">
+                              <span className="text-foreground font-semibold">{fmt(Number(l.requestedQty))}</span> <span className="text-muted-foreground">{l.item.uom.symbol}</span>
+                            </td>
+                          </tr>
+                        ))}
+                    </Fragment>
+                  ))}
+                </tbody>
+              ))}
+            </table>
+          </div>
+          {/* On a phone: a card a requisition, its materials and quantities under it. */}
+          <div className="space-y-3 sm:hidden">
+            {approveGroups.map((g) => (
+              <div key={g.key} className="space-y-2">
+                <p className="text-primary px-1 font-mono text-xs font-semibold">{g.moNumber ?? 'No manufacturing order'}</p>
+                {g.plans.map((p) => (
+                  <label key={p.mr.id} className={`border-border bg-card block rounded-lg border p-3 ${p.call ? '' : 'opacity-60'}`}>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        className="accent-primary"
+                        checked={!!ticked[p.mr.id]}
+                        disabled={!p.call || running}
+                        onChange={(e) => setTicked((t) => ({ ...t, [p.mr.id]: e.target.checked }))}
+                        aria-label={`Include ${p.mr.mrNumber}`}
+                      />
+                      <span className="text-foreground font-mono text-[13px] font-semibold">{p.mr.mrNumber}</span>
+                      <span className="badge badge-neutral">{p.mr.department.name}</span>
+                    </div>
+                    <p className="text-muted-foreground mt-1 text-[11px]">
+                      {p.mr.raisedBy ? `Raised by ${p.mr.raisedBy.name} · ` : ''}
+                      {formatDate(p.mr.requestDate)}
+                    </p>
+                    {p.why && <p className="warn-text mt-1 text-[11px]">{p.why}</p>}
+                    {p.call && (
+                      <ul className="border-border mt-2 divide-border divide-y border-t">
+                        {p.mr.lines.map((l) => (
+                          <li key={l.id} className="flex items-start justify-between gap-3 py-1.5 text-xs">
+                            <span className="min-w-0">
+                              <span className="text-foreground block">{l.item.name}</span>
+                              <span className="text-muted-foreground block text-[11px]">
+                                <span className="font-mono">{l.item.code}</span>
+                                {itemShade(l.item) ? ` · ${itemShade(l.item)}` : ''}
+                                {l.ownership === 'CUSTOMER_OWNED' ? " · Customer's" : ''}
+                              </span>
+                            </span>
+                            <span className="shrink-0 tabular-nums">
+                              <span className="text-foreground font-semibold">{fmt(Number(l.requestedQty))}</span> <span className="text-muted-foreground">{l.item.uom.symbol}</span>
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </label>
+                ))}
+              </div>
+            ))}
           </div>
         </Section>
       ) : action === 'issue' && !ran ? (
