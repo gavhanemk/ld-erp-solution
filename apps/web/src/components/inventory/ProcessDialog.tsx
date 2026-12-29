@@ -1338,6 +1338,41 @@ export function ProcessDialog({
     </SidePanel>
   )
 
+  // The window's three screens, at its top (29 Dec 2026, the owner: "move Not enough in store? Reserve stock, Raise
+  // indent to the top as separate toggleable screens"): the same tabs on each, so any one is a press away.
+  const screenTabs = (
+    <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="What to do with this requisition" data-screen-tabs>
+      {TABS.map((t, i) => {
+        const count = !data ? 0 : t.key === 'issue' ? summary.ready : t.key === 'buy' ? summary.toBuy : 0
+        const on = tab === t.key
+        return (
+          <Fragment key={t.key}>
+            {i === 1 && <span className="text-muted-foreground ml-1 text-sm sm:ml-3">Not enough in store?</span>}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={on}
+              onClick={() => {
+                setTab(t.key)
+                setError(null)
+              }}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-sm font-medium transition-colors ${
+                on ? 'border-primary bg-primary/10 text-primary' : 'border-border bg-card text-foreground hover:border-primary/50'
+              }`}
+              data-screen-tab={t.key}
+            >
+              <t.icon size={15} className="shrink-0" />
+              {t.label}
+              {count > 0 && (
+                <span className={`rounded-full px-1.5 text-[11px] font-semibold tabular-nums ${t.key === 'buy' ? 'bg-red-500/15 text-red-500' : 'bg-emerald-500/15 text-emerald-600'}`}>{count}</span>
+              )}
+            </button>
+          </Fragment>
+        )
+      })}
+    </div>
+  )
+
   // ─── The Issue tab: three steps (28 Dec 2026, the owner's designs) ───
   // Read through a cast, so the other tabs' layout below keeps its own Issue-tab branches as they were.
   const issueView = (tab as ProcessTab) === 'issue'
@@ -1469,6 +1504,7 @@ export function ProcessDialog({
         <div className="flex items-start gap-4">
         <div className="min-w-0 flex-1 space-y-4">
         {switcher}
+        {step === 'choose' && screenTabs}
         <IssueStepper step={step} className="lg:hidden" />
         {phoneQr && (
           <IssuePhoneQr
@@ -1685,6 +1721,7 @@ export function ProcessDialog({
       busy={saving}
     >
       {switcher}
+      {screenTabs}
       {undecidedNote}
       {needsMo && mr.so && (
         <LinkMoBox
@@ -1710,38 +1747,6 @@ export function ProcessDialog({
           <span className="ml-auto text-xs text-muted-foreground">
             {mr.lines.length} {mr.lines.length === 1 ? 'item' : 'items'}
           </span>
-        </div>
-        <div className="flex gap-1 border-b border-border bg-secondary/50 px-2" role="tablist">
-          {TABS.map((t) => {
-            const count = !data ? 0 : t.key === 'issue' ? summary.ready : t.key === 'buy' ? summary.toBuy : 0
-            const on = tab === t.key
-            return (
-              <button
-                key={t.key}
-                type="button"
-                role="tab"
-                aria-selected={on}
-                onClick={() => {
-                  setTab(t.key)
-                  setError(null)
-                }}
-                className={`-mb-px flex min-w-0 flex-1 items-center justify-center gap-1.5 border-b-2 px-3 py-2.5 text-sm transition-colors sm:flex-none sm:px-4 ${
-                  on ? 'border-primary font-semibold text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                <t.icon size={15} className={`hidden shrink-0 sm:block ${on ? 'text-primary' : ''}`} />
-                <span className="truncate sm:hidden">{t.short}</span>
-                <span className="hidden truncate sm:inline">{t.label}</span>
-                {count > 0 && (
-                  <span
-                    className={`rounded-full px-1.5 text-[11px] font-semibold tabular-nums ${t.key === 'buy' ? 'bg-red-500/15 text-red-500' : 'bg-emerald-500/15 text-emerald-600'}`}
-                  >
-                    {count}
-                  </span>
-                )}
-              </button>
-            )
-          })}
         </div>
 
         <div className="space-y-3 border-b border-border px-4 py-3">

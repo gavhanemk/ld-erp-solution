@@ -654,7 +654,7 @@ export function BulkRequisitionDialog({
   // close it", not as a form still waiting for a tick.
   const nothingToDo = !!plans && !plans.some((p) => p.call) && !ran
   // Owed is 0 everywhere, rather than short, waiting on approval, or someone else's to issue.
-  const allAlreadyDone = nothingToDo && plans!.every((p) => p.why === 'Nothing more is owed on it.')
+  const allAlreadyDone = nothingToDo && plans!.length > 0 && plans!.every((p) => p.why === 'Nothing more is owed on it.')
   const doneState = (ran && !chosen.length) || nothingToDo
   return (
     <FormFrame

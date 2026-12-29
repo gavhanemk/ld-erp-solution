@@ -181,6 +181,8 @@ export function IssueChoose({
   const [focusKey, setFocusKey] = useState(0)
   /** Add without scanning, open for a material: how much, and why (asked for an item issued by scanning). */
   const [noScan, setNoScan] = useState<{ lineId: string; qty: string; reason: string; tried: boolean } | null>(null)
+  /** Issue now, as typed for each material and not yet applied to its list. */
+  const [issueNow, setIssueNow] = useState<Record<string, string>>({})
   /** Every sticker in store shown for a material, not the first few. */
   const [showAll, setShowAll] = useState<Record<string, boolean>>({})
   /** Going out's stickers shown on the screen to be scanned off it, from this one (29 Dec 2026, the owner). */
@@ -440,6 +442,102 @@ export function IssueChoose({
         : needsWhy && noScan!.reason.trim().length < 3
           ? `Say why it is added without scanning — ${r.l.item.name.trim()} is issued by scanning its ${word}.`
           : null
+  // Issue now (29 Dec 2026, the owner: "enters 2,000 PCS … the system should automatically select stickers from oldest
+  // to newest (FIFO) until the entered quantity is fulfilled"): Going out made up to the quantity typed — the oldest
+  // stickers not on it yet added, each as Add does it (picked on screen, through the same check as a scan), the last
+  // only in part; a smaller quantity takes the last added off first. Nothing else about the list changes.
+  const nowTyped = issueNow[r.l.id]
+  const nowValue = nowTyped ?? (e > 0 ? String(e) : '')
+  const nowV = num(nowValue)
+  const nowProblem = nowTyped === undefined || !(nowV > 0) ? null : nowV > r.owed + 1e-9 ? `Only ${fmt(r.owed)} ${r.unit} is still to issue.` : nowV > r.free + 1e-9 ? `Only ${fmt(r.free)} ${r.unit} in store.` : null
+  const applyIssueNow = async (raw?: string) => {
+    const target = roundDownToPlaces(r3(num(raw ?? nowValue)), r.places)
+    if (!(target >= 0) || target > r.owed + 1e-9 || target > r.free + 1e-9) return
+    setFilling(r.l.id)
+    try {
+      onSkip(r.l.id, false)
+      let have = r3(mine.reduce((t, p) => t + num(p.qty), 0))
+      if (target < have - 1e-9) {
+        // Less than is on the list: off the end, the last added first.
+        for (const p of [...mine].reverse()) {
+          if (have - target <= 1e-9) break
+          const q = num(p.qty)
+          if (q <= have - target + 1e-9) {
+            cart.remove(p.packageId)
+            have = r3(have - q)
+          } else {
+            cart.setPickQty(p.packageId, String(r3(q - (have - target))))
+            have = target
+          }
+        }
+      } else {
+        // More: the oldest stickers in store not on the list yet, until it is made up.
+        let left = r3(target - have)
+        for (const x of inStore) {
+          if (left <= 1e-9) break
+          const c = await cart.scan(x.code, null, { via: 'pick', qty: left })
+          if (!c || !c.ok) break
+          left = r3(left - Math.min(left, c.qty))
+        }
+      }
+      setIssueNow((m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== r.l.id)))
+      setFocusKey((k) => k + 1)
+    } finally {
+      setFilling(null)
+    }
+  }
+  const issueNowBox = (
+    <div className="rounded-xl border border-primary/30 bg-primary/5 p-4" data-issue-now>
+      <h4 className="font-semibold text-foreground">Issue now</h4>
+      <p className="mt-0.5 text-xs text-muted-foreground">Type how much — the oldest {word} are selected for it, first in first out. Or scan or add them one by one below.</p>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <span className={`flex h-14 w-48 items-center gap-2 rounded-xl border bg-card px-4 ${nowProblem ? 'border-red-500' : 'border-border focus-within:border-primary'}`}>
+          <StepInput
+            decimals={r.places > 0}
+            className="w-full min-w-0 border-0 bg-transparent p-0 text-right text-2xl font-semibold tabular-nums text-foreground outline-none"
+            value={nowValue}
+            max={most}
+            placeholder="0"
+            disabled={filling === r.l.id || cart.busy}
+            onValueChange={(v) => setIssueNow((m) => ({ ...m, [r.l.id]: v }))}
+            onKeyDown={(ev) => {
+              if (ev.key !== 'Enter') return
+              ev.preventDefault()
+              void applyIssueNow()
+            }}
+            aria-label={`${r.l.item.name} quantity to issue now`}
+            data-issue-now-qty
+          />
+          <span className="text-sm text-muted-foreground">{r.unit}</span>
+        </span>
+        <button
+          type="button"
+          className="btn-primary h-11"
+          onClick={() => void applyIssueNow()}
+          disabled={filling === r.l.id || cart.busy || nowTyped === undefined || !!nowProblem}
+          data-issue-now-apply
+        >
+          {filling === r.l.id ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />} Select {word}
+        </button>
+        {most > 0 && e + 1e-9 < most && (
+          <button
+            type="button"
+            className="h-11 rounded-lg bg-primary/10 px-4 text-sm font-semibold text-primary hover:bg-primary/15 disabled:opacity-50"
+            disabled={filling === r.l.id || cart.busy}
+            onClick={() => void applyIssueNow(String(most))}
+            data-issue-now-fill
+          >
+            Fill {fmt(most)} {r.unit}
+          </button>
+        )}
+      </div>
+      {nowProblem && (
+        <p className="mt-2 rounded-lg bg-red-500/10 px-3.5 py-2.5 text-sm text-red-600" role="alert">
+          {nowProblem}
+        </p>
+      )}
+    </div>
+  )
   // The oldest stickers not on the list yet, each through the same check as a scan, until the quantity is covered.
   const addWithoutScanning = async () => {
     if (!noScan) return
@@ -728,7 +826,7 @@ export function IssueChoose({
 
   const typedBox = (
     <div>
-      <h4 className="mb-2 font-semibold text-foreground">How much to issue now?</h4>
+      <h4 className="mb-2 font-semibold text-foreground">Issue now</h4>
       <div className="flex flex-wrap items-center gap-3">
         <span className={`flex h-14 w-44 items-center gap-2 rounded-xl border bg-card px-4 ${tooHigh ? 'border-red-500' : 'border-border focus-within:border-primary'}`}>
           <StepInput
@@ -837,6 +935,7 @@ export function IssueChoose({
               r.free > 0 && typedBox
             ) : (
               <>
+                {r.free > 0 && issueNowBox}
                 {r.free > 0 && scanBox}
                 {say}
                 {goingOut}
@@ -886,16 +985,6 @@ export function IssueChoose({
               ))}
           </>
         )}
-      </div>
-
-      <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-3 border-t border-border pt-4">
-        <span className="text-sm text-muted-foreground">Not enough in store?</span>
-        <button type="button" className="text-sm font-medium text-foreground underline underline-offset-4 hover:text-primary" onClick={onReserve}>
-          Reserve stock
-        </button>
-        <button type="button" className="text-sm font-medium text-foreground underline underline-offset-4 hover:text-primary" onClick={onIndent}>
-          Raise indent
-        </button>
       </div>
     </section>
   )
