@@ -507,6 +507,7 @@ function AddOpeningStock() {
   const stepIndex = !kind ? 0 : step === 'enter' ? 1 : step === 'review' ? 2 : 3
   // Whose stock the entry is: a customer's name, or null for our own.
   const customerName = (draft?.kind !== 'FA' && draft?.customerId && options?.customers?.find((c) => c.id === draft.customerId)?.name) || null
+  const statusLabel = STATUSES.find((s) => s.value === draft?.status)?.label ?? draft?.status ?? ''
   const bad = (plan ?? []).filter((r) => r.problems.length).length
 
   return (
@@ -606,11 +607,26 @@ function AddOpeningStock() {
           )}
 
           {step === 'review' && plan && (
-            <ReviewPanel kind={kind} plan={plan} lines={built.lines} bad={bad} problems={problems} value={built.value} pieces={built.pieces} customer={customerName} zeros={built.zeros.length} />
+            <ReviewPanel
+              kind={kind}
+              plan={plan}
+              lines={built.lines}
+              bad={bad}
+              problems={problems}
+              value={built.value}
+              pieces={built.pieces}
+              customer={customerName}
+              zeros={built.zeros.length}
+              date={draft.date}
+              status={statusLabel}
+              notes={draft.notes}
+            />
           )}
 
-          {/* min-w-0: a fieldset is as wide as its widest table by default; this one keeps to the page, and a wide card scrolls inside. */}
-          <fieldset disabled={step === 'review' || busy} className={cn('po-form min-w-0 space-y-3', step === 'review' && 'opacity-60')}>
+          {/* min-w-0: a fieldset is as wide as its widest table by default; this one keeps to the page, and a wide card scrolls inside.
+              Review shows the preview document above instead — not this same form again, disabled. */}
+          {step === 'enter' && (
+          <fieldset disabled={busy} className="po-form min-w-0 space-y-3">
             {/* Where and when, for the whole entry: a section as the New Item form draws one (2 Dec 2026). */}
             <Section icon={ClipboardList} title="Stock details" actions={<span className="text-muted-foreground text-xs">For every line below</span>}>
               <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -717,6 +733,7 @@ function AddOpeningStock() {
               return <RawMaterials {...shared} asset={kind === 'FA'} materials={draft.materials} onChange={(materials) => set({ materials })} />
             })()}
           </fieldset>
+          )}
 
           {/* The actions, always in reach. */}
           <div className="border-border bg-card/95 sticky bottom-0 z-30 -mx-4 border-t px-4 py-3 backdrop-blur">
@@ -867,6 +884,9 @@ function ReviewPanel({
   pieces,
   customer = null,
   zeros = 0,
+  date,
+  status,
+  notes,
 }: {
   kind: Kind
   plan: PlanRow[]
@@ -879,6 +899,10 @@ function ReviewPanel({
   customer?: string | null
   /** Stock codes counted as nought (none found): kept on the entry, no stock. */
   zeros?: number
+  /** The entry's own date, status and remarks: shown once, as a document's would be, not re-asked here. */
+  date: string
+  status: string
+  notes: string
 }) {
   if (bad) {
     return (
@@ -940,6 +964,11 @@ function ReviewPanel({
       label="Review"
       bodyClassName="space-y-4"
     >
+      <dl className="border-border bg-secondary/40 flex flex-wrap items-center gap-x-5 gap-y-1 rounded-lg border px-4 py-2.5 text-xs" aria-label="Entry details">
+        <Stat label="Date" value={new Date(date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })} />
+        <Stat label="Status" value={status} />
+        {notes && <Stat label="Remarks" value={notes} />}
+      </dl>
       <Stats label="Review figures">
         <StatTile label="Lines" value={num(plan.length + zeros)} tone="good" />
         <StatTile label={garments ? 'Pieces' : 'Places'} value={garments ? num(pieces) : num(places.length)} />
