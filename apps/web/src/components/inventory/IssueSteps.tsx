@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState, type ReactNode } from 'react'
-import { AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, Loader2, MapPin, PenLine, Plus, Printer, RotateCw, ScanLine, Tags, X } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, Loader2, MapPin, PenLine, Plus, Printer, QrCode as QrIcon, RotateCw, ScanLine, Tags, X } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { itemShade } from '@/lib/items'
 import { roundDownToPlaces } from '@ld-erp/shared'
@@ -15,6 +15,7 @@ import { MaterialIssueDocument, type MaterialIssuePrint } from '@/components/pri
 import { pickQuery, type LooseStock, type RackSticker, type Receivers } from './IssueLines'
 import { r3, type PlanRow } from './processPlan'
 import type { IssueCart, IssueWay, Pick } from './issueCart'
+import { StickerScreenQr } from './StickerScreenQr'
 
 /*
  * The Material Issue window in three steps (28 Dec 2026, the owner's designs: "Change only the layout,
@@ -179,6 +180,8 @@ export function IssueChoose({
   const [noScan, setNoScan] = useState<{ lineId: string; qty: string; reason: string; tried: boolean } | null>(null)
   /** Every sticker in store shown for a material, not the first few. */
   const [showAll, setShowAll] = useState<Record<string, boolean>>({})
+  /** Going out's stickers shown on the screen to be scanned off it, from this one (29 Dec 2026, the owner). */
+  const [screenAt, setScreenAt] = useState<number | null>(null)
   const r = rows.find((x) => x.l.id === active) ?? rows[0]
   const way = r ? wayOf(r) : 'qty'
   const stickerStores = (x: PlanRow) => x.stores.filter((s) => s.packN > 0 && s.free > 0)
@@ -493,6 +496,11 @@ export function IssueChoose({
             </span>
           )}
         </h4>
+        {mine.length > 0 && (
+          <button type="button" className="btn-secondary ml-auto h-7 px-2.5 text-xs" onClick={() => setScreenAt(Math.max(0, mine.findIndex((p) => p.via !== 'scan')))} data-screen-open>
+            <QrIcon size={13} /> Show on screen
+          </button>
+        )}
         <span className={`text-sm font-semibold tabular-nums ${full ? 'text-emerald-600' : 'text-foreground'}`} data-going-total>
           {fmt(e)} of {fmt(r.owed)} {r.unit}
           {full ? (
@@ -549,6 +557,16 @@ export function IssueChoose({
                 </span>
                 <button
                   type="button"
+                  className="btn-ghost shrink-0 p-1.5 text-muted-foreground hover:text-primary"
+                  onClick={() => setScreenAt(mine.findIndex((x) => x.packageId === p.packageId))}
+                  aria-label={`Show ${p.code} on the screen to scan`}
+                  title="Show its sticker on the screen, to scan it off the screen"
+                  data-screen-one={p.code}
+                >
+                  <QrIcon size={15} />
+                </button>
+                <button
+                  type="button"
                   className="btn-ghost shrink-0 p-1.5 text-muted-foreground hover:text-destructive"
                   onClick={() => {
                     cart.remove(p.packageId)
@@ -566,6 +584,26 @@ export function IssueChoose({
       )}
     </div>
   )
+
+  const screenQr =
+    screenAt !== null && mine.length > 0 ? (
+      <StickerScreenQr
+        start={screenAt}
+        onClose={() => {
+          setScreenAt(null)
+          setFocusKey((k) => k + 1)
+        }}
+        stickers={mine.map((p) => ({
+          code: p.code,
+          number: ownNumber(p.code, r.l.item.code),
+          item: r.l.item.name.trim(),
+          qty: num(p.qty),
+          unit: r.unit,
+          rack: listed.find((x) => x.id === p.packageId)?.rack ?? null,
+          scanned: p.via === 'scan',
+        }))}
+      />
+    ) : null
 
   const noScanForm = noScanOpen && (
     <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3.5" data-no-scan-form>
@@ -790,6 +828,7 @@ export function IssueChoose({
                 {r.free > 0 && scanBox}
                 {say}
                 {goingOut}
+                {screenQr}
                 {goesTo}
                 {r.free > 0 && storeList}
                 {makeStickers}

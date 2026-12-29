@@ -129,7 +129,13 @@ export function ProcessDialog({
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   /** The issue QR open on the desk (29 Dec 2026): the list, packed into the link the phone opens. */
-  const [phoneQr, setPhoneQr] = useState<{ url: string; tooLong: boolean; packages: number; materials: number } | null>(null)
+  const [phoneQr, setPhoneQr] = useState<{
+    url: string
+    tooLong: boolean
+    packages: number
+    materials: number
+    stickers: Array<{ code: string; number: string; item: string; qty: number; unit: string; scanned: boolean }>
+  } | null>(null)
   /**
    * The Issue tab's list (26 Dec 2026, the owner: "scan, then confirm once"):
    * stickers scanned or picked, and typed quantities, issued together.
@@ -1334,7 +1340,11 @@ export function ProcessDialog({
           className="btn-secondary h-8 px-3 text-xs"
           onClick={() => {
             const packed = packPickList(collect, (id) => cart.picks.find((p) => p.packageId === id)?.code ?? '')
-            setPhoneQr({ ...pickLinkFor(mr.id, packed), packages: collectN, materials: going.length })
+            const stickers = collect.stickers.flatMap((s) => {
+              const p = cart.picks.find((x) => x.packageId === s.packageId)
+              return p ? [{ code: p.code, number: p.code.match(/\d{4}-\d{5}$/)?.[0] ?? p.code, item: p.item.trim(), qty: s.qty, unit: p.unit, scanned: p.via === 'scan' }] : []
+            })
+            setPhoneQr({ ...pickLinkFor(mr.id, packed), packages: collectN, materials: going.length, stickers })
           }}
           data-phone-qr-open
         >

@@ -1,10 +1,11 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { CheckCircle2, ExternalLink, Loader2, PackageSearch, ScanLine, Smartphone } from 'lucide-react'
+import { CheckCircle2, ExternalLink, Loader2, PackageSearch, QrCode as QrIcon, ScanLine, Smartphone } from 'lucide-react'
 import { api } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { QrCode } from '@/components/packages/QrCode'
+import { StickerScreenQr, type ScreenSticker } from './StickerScreenQr'
 
 /*
  * The issue QR on the desk (29 Dec 2026, the owner): one code for the whole list. The store person scans it with the
@@ -19,6 +20,7 @@ export function IssuePhoneQr({
   tooLong,
   packages,
   materials,
+  stickers = [],
   onClose,
   onIssued,
 }: {
@@ -29,11 +31,14 @@ export function IssuePhoneQr({
   /** Stickers to collect, and materials going. */
   packages: number
   materials: number
+  /** The list's stickers, to show one by one on this screen for the phone to scan off it. */
+  stickers?: ScreenSticker[]
   onClose: () => void
   /** The phone has issued: the window behind reads its figures again. */
   onIssued: () => void
 }) {
   const [seen, setSeen] = useState(false)
+  const [oneByOne, setOneByOne] = useState(false)
   const start = useRef<number | null>(null)
   // The latest callback, so a redraw behind does not restart the watch (and lose what was issued when it began).
   const issued = useRef(onIssued)
@@ -106,6 +111,11 @@ export function IssuePhoneQr({
             {step(<PackageSearch size={15} />, 'Collect each box from its rack')}
             {step(<ScanLine size={15} />, 'Scan each sticker there, then press Issue')}
           </ol>
+          {stickers.length > 0 && (
+            <button type="button" className="btn-secondary w-full" onClick={() => setOneByOne(true)} data-screen-all>
+              <QrIcon size={15} /> No labels to hand? Show each sticker here to scan
+            </button>
+          )}
           <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
             <span className="flex items-center gap-1.5">
               <Loader2 size={13} className="animate-spin" /> Waiting for the phone…
@@ -116,6 +126,7 @@ export function IssuePhoneQr({
           </div>
         </div>
       )}
+      {oneByOne && <StickerScreenQr stickers={stickers} onClose={() => setOneByOne(false)} />}
     </FormFrame>
   )
 }
