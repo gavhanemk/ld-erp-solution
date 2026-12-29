@@ -29,7 +29,22 @@ export interface ProcessLine {
     category?: { name: string; parent: { name: string } | null } | null
   }
   warehouse: { id: string; name: string }
+  /** Each material approved, waiting or refused on its own (29 Dec 2026); absent on older answers. */
+  approval?: Approval
+  decidedBy?: { id: string; name: string } | null
+  decidedAt?: string | null
+  refuseReason?: string | null
 }
+
+export type Approval = 'PENDING' | 'APPROVED' | 'REJECTED'
+/** A line's own approval: read from the line, else (an older answer) its requisition's. */
+export const approvalOf = (l: { approval?: Approval | null }, mr: { status: string }): Approval =>
+  l.approval ?? (mr.status === 'PENDING' ? 'PENDING' : mr.status === 'REJECTED' ? 'REJECTED' : 'APPROVED')
+/** What the store works on: the approved materials. */
+export const approvedLines = <L extends { approval?: Approval | null }>(mr: { status: string; lines: L[] }) => mr.lines.filter((l) => approvalOf(l, mr) === 'APPROVED')
+/** What still waits for approval. */
+export const waitingLines = <L extends { approval?: Approval | null }>(mr: { status: string; closedAt?: string | null; lines: L[] }) =>
+  mr.closedAt ? [] : mr.lines.filter((l) => approvalOf(l, mr) === 'PENDING')
 
 export interface FulfilOrder {
   poId: string

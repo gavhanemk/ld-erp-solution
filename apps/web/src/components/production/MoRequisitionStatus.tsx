@@ -24,6 +24,9 @@ interface Line {
   item: { code: string; name: string; uom: { symbol: string } }
   ownership?: 'OWNED' | 'CUSTOMER_OWNED'
   ownerCustomer?: { name: string } | null
+  /** Each material approved, waiting or refused on its own (29 Dec 2026). */
+  approval?: 'PENDING' | 'APPROVED' | 'REJECTED'
+  refuseReason?: string | null
 }
 interface Detail {
   id: string
@@ -96,6 +99,10 @@ function OneRequisition({ d }: { d: Detail }) {
                 <tr key={l.id}>
                   <td className="text-xs">
                     <span className="font-mono text-primary">{l.item.code}</span> — {l.item.name}
+                    {d.status === 'APPROVED' && l.approval === 'PENDING' && <div className="warn-text mt-0.5 text-[11px] font-medium">Waiting for approval</div>}
+                    {l.approval === 'REJECTED' && d.status !== 'REJECTED' && (
+                      <div className="mt-0.5 text-[11px] font-medium text-red-500">Refused{l.refuseReason ? `: ${l.refuseReason}` : ''}</div>
+                    )}
                     {l.ownership === 'CUSTOMER_OWNED' && (
                       <div className="mt-1">
                         <span className="badge-purple">{l.ownerCustomer?.name ?? 'Customer'}&apos;s material</span>
