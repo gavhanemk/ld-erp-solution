@@ -1,7 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { Check, Loader2, Lock, PackagePlus, Plus, Search } from 'lucide-react'
+import { AlertTriangle, Check, Loader2, Lock, PackagePlus, Plus, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { ColourPicker } from '@/components/sales/ColourPicker'
@@ -114,6 +114,8 @@ export function CountPickerDialog({
   const [cat, setCat] = useState<string>('')
   const [boughtOnly, setBoughtOnly] = useState(true)
   const [picked, setPicked] = useState<Map<string, Choice>>(new Map())
+  const [dlBusy, setDlBusy] = useState(false)
+  const [dlError, setDlError] = useState<string | null>(null)
   const groups = useMemo(() => groupItems(items ?? [], onSheet), [items, onSheet])
   const inCat = groups.filter((g) => !cat || g.categoryId === cat)
   const shown = inCat.filter((g) => {
@@ -150,7 +152,19 @@ export function CountPickerDialog({
     if (codes.length) onAdd(codes)
   }
   const countIn = (id: string) => groups.filter((g) => g.categoryId === id && (!boughtOnly || g.bought)).length
-  const catCount = cat ? countIn(cat) : groups.filter((g) => !boughtOnly || g.bought).length
+  // Independent of "Only items bought before": a category of items never bought still gets its blank sheet.
+  const catCount = inCat.length
+  const downloadCategory = async () => {
+    setDlBusy(true)
+    setDlError(null)
+    try {
+      await download(`/inventory/opening-stock/count-sheet?categoryIds=${cat}&storeId=${storeId ?? ''}`)
+    } catch (err) {
+      setDlError(err instanceof Error ? err.message : 'Could not make the sheet.')
+    } finally {
+      setDlBusy(false)
+    }
+  }
 
   return (
     <FormFrame
@@ -214,14 +228,20 @@ export function CountPickerDialog({
             <button
               type="button"
               className="btn-ghost h-7 px-2 py-0 text-xs"
+              disabled={dlBusy}
               title="A blank sheet of this category's items, to fill in Excel and upload"
-              onClick={() => void download(`/inventory/opening-stock/count-sheet?categoryIds=${cat}&storeId=${storeId ?? ''}`)}
+              onClick={() => void downloadCategory()}
               data-download-category
             >
-              Download a blank sheet
+              {dlBusy ? <Loader2 size={13} className="animate-spin" /> : null} Download a blank sheet
             </button>
           )}
         </div>
+        {dlError && (
+          <p className="flex items-center gap-1.5 text-sm text-red-400" role="alert">
+            <AlertTriangle size={14} /> {dlError}
+          </p>
+        )}
 
         {!items ? (
           <p className="text-muted-foreground flex items-center gap-2 py-6 text-sm">

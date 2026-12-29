@@ -107,6 +107,27 @@ try {
   const [dl] = await Promise.all([page.waitForEvent('download'), downloadBtn.click()])
   check('clicking it downloads an xlsx without ticking anything first', /^Opening stock count sheet \d{4}-\d{2}-\d{2}\.xlsx$/.test(dl.suggestedFilename()), dl.suggestedFilename())
 
+  // ── Final review, Important 1: the download button's "more than a few items" threshold must count every
+  // item in the category, not just the ones "Only items bought before" lets through — re-check it (its
+  // default, unchecked above for the ZZTEST fixtures) to expose the bug: "Packing Material" has 4 items
+  // today and only 1 ever bought, so the old, bought-only count (1) hid the button while the fixed,
+  // category-wide count (4) shows it. ──
+  await dialog.locator('input[aria-label="Find an item"]').fill('')
+  await dialog.locator('[data-bought-only]').check()
+  await dialog.locator('[data-pick-category="Packing Material"]').click()
+  check(
+    'the download button counts every item in the category, not only the ones "Only items bought before" lets through',
+    await visible(dialog.locator('[data-download-category]')),
+  )
+  await dialog.locator('[data-pick-category="All"]').click()
+  await dialog.locator('[data-bought-only]').uncheck() // back off, for the ZZTEST fixtures still to come
+
+  // ── Final review, Important 2: a failed download says so — it never fails silently. ──
+  await page.route('**/inventory/opening-stock/count-sheet?*', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ success: false, message: 'ZZTEST forced failure' }) }))
+  await dialog.locator('[data-download-category]').click()
+  check('a failed download says so, in words, next to the button', await visible(dialog.getByText(/ZZTEST forced failure/)))
+  await page.unroute('**/inventory/opening-stock/count-sheet?*')
+
   // Narrow the search to just item A: with only one eligible item left, the "Tick all" button hides.
   await dialog.locator('input[aria-label="Find an item"]').fill(itemA.body?.data?.code ?? '')
   check('searching to one item hides the button when nothing else is left to tick', !(await tickAll.first().isVisible().catch(() => false)))
