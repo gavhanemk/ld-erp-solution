@@ -82,3 +82,16 @@ MO, offers "Also take it off the BOM for future orders"). Marked, the MO's row s
 
 **Who:** marking needs production or inventory approval rights (a production manager or an approver); the same to undo.
 **Allowed while** the MO is released and not finished (the process change's list of statuses).
+
+## Part 3: one requisition, a status on each material (owner, 29 Dec 2026: "make it sap like but user friendly and professional standard way")
+
+Replaces part 1's split. Each requisition line has its own approval: Waiting (PENDING), Approved, Refused (with a
+reason), plus who decided and when. The requisition: Waiting for approval (nothing approved yet), Part approved (some
+approved, some waiting), Approved, Refused (every material refused). Unticked materials stay Waiting on the same
+requisition; a Part approved requisition comes back in the Approve list for them. Refuse is per material too (with a
+reason). The store (issue, scan, reserve, indent, sourcing, Select from indent, sticker finding) works only on approved
+materials; a requisition is issued in full when every approved material is, and none waits. A refused material is not
+counted as asked on the MO (it shows as still to ask for). "Waiting for approval" counts everywhere count requisitions
+with a waiting material. Refuse on the whole requisition, the approvals inbox and the assistant decide every waiting
+material at once. Migration: line columns approval (default PENDING), decidedById, decidedAt, refuseReason; existing
+lines take their requisition's status.
