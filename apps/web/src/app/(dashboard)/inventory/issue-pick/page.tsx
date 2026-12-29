@@ -1,0 +1,288 @@
+'use client'
+
+import Link from 'next/link'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, Check, CheckCircle2, Hand, Loader2, MapPin, PackageCheck, ScanLine } from 'lucide-react'
+import { api, ApiError } from '@/lib/api'
+import { newRequestId } from '@/lib/utils'
+import { Scanner } from '@/components/packages/Scanner'
+import { ReasonDialog } from '@/components/ui/ReasonDialog'
+import { unpackPickList, type PickList } from '@/components/inventory/issuePickLink'
+
+/*
+ * The issue QR's page on the store phone (29 Dec 2026, the owner: "the phone displays all selected materials, their
+ * sticker details and quantities … the store user physically collects the materials and verifies them … confirms
+ * Issue / Out"). Each box is scanned to tick it; one whose sticker will not scan is ticked by hand, as "without
+ * scanning" (with a reason for an item issued by scanning each sticker). Issue runs the desk's own issue: stock goes
+ * down only then, each quantity off its own sticker.
+ */
+
+interface MrDetail {
+  id: string
+  mrNumber: string
+  department: { name: string }
+  mo?: { moNumber: string } | null
+  lines: Array<{ id: string; item: { code: string; name: string; uom: { symbol: string } } }>
+}
+type Mark = { by: 'scan' } | { by: 'hand'; reason: string }
+
+const fmt = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
+const ownNumber = (code: string, itemCode: string) => (code.startsWith(`${itemCode}-`) ? code.slice(itemCode.length + 1) : code)
+
+export default function IssuePickPage() {
+  const [mrId, setMrId] = useState<string | null>(null)
+  const [list, setList] = useState<PickList | null>(null)
+  const [mr, setMr] = useState<MrDetail | null>(null)
+  const [byQuantity, setByQuantity] = useState<Set<string>>(new Set())
+  const [racks, setRacks] = useState<Record<string, string | null>>({})
+  const [problem, setProblem] = useState<string | null>(null)
+  const [marks, setMarks] = useState<Record<string, Mark>>({})
+  const [say, setSay] = useState<{ ok: boolean; text: string } | null>(null)
+  const [hand, setHand] = useState<{ key: string; code: string; needsWhy: boolean } | null>(null)
+  const [tried, setTried] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [done, setDone] = useState<{ message: string; fresh: number } | null>(null)
+  const requestId = useRef(newRequestId())
+
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search)
+    const id = q.get('mr')
+    const unpacked = unpackPickList(q.get('d') ?? '')
+    if (!id || !unpacked) {
+      setProblem('This link is not complete. Scan the QR on the desk again.')
+      return
+    }
+    setMrId(id)
+    setList(unpacked)
+  }, [])
+
+  // The requisition, which items go by scanning, and each sticker's rack (the slip's own preview: nothing is issued).
+  useEffect(() => {
+    if (!mrId || !list) return
+    void (async () => {
+      try {
+        const [m, f] = await Promise.all([
+          api.get<{ data: MrDetail }>(`/inventory/requisitions/${mrId}`),
+          api.get<{ data: { stickers?: { byQuantity?: string[] } } }>(`/inventory/requisitions/${mrId}/fulfil`),
+        ])
+        setMr(m.data)
+        setByQuantity(new Set(f.data.stickers?.byQuantity ?? []))
+        const pv = await api.post<{ data: { pickList?: Array<{ code: string; rack?: string | null }> } }>(`/inventory/requisitions/${mrId}/issue-all/preview`, {
+          stickers: list.stickers.map(({ code: _c, ...s }) => s),
+          lines: list.lines,
+        })
+        setRacks(Object.fromEntries((pv.data.pickList ?? []).map((p) => [p.code, p.rack ?? null])))
+      } catch (e) {
+        setProblem(e instanceof ApiError ? e.message : 'Could not read this issue. Check the connection and scan the QR again.')
+      }
+    })()
+  }, [mrId, list])
+
+  const lineOf = (lineId: string) => mr?.lines.find((l) => l.id === lineId)
+  const rows = useMemo(() => {
+    if (!list) return []
+    const s = list.stickers.map((x) => ({ key: x.packageId, kind: 'sticker' as const, lineId: x.lineId, code: x.code, qty: x.qty }))
+    const t = list.lines.map((x, i) => ({ key: `t:${i}`, kind: 'typed' as const, lineId: x.lineId, code: '', qty: x.issueQty }))
+    return [...s, ...t]
+  }, [list])
+  const groups = useMemo(() => {
+    const m = new Map<string, typeof rows>()
+    for (const r of rows) m.set(r.lineId, [...(m.get(r.lineId) ?? []), r])
+    return [...m.entries()]
+  }, [rows])
+  const checked = rows.filter((r) => marks[r.key]).length
+  const missing = rows.filter((r) => !marks[r.key])
+
+  const onCode = (raw: string) => {
+    const c = raw.trim().toUpperCase()
+    if (!c) return
+    const hit = rows.find((r) => r.kind === 'sticker' && (r.code.toUpperCase() === c || r.code.toUpperCase().endsWith(`-${c}`)))
+    if (!hit) return setSay({ ok: false, text: `${raw.trim()} is not on this list. Check the box.` })
+    if (marks[hit.key]?.by === 'scan') return setSay({ ok: true, text: `${hit.code} is already checked.` })
+    setMarks((m) => ({ ...m, [hit.key]: { by: 'scan' } }))
+    setSay({ ok: true, text: `${hit.code} checked.` })
+  }
+
+  const issue = async () => {
+    if (!list || !mrId) return
+    if (missing.length) return setTried(true)
+    setSaving(true)
+    setProblem(null)
+    try {
+      const res = await api.post<{ message?: string; data?: { issued?: Array<{ newSticker: { id: string } | null }> } }>(`/inventory/requisitions/${mrId}/issue-all`, {
+        requestId: requestId.current,
+        stickers: list.stickers.map((s) => {
+          const m = marks[s.packageId]
+          // Scanned on the phone is a real scan; ticked by hand goes as without scanning, with its reason.
+          const byHand = m?.by === 'hand'
+          return {
+            packageId: s.packageId,
+            lineId: s.lineId,
+            qty: s.qty,
+            fifoReason: s.fifoReason,
+            toContractorId: s.toContractorId,
+            ...(byHand ? { unscanned: true, unscannedReason: (m as { reason: string }).reason || s.unscannedReason || null } : {}),
+          }
+        }),
+        lines: list.lines,
+      })
+      setDone({ message: res.message ?? 'Issued.', fresh: (res.data?.issued ?? []).filter((x) => x.newSticker).length })
+    } catch (e) {
+      setProblem(e instanceof ApiError ? e.message : 'The connection was lost. Nothing was issued; press Issue again.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (done)
+    return (
+      <div className="mx-auto max-w-lg px-4 py-10 text-center" data-pick-done>
+        <CheckCircle2 size={56} className="mx-auto text-emerald-500" />
+        <h1 className="mt-4 text-2xl font-semibold text-foreground">Issued</h1>
+        <p className="mt-2 text-sm text-muted-foreground">{done.message}</p>
+        {done.fresh > 0 && (
+          <p className="warn-text mx-auto mt-4 max-w-sm rounded-lg bg-amber-500/10 px-4 py-3 text-sm">
+            {done.fresh} new {done.fresh === 1 ? 'sticker' : 'stickers'} to print for what went out — print {done.fresh === 1 ? 'it' : 'them'} on the desk under Stickers &amp; Scan → Ready to print.
+          </p>
+        )}
+        <Link href="/inventory/requisitions" className="btn-secondary mt-6 inline-flex">
+          Back to requisitions
+        </Link>
+      </div>
+    )
+
+  return (
+    <div className="mx-auto max-w-2xl space-y-4 px-3 pb-32 pt-3 sm:px-4">
+      <div className="rounded-xl border border-border bg-card p-4">
+        <div className="flex items-start gap-3">
+          <span className="bg-primary/10 text-primary flex h-11 w-11 shrink-0 items-center justify-center rounded-xl">
+            <PackageCheck size={22} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h1 className="text-xl font-semibold text-foreground">Issue{mr ? ` · ${mr.mrNumber}` : ''}</h1>
+            <p className="text-sm text-muted-foreground">{mr ? [mr.department.name, mr.mo?.moNumber].filter(Boolean).join(' · ') : 'Reading the issue…'}</p>
+          </div>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2 text-xs">
+          <span className="badge badge-neutral">
+            {rows.length} {rows.length === 1 ? 'box' : 'boxes'} · {groups.length} {groups.length === 1 ? 'material' : 'materials'}
+          </span>
+          <span className={`badge ${checked === rows.length && rows.length ? 'badge-success' : 'badge-warning'}`} data-pick-count>
+            {checked} of {rows.length} checked
+          </span>
+        </div>
+      </div>
+
+      {problem && (
+        <p className="flex items-start gap-2 rounded-lg bg-red-500/10 px-4 py-3 text-sm text-red-600" role="alert" data-pick-problem>
+          <AlertTriangle size={16} className="mt-0.5 shrink-0" /> {problem}
+        </p>
+      )}
+
+      {list && (
+        <>
+          <div className="rounded-xl border border-primary/40 bg-card p-3">
+            <p className="mb-2 flex items-center gap-1.5 text-sm font-medium text-foreground">
+              <ScanLine size={16} className="text-primary" /> Scan each box&apos;s sticker as you collect it
+            </p>
+            <Scanner onCode={onCode} placeholder="Scan or type the sticker number" submitLabel="Check" cameraLabel="Scan with camera" ariaLabel="Scan a box's sticker" />
+            {say && (
+              <p className={`mt-2 flex items-center gap-1.5 text-sm ${say.ok ? 'text-emerald-600' : 'text-red-600'}`} role="status" data-pick-say>
+                {say.ok ? <Check size={15} /> : <AlertTriangle size={15} />} {say.text}
+              </p>
+            )}
+          </div>
+
+          {groups.map(([lineId, rs]) => {
+            const l = lineOf(lineId)
+            const unit = l?.item.uom.symbol ?? ''
+            const total = rs.reduce((t, r) => t + r.qty, 0)
+            return (
+              <section key={lineId} className="overflow-hidden rounded-xl border border-border bg-card" data-pick-material={l?.item.code}>
+                <div className="flex items-baseline justify-between gap-2 border-b border-border bg-secondary/50 px-4 py-2.5">
+                  <span className="min-w-0 truncate font-semibold text-foreground">{l?.item.name ?? 'Material'}</span>
+                  <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground">
+                    {fmt(total)} {unit}
+                  </span>
+                </div>
+                <ul className="divide-y divide-border">
+                  {rs.map((r) => {
+                    const m = marks[r.key]
+                    const rack = r.kind === 'sticker' ? racks[r.code] : null
+                    return (
+                      <li key={r.key} className={`flex items-center gap-3 px-4 py-3 ${m ? 'bg-emerald-500/5' : ''}`} data-pick-row={r.code || r.key}>
+                        <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${m ? 'bg-emerald-600 text-white' : 'border-2 border-border'}`}>
+                          {m && (m.by === 'scan' ? <Check size={16} /> : <Hand size={14} />)}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-semibold text-foreground">{r.kind === 'sticker' ? ownNumber(r.code, l?.item.code ?? '') : 'No sticker'}</span>
+                          <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                            <span className="text-foreground font-medium tabular-nums">
+                              {fmt(r.qty)} {unit}
+                            </span>
+                            {rack && (
+                              <span className="flex items-center gap-0.5">
+                                <MapPin size={11} /> Rack {rack}
+                              </span>
+                            )}
+                            {m?.by === 'hand' && <span className="warn-text">By hand{m.reason ? `: ${m.reason}` : ''}</span>}
+                          </span>
+                        </span>
+                        {!m ? (
+                          <button
+                            type="button"
+                            className="btn-secondary h-9 shrink-0 px-3 text-xs"
+                            onClick={() => (r.kind === 'typed' ? setMarks((x) => ({ ...x, [r.key]: { by: 'hand', reason: '' } })) : setHand({ key: r.key, code: r.code, needsWhy: !byQuantity.has(r.lineId) }))}
+                            data-pick-hand={r.code || r.key}
+                          >
+                            {r.kind === 'typed' ? 'Collected' : "Can't scan"}
+                          </button>
+                        ) : (
+                          <button type="button" className="text-muted-foreground shrink-0 text-xs hover:underline" onClick={() => setMarks((x) => Object.fromEntries(Object.entries(x).filter(([k]) => k !== r.key)))}>
+                            Undo
+                          </button>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </section>
+            )
+          })}
+        </>
+      )}
+
+      {/* Issue: always at hand at the bottom of the phone. */}
+      {list && (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-card/95 px-3 py-3 backdrop-blur sm:px-4" data-pick-bar>
+          <div className="mx-auto max-w-2xl">
+            {tried && missing.length > 0 && (
+              <p className="warn-text mb-2 text-xs" data-pick-missing>
+                Still to check: {missing.map((r) => (r.kind === 'sticker' ? ownNumber(r.code, lineOf(r.lineId)?.item.code ?? '') : `${lineOf(r.lineId)?.item.name ?? ''} (no sticker)`)).join(', ')}
+              </p>
+            )}
+            <button type="button" className="btn-primary h-12 w-full text-base" onClick={() => void issue()} disabled={saving} data-pick-issue>
+              {saving ? <Loader2 size={18} className="animate-spin" /> : <PackageCheck size={18} />} Issue {checked} of {rows.length}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {hand && (
+        <ReasonDialog
+          title={`Tick ${hand.code} by hand?`}
+          description={hand.needsWhy ? 'Its sticker will not scan. It goes as issued without scanning; say why.' : 'Its sticker will not scan. It goes as issued without scanning.'}
+          confirmLabel="Tick it"
+          requireReason={hand.needsWhy}
+          minLength={3}
+          placeholder="Sticker torn, will not scan…"
+          onConfirm={(reason) => {
+            setMarks((m) => ({ ...m, [hand.key]: { by: 'hand', reason } }))
+            setHand(null)
+          }}
+          onCancel={() => setHand(null)}
+        />
+      )}
+    </div>
+  )
+}

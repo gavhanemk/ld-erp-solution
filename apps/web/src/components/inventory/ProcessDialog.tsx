@@ -23,6 +23,8 @@ import { isAdminRole } from '@/lib/access'
 import { itemShade } from '@/lib/items'
 import type { MaterialIssuePrint } from '@/components/print/docs/MaterialIssueDocument'
 import { IssueAllDone, IssueCheck, IssueChoose, IssueDone, IssueLoading, IssueStepper, enteredOf, goingRows, type IssueStep } from './IssueSteps'
+import { IssuePhoneQr } from './IssuePhoneQr'
+import { packPickList, pickLinkFor } from './issuePickLink'
 import { MoMaterialWarning, useMoMaterialOut } from './MoMaterialWarning'
 import { Section } from '@/components/purchase/Section'
 
@@ -126,6 +128,8 @@ export function ProcessDialog({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  /** The issue QR open on the desk (29 Dec 2026): the list, packed into the link the phone opens. */
+  const [phoneQr, setPhoneQr] = useState<{ url: string; tooLong: boolean; packages: number; materials: number } | null>(null)
   /**
    * The Issue tab's list (26 Dec 2026, the owner: "scan, then confirm once"):
    * stickers scanned or picked, and typed quantities, issued together.
@@ -1310,6 +1314,29 @@ export function ProcessDialog({
       .filter((x) => x.left > 1e-9)
       .map((x) => `${x.r.l.item.name} ${fmt(x.left)} ${x.r.unit}`)
   })()
+  // What the store person now collects, and the QR that takes the list to their phone (29 Dec 2026, the owner).
+  const collect = issueView && step === 'choose' && canIssue && !needsMo ? cart.body(rows, wayOf) : null
+  const collectN = collect ? collect.stickers.length + collect.lines.length : 0
+  const collectBar =
+    collect && collectN > 0 ? (
+      <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5" data-collect-bar>
+        <span className="text-foreground flex items-center gap-1.5 font-medium">
+          <Package size={15} className="text-primary" /> To collect: {collectN} {collectN === 1 ? 'box' : 'boxes'} · {materials(going.length)}
+        </span>
+        <button
+          type="button"
+          className="btn-secondary h-8 px-3 text-xs"
+          onClick={() => {
+            const packed = packPickList(collect, (id) => cart.picks.find((p) => p.packageId === id)?.code ?? '')
+            setPhoneQr({ ...pickLinkFor(mr.id, packed), packages: collectN, materials: going.length })
+          }}
+          data-phone-qr-open
+        >
+          <ScanLine size={13} /> Phone QR
+        </button>
+        {nextNote && <span className="text-muted-foreground">{nextNote}</span>}
+      </span>
+    ) : null
   const issuePrimary =
     step === 'done' ? (
       <button type="button" className="btn-primary" onClick={onClose}>
@@ -1334,13 +1361,30 @@ export function ProcessDialog({
         primary={issuePrimary}
         primaryInHeader={false}
         primaryInFooter={step !== 'check'}
-        footerNote={step === 'check' ? 'Check the slip, then press Issue. Nothing has left the store yet.' : nextNote}
+        footerNote={step === 'check' ? 'Check the slip, then press Issue. Nothing has left the store yet.' : collectBar ?? nextNote}
         error={step === 'choose' ? error : null}
         onClose={onClose}
         busy={saving}
       >
         {switcher}
         <IssueStepper step={step} className="lg:hidden" />
+        {phoneQr && (
+          <IssuePhoneQr
+            mrId={mr.id}
+            mrNumber={mr.mrNumber}
+            {...phoneQr}
+            onClose={() => setPhoneQr(null)}
+            onIssued={() => {
+              // Issued on the phone: the list here is done with; the figures read again.
+              setPhoneQr(null)
+              cart.reset()
+              setSkipped(new Set())
+              setNotice('Issued from the phone: each sticker\'s quantity went down.')
+              onDone('Issued from the phone.')
+              void read()
+            }}
+          />
+        )}
         {step === 'choose' && undecidedNote}
         {needsMo && mr.so && (
           <LinkMoBox

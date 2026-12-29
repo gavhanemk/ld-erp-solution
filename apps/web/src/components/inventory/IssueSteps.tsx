@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState, type ReactNode } from 'react'
-import { AlertTriangle, ArrowLeft, Check, CheckCircle2, Loader2, PenLine, Plus, Printer, RotateCw, ScanLine, Tags, X } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, Loader2, MapPin, PenLine, Plus, Printer, RotateCw, ScanLine, Tags, X } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { itemShade } from '@/lib/items'
 import { roundDownToPlaces } from '@ld-erp/shared'
@@ -177,6 +177,8 @@ export function IssueChoose({
   const [focusKey, setFocusKey] = useState(0)
   /** Add without scanning, open for a material: how much, and why (asked for an item issued by scanning). */
   const [noScan, setNoScan] = useState<{ lineId: string; qty: string; reason: string; tried: boolean } | null>(null)
+  /** Every sticker in store shown for a material, not the first few. */
+  const [showAll, setShowAll] = useState<Record<string, boolean>>({})
   const r = rows.find((x) => x.l.id === active) ?? rows[0]
   const way = r ? wayOf(r) : 'qty'
   const stickerStores = (x: PlanRow) => x.stores.filter((s) => s.packN > 0 && s.free > 0)
@@ -513,7 +515,13 @@ export function IssueChoose({
                   <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                     {viaTag(p)}
                     {p.fifoReason && <span title={p.fifoReason}>Newer, allowed: {p.fifoReason}</span>}
-                    {p.store && <span>{p.store}</span>}
+                    {listed.find((x) => x.id === p.packageId)?.rack ? (
+                      <span className="text-foreground flex items-center gap-0.5 font-medium">
+                        <MapPin size={11} /> Rack {listed.find((x) => x.id === p.packageId)!.rack}
+                      </span>
+                    ) : (
+                      p.store && <span>{p.store}</span>
+                    )}
                   </span>
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5 text-sm">
@@ -615,7 +623,7 @@ export function IssueChoose({
         <p className="text-sm text-muted-foreground">{listed.length ? `Every ${oneOf(word)} in store is on the list.` : `No ${oneOf(word)} of it is in store now.`}</p>
       ) : (
         <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border" data-store-list>
-          {inStore.slice(0, 30).map((x, k) => (
+          {inStore.slice(0, showAll[r.l.id] ? 200 : 8).map((x, k) => (
             <li key={x.id} className="flex items-center gap-3 px-3.5 py-2.5" data-in-store={x.code}>
               <span className="min-w-0 flex-1">
                 <span className="flex items-center gap-2">
@@ -647,6 +655,11 @@ export function IssueChoose({
             </li>
           ))}
         </ul>
+      )}
+      {inStore.length > 8 && (
+        <button type="button" className="text-primary mt-2 text-sm font-medium hover:underline" onClick={() => setShowAll((m) => ({ ...m, [r.l.id]: !m[r.l.id] }))} data-show-more>
+          {showAll[r.l.id] ? 'Show fewer' : `Show ${Math.min(inStore.length, 200) - 8} more`}
+        </button>
       )}
     </div>
   )
@@ -703,20 +716,30 @@ export function IssueChoose({
           <p className="mt-0.5 text-sm text-muted-foreground">{[shade, r.l.item.code].filter(Boolean).join(' · ')}</p>
           {r.theirs && <p className="text-xs text-sky-600">Customer&apos;s own{r.l.ownerCustomer ? ` · ${r.l.ownerCustomer.name}` : ''}</p>}
         </div>
-        {canIssue && r.owed > 0 && (
-          <button
-            type="button"
-            className="btn-secondary shrink-0"
-            onClick={() => {
-              cart.select([r.l.id], false)
-              onSkip(r.l.id, true)
-              if (next) goTo(next.l.id)
-            }}
-            title="Leave it out of this issue"
-          >
-            Not now
-          </button>
-        )}
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+          {canIssue && r.owed > 0 && (
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => {
+                cart.select([r.l.id], false)
+                onSkip(r.l.id, true)
+                if (next) goTo(next.l.id)
+              }}
+              title="Leave it out of this issue"
+            >
+              Not now
+            </button>
+          )}
+          {next && next.l.id !== r.l.id && (
+            <button type="button" className="btn-secondary" onClick={() => goTo(next.l.id)} data-issue-next>
+              Next: {next.l.item.name.trim()}
+              {/* Two materials of one name (two button sizes): told apart by code. */}
+              {rows.some((y) => y.l.id !== next.l.id && y.l.item.name.trim() === next.l.item.name.trim()) && <span className="font-mono text-xs font-normal">{next.l.item.code}</span>}
+              <ArrowRight size={14} />
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -810,11 +833,6 @@ export function IssueChoose({
         <button type="button" className="text-sm font-medium text-foreground underline underline-offset-4 hover:text-primary" onClick={onIndent}>
           Raise indent
         </button>
-        {next && next.l.id !== r.l.id && (
-          <button type="button" className="btn-secondary ml-auto" onClick={() => goTo(next.l.id)} data-issue-next>
-            Next: {next.l.item.name}
-          </button>
-        )}
       </div>
     </section>
   )
