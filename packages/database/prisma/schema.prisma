@@ -5741,6 +5741,9 @@ model IssuePickList {
   createdAt   DateTime            @default(now())
   /// When the phone issued it; a second Issue of the same list is refused.
   issuedAt    DateTime?
+  /// Who pressed Issue, and what each sticker did: { stickers: [{ code, item, unit, qty, left, issuedAs }] }.
+  issuedById  String?
+  result      Json?
 
   @@index([mrId])
   @@map("issue_pick_lists")

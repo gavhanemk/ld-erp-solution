@@ -96,7 +96,7 @@ import { assertNoVariantParents } from '../lib/variants'
 import { afterChallanRollsBack, afterChallanRollsSent, assertNoRollsOnFloor, onFloorRules, rollsSentOn, undoEndBitReturns } from '../services/sticker/custody.service'
 import { lotTakenBy, moveBackMoved, PUT_BACK_REF, putBackOnStickers, takeBackPutBacks } from '../services/sticker/putBack.service'
 import { assertNoExpenseItems } from '../services/itemGroups.service'
-import { checkSticker, claimIssueList, issueAll, issueTyped, readIssueList, saveIssueList, stickerFacts } from '../services/requisitionIssue.service'
+import { checkSticker, claimIssueList, issueAll, issueListsOf, issueTyped, readIssueList, recordIssueList, saveIssueList, stickerFacts } from '../services/requisitionIssue.service'
 import { stickerAddress } from '../services/sticker/site'
 
 /** The slip's pick list: each sticker going out, its quantity and its rack, as the store finds the boxes. */
@@ -2000,7 +2000,9 @@ router.get('/requisitions/:id/fulfil', requirePermission(MODULE, 'view'), async 
       }
     : null
 
-  res.json({ success: true, data: { lines, bought, stock, handovers, events, itemBuys, reservations, packs, stickers, mo } })
+  // The phone's issue lists, in detail (29 Dec 2026).
+  const issueLists = await issueListsOf(prisma, id)
+  res.json({ success: true, data: { lines, bought, stock, handovers, events, itemBuys, reservations, packs, stickers, mo, issueLists } })
 })
 
 /**
@@ -3100,6 +3102,8 @@ router.post('/requisitions/:id/issue-all', requirePermission(MODULE, 'edit'), as
         // The phone's issue list: issued once, with this issue.
         if (body.pickListId) await claimIssueList(tx, req.params.id, body.pickListId)
         const result = await issueAll(tx, req.params.id, body, req.user, { viaList: body.pickListId ?? null })
+        // The list kept in detail: who issued it and what each sticker did.
+        if (body.pickListId) await recordIssueList(tx, body.pickListId, req.user?.id ?? null, result.stickers)
         first = result
         return {
           message:

@@ -8,6 +8,7 @@ import { newRequestId } from '@/lib/utils'
 import { Scanner } from '@/components/packages/Scanner'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import type { PickList } from '@/components/inventory/issuePickLink'
+import { IssueListsBlock } from '@/components/inventory/IssueListsBlock'
 
 /*
  * The issue QR's page on the store phone (29 Dec 2026, the owner: "the phone displays all selected materials, their
@@ -155,6 +156,25 @@ export default function IssuePickPage() {
         <p className="mt-2 text-sm text-muted-foreground">
           {done ? done.message : `This list was issued${list?.issuedAt ? ` on ${whenText(list.issuedAt)}` : ''}. Nothing more was issued. For more, make a new QR on the desk.`}
         </p>
+        {/* Issued before: the list in detail, what each sticker did (29 Dec 2026). */}
+        {already && list && (
+          <div className="mt-5 text-left">
+            <IssueListsBlock
+              lists={[
+                {
+                  id: list.id,
+                  ref: list.ref,
+                  createdAt: list.createdAt,
+                  createdBy: list.createdBy,
+                  issuedAt: list.issuedAt ?? already,
+                  issuedBy: list.issuedBy ?? null,
+                  stickers: list.result ?? list.stickers.map((s) => ({ code: s.code, item: lineOf(s.lineId)?.item.name ?? '', unit: lineOf(s.lineId)?.item.uom.symbol ?? '', qty: s.qty, left: null, issuedAs: null })),
+                  loose: list.lines.map((x) => ({ item: lineOf(x.lineId)?.item.name ?? '', unit: lineOf(x.lineId)?.item.uom.symbol ?? '', qty: x.issueQty })),
+                },
+              ]}
+            />
+          </div>
+        )}
         {done && done.fresh > 0 && (
           <p className="warn-text mx-auto mt-4 max-w-sm rounded-lg bg-amber-500/10 px-4 py-3 text-sm">
             {done.fresh} new {done.fresh === 1 ? 'sticker' : 'stickers'} to print for what went out — print {done.fresh === 1 ? 'it' : 'them'} on the desk under Stickers &amp; Scan → Ready to print.

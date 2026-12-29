@@ -345,6 +345,7 @@ export async function readIssueList(db: Reader, mrId: string, id: string) {
     db.user.findUnique({ where: { id: list.createdById }, select: { name: true } }),
   ])
   const codeOf = new Map(codes.map((p) => [p.id, p.code]))
+  const issuer = list.issuedById ? await db.user.findUnique({ where: { id: list.issuedById }, select: { name: true } }) : null
   return {
     id: list.id,
     ref: listRef(list.id),
@@ -352,9 +353,65 @@ export async function readIssueList(db: Reader, mrId: string, id: string) {
     createdAt: list.createdAt,
     createdBy: maker?.name ?? null,
     issuedAt: list.issuedAt,
+    issuedBy: issuer?.name ?? null,
+    /** What each sticker did, once issued. */
+    result: (list.result as { stickers?: Array<{ code: string; item: string; unit: string; qty: number; left: number; issuedAs: string | null }> } | null)?.stickers ?? null,
     stickers: body.stickers.map((s) => ({ ...s, code: codeOf.get(s.packageId) ?? '' })),
     lines: body.lines,
   }
+}
+
+/** What each sticker did on the phone's Issue of a list, kept on the list with who pressed it. */
+export async function recordIssueList(
+  tx: Db,
+  id: string,
+  userId: string | null,
+  stickers: Array<{ code: string; item?: string; unit?: string; qty?: number; left?: number; issuedAs?: string }>,
+) {
+  const result = {
+    stickers: stickers.map((x) => ({ code: x.code, item: x.item ?? '', unit: x.unit ?? '', qty: x.qty ?? 0, left: x.left ?? 0, issuedAs: x.issuedAs && x.issuedAs !== x.code ? x.issuedAs : null })),
+  }
+  await tx.issuePickList.update({ where: { id }, data: { issuedById: userId, result } })
+}
+
+/**
+ * A requisition's issue lists for the phone, newest first, in detail (29 Dec 2026, the owner: "we should have track of
+ * this sticker (one sticker for all) also in detail"): its reference, who made it and when, whether it was issued, by
+ * whom and when, and each sticker on it — how much went, what is left on it, or the sticker made for the part that went.
+ */
+export async function issueListsOf(db: Reader, mrId: string) {
+  const lists = await db.issuePickList.findMany({ where: { mrId }, orderBy: { createdAt: 'desc' }, take: 30 })
+  if (!lists.length) return []
+  type Body = { stickers: Array<{ packageId: string; lineId: string; qty: number }>; lines: Array<{ lineId: string; issueQty: number }> }
+  const ids = [...new Set(lists.flatMap((l) => (l.body as unknown as Body).stickers.map((s) => s.packageId)))]
+  const [packs, people, lines] = await Promise.all([
+    db.stockPackage.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, item: { select: { name: true, uom: { select: { symbol: true } } } } } }),
+    db.user.findMany({ where: { id: { in: [...new Set(lists.flatMap((l) => [l.createdById, l.issuedById].filter((x): x is string => !!x)))] } }, select: { id: true, name: true } }),
+    db.materialRequisitionLine.findMany({ where: { mrId }, select: { id: true, item: { select: { name: true, uom: { select: { symbol: true } } } } } }),
+  ])
+  const pack = new Map(packs.map((p) => [p.id, p]))
+  const who = new Map(people.map((u) => [u.id, u.name]))
+  const line = new Map(lines.map((l) => [l.id, l]))
+  return lists.map((l) => {
+    const body = l.body as unknown as Body
+    const done = (l.result as { stickers?: Array<{ code: string; item: string; unit: string; qty: number; left: number; issuedAs: string | null }> } | null)?.stickers
+    const stickers =
+      done ??
+      body.stickers.map((s) => {
+        const p = pack.get(s.packageId)
+        return { code: p?.code ?? '', item: p?.item.name.trim() ?? '', unit: p?.item.uom?.symbol ?? '', qty: s.qty, left: null as number | null, issuedAs: null as string | null }
+      })
+    return {
+      id: l.id,
+      ref: listRef(l.id),
+      createdAt: l.createdAt,
+      createdBy: who.get(l.createdById) ?? null,
+      issuedAt: l.issuedAt,
+      issuedBy: l.issuedById ? (who.get(l.issuedById) ?? null) : null,
+      stickers,
+      loose: body.lines.map((x) => ({ item: line.get(x.lineId)?.item.name.trim() ?? '', unit: line.get(x.lineId)?.item.uom?.symbol ?? '', qty: x.issueQty })),
+    }
+  })
 }
 
 /** The phone's Issue of a list: issued once. Inside the issue's own transaction, so a refused issue leaves it open. */

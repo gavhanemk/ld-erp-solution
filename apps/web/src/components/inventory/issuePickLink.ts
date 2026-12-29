@@ -25,6 +25,9 @@ export interface PickList {
   createdBy: string | null
   /** When the phone issued it; issued once. */
   issuedAt: string | null
+  issuedBy?: string | null
+  /** What each sticker did, once issued. */
+  result?: Array<{ code: string; item: string; unit: string; qty: number; left: number; issuedAs: string | null }> | null
   stickers: PickSticker[]
   /** Typed quantities from stock with no sticker. */
   lines: Array<{ lineId: string; warehouseId: string | null; issueQty: number }>

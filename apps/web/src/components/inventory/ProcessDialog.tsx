@@ -28,6 +28,7 @@ import { pickLinkFor } from './issuePickLink'
 import { MoMaterialWarning, useMoMaterialOut } from './MoMaterialWarning'
 import { Section } from '@/components/purchase/Section'
 import { SidePanel } from '@/components/ui/SidePanel'
+import { IssueListsBlock } from './IssueListsBlock'
 
 /**
  * Working on an approved requisition: three forms in one window, one tab each.
@@ -1318,6 +1319,7 @@ export function ProcessDialog({
       {panelBlock('Summary', <div className="grid grid-cols-2 gap-x-4 gap-y-3.5 text-sm">{facts(true)}</div>)}
       {note && panelBlock('Note', <p className="text-foreground text-sm">{note}</p>)}
       {progressLine && panelBlock('Where it stands', progressLine)}
+      {panelBlock(`Phone issue lists (${data.issueLists?.length ?? 0})`, <IssueListsBlock lists={data.issueLists ?? []} />)}
       {panelBlock(
         `History (${data.events.length})`,
         data.events.length ? (
@@ -1475,6 +1477,8 @@ export function ProcessDialog({
         title="Issue material"
         subtitle={`${mr.mrNumber} · asked by ${mr.department.name} · ${materials(mr.lines.length)}${mo ? ` · ${mo.moNumber}` : ''}${mr.so ? ` · ${mr.so.customer.name}` : ''}`}
         width="max-w-none"
+        // The details panel open: the window at full height, so the panel has room whatever is left to issue.
+        className={showDetails ? 'h-full' : ''}
         sheet
         headerExtra={
           <>

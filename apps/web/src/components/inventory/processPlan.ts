@@ -62,6 +62,8 @@ export interface FulfilOrder {
 
 /** GET /inventory/requisitions/:id/fulfil */
 export interface FulfilData {
+  /** The phone's issue lists, in detail (29 Dec 2026). */
+  issueLists?: import('./IssueListsBlock').IssueListInfo[]
   /** The requisition's MO: whether stock from the central pool moves to its brand by itself (28 Dec 2026). */
   mo?: { moNumber: string; status: string; words: string; onHold: boolean; holdReason: string | null; brand: string; autoMoves: boolean } | null
   lines: Array<{ id: string; requestedQty: number; issuedQty: number; purchaseQty: number | null; fulfilment: string }>
