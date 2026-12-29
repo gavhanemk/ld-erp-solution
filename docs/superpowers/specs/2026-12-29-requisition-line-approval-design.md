@@ -56,3 +56,29 @@ either hold everything or approve everything.
   requisition's status keeps working; costs one more number.
 - B. A status on each line ("waiting") with the requisition "part approved". One number, but issue, indent, reserve,
   the MO plan and the lists all have to learn to skip waiting lines.
+
+## Part 2: Not needed on this order (owner: "yes", 29 Dec 2026)
+
+**What the person sees.** On the MO's Materials table each material gets "Not needed" (and "Needed again" once marked);
+in the Approve window an MO requisition's material gets the same, beside its tick. It asks for a reason (and, on the
+MO, offers "Also take it off the BOM for future orders"). Marked, the MO's row shows the material crossed out with
+"Not needed on this order — reason, who, when".
+
+**What it does, in one transaction:**
+- A record `mo_material_not_needed` (moId, itemId, bomDepartmentId, reason, markedById, markedAt), one per order, item
+  and BOM department — the same key as the per-order process choice. Adds a table only: safe to apply before the code.
+- The MO's plan: the row asks for nothing more (`toRequest` 0, `short` 0) and carries `notNeeded`; Raise requisitions
+  refuses it by name.
+- What is still asked on its requisitions, not yet issued, is let go: on a pending requisition the line is removed; on
+  an approved one it asks for what was issued and what was held for it goes back. A requisition left with nothing to
+  give is closed (nothing issued) or done (all issued), as the process change does. Refused while the line is being
+  bought (indent, enquiry or PO): change it there first.
+- Its stage stops waiting for it (as "must be issued" off), and open Material pending for it clears, so the order can
+  be closed.
+- "Also take it off the BOM": into the BOM's draft (or a new draft version), as the process change does; running orders
+  keep theirs.
+- **Needed again** removes the record: the plan asks for it again, its stage checks it again. Lines let go are not
+  brought back; they are raised again as usual.
+
+**Who:** marking needs production or inventory approval rights (a production manager or an approver); the same to undo.
+**Allowed while** the MO is released and not finished (the process change's list of statuses).
