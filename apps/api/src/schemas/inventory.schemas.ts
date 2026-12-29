@@ -368,6 +368,8 @@ export const issueAllSchema = z
   .object({
     /** The screen's id for this one press of Confirm: a repeat of it issues nothing more. */
     requestId: z.string().min(8).max(100).optional(),
+    /** The phone's issue list this is (its QR): issued once, with this issue. */
+    pickListId: z.string().min(1).max(40).optional(),
     stickers: z
       .array(
         z.object({

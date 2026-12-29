@@ -224,7 +224,7 @@ export async function issueFromPackage(tx: Db, packageId: string, input: Package
 export type IssueAllInput = Pick<z.infer<typeof issueAllSchema>, 'stickers' | 'lines'>
 
 /** Each sticker by its id: one named by its code instead (the phone's issue QR carries codes) is looked up. */
-async function withIds(tx: Db, stickers: IssueAllInput['stickers']) {
+export async function withIds(tx: Db, stickers: IssueAllInput['stickers']) {
   const codes = [...new Set(stickers.filter((s) => !s.packageId && s.code).map((s) => s.code!))]
   const found = codes.length ? await tx.stockPackage.findMany({ where: { code: { in: codes } }, select: { id: true, code: true } }) : []
   const idOf = new Map(found.map((p) => [p.code, p.id]))
@@ -287,6 +287,66 @@ export async function issueAll(tx: Db, mrId: string, input: IssueAllInput, user:
   const handedOver = [...stickers.flatMap(words), ...picked.flatMap(words), ...(typed?.handedOver ?? [])]
   const stillOwed = after.lines.filter((l) => Number(l.requestedQty) - Number(l.issuedQty) > 0.0005).length
   return { mrNumber: after.mrNumber, stickers: [...stickers, ...picked], picked, typed, handedOver, stillOwed }
+}
+
+/*
+ * The issue list for the store phone (29 Dec 2026, the owner: "one consolidated Issue QR … it should only act as a
+ * link to the selected issue transaction"). The desk's list is kept, and the QR carries only its id — small enough
+ * for a phone to read off the screen whatever the number of stickers. It holds nothing and reserves nothing: the
+ * phone runs the issue's own rules when Issue is pressed. Whether the desk added a sticker without scanning is not
+ * kept: the phone checks each box itself.
+ */
+type Reader = Prisma.TransactionClient | typeof prisma
+
+export async function saveIssueList(db: Reader, mrId: string, body: IssueAllInput, userId: string) {
+  const mr = await db.materialRequisition.findUnique({ where: { id: mrId }, select: { id: true, mrNumber: true, lines: { select: { id: true } } } })
+  if (!mr) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
+  const mine = new Set(mr.lines.map((l) => l.id))
+  if ([...body.stickers, ...body.lines].some((x) => !mine.has(x.lineId))) throw new AppError(`One of those lines is not on ${mr.mrNumber}. Reopen it and try again.`, 400, 'WRONG_LINE')
+  const stickers = await withIds(db as Db, body.stickers)
+  const found = await db.stockPackage.count({ where: { id: { in: stickers.map((s) => s.packageId) } } })
+  if (found !== new Set(stickers.map((s) => s.packageId)).size) throw new AppError('One of those stickers no longer exists. Build the list again.', 404, 'NOT_FOUND')
+  const kept = {
+    stickers: stickers.map((s) => ({ packageId: s.packageId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null, toContractorId: s.toContractorId ?? null })),
+    lines: body.lines.map((l) => ({ lineId: l.lineId, warehouseId: l.warehouseId ?? null, issueQty: l.issueQty })),
+  }
+  const list = await db.issuePickList.create({ data: { mrId, body: kept, createdById: userId }, select: { id: true } })
+  return { id: list.id, mrNumber: mr.mrNumber, stickers: kept.stickers.length, lines: kept.lines.length }
+}
+
+/** The list as the phone reads it: each sticker with its code, and whether it has been issued already. */
+export async function readIssueList(db: Reader, mrId: string, id: string) {
+  const list = await db.issuePickList.findFirst({ where: { id, mrId } })
+  if (!list) throw new AppError('This issue list was not found. Scan the QR on the desk again.', 404, 'NOT_FOUND')
+  const body = list.body as unknown as {
+    stickers: Array<{ packageId: string; lineId: string; qty: number; fifoReason: string | null; toContractorId: string | null }>
+    lines: Array<{ lineId: string; warehouseId: string | null; issueQty: number }>
+  }
+  const [codes, maker] = await Promise.all([
+    db.stockPackage.findMany({ where: { id: { in: body.stickers.map((s) => s.packageId) } }, select: { id: true, code: true } }),
+    db.user.findUnique({ where: { id: list.createdById }, select: { name: true } }),
+  ])
+  const codeOf = new Map(codes.map((p) => [p.id, p.code]))
+  return {
+    id: list.id,
+    mrId: list.mrId,
+    createdAt: list.createdAt,
+    createdBy: maker?.name ?? null,
+    issuedAt: list.issuedAt,
+    stickers: body.stickers.map((s) => ({ ...s, code: codeOf.get(s.packageId) ?? '' })),
+    lines: body.lines,
+  }
+}
+
+/** The phone's Issue of a list: issued once. Inside the issue's own transaction, so a refused issue leaves it open. */
+export async function claimIssueList(tx: Db, mrId: string, id: string) {
+  const [list] = await tx.$queryRaw<Array<{ mrId: string; issuedAt: Date | null }>>`SELECT "mrId", "issuedAt" FROM ld_erp.issue_pick_lists WHERE id = ${id} FOR UPDATE`
+  if (!list || list.mrId !== mrId) throw new AppError('This issue list was not found. Scan the QR on the desk again.', 404, 'NOT_FOUND')
+  if (list.issuedAt) {
+    const when = list.issuedAt.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })
+    throw new AppError(`This list was already issued, on ${when}. Nothing more was issued.`, 409, 'LIST_ISSUED')
+  }
+  await tx.issuePickList.update({ where: { id }, data: { issuedAt: new Date() } })
 }
 
 /** A sticker the issue took by itself, for the slip's pick list: which box to hand over, and from where. */

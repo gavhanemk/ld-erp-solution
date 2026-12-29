@@ -10,7 +10,7 @@ import { prisma } from '../packages/database/src/index'
 import { accessFor } from '../apps/api/src/lib/access'
 import { approveRequisition, refuseRequisition } from '../apps/api/src/services/requisition.service'
 import { createRequisition } from '../apps/api/src/routes/inventory.routes'
-import { issueAll, issueFromPackage, issueTyped } from '../apps/api/src/services/requisitionIssue.service'
+import { claimIssueList, issueAll, issueFromPackage, issueTyped, readIssueList, saveIssueList } from '../apps/api/src/services/requisitionIssue.service'
 import { issueAllSchema } from '../apps/api/src/schemas/inventory.schemas'
 
 let pass = 0
@@ -367,6 +367,71 @@ async function main() {
           check('a code that is no sticker is refused', unknown.code === 'NOT_FOUND', String(unknown.code))
           const both = await attempt(() => go(mr.id, { stickers: [{ packageId: boxes[0].id, lineId: mr.b, qty: 10 }, { code: boxes[0].code, lineId: mr.b, qty: 10 }] }))
           check('the same sticker by its id and by its code is still the same sticker twice', both.code === 'SAME_STICKER_TWICE', String(both.code))
+        }
+
+        section('The issue list for the phone: one QR, kept on the server, issued once')
+        {
+          const mr = await fresh({ button: 300, fabric: 1000 })
+          const body = issueAllSchema.parse({
+            stickers: [
+              ...boxes.slice(0, 2).map((b) => ({ packageId: b.id, lineId: mr.b, qty: Number(b.qty) })),
+              ...rolls.slice(0, 2).map((r) => ({ packageId: r.id, lineId: mr.f, qty: Number(r.qty), unscanned: true, unscannedReason: 'at the desk' })),
+            ],
+            lines: [],
+          })
+          const kept = await attempt(async () => {
+            const saved = await saveIssueList(tx, mr.id, body, store.id)
+            return { saved, read: await readIssueList(tx, mr.id, saved.id) }
+          })
+          check('the desk keeps its list for the phone', kept.code === null && kept.out?.saved.stickers === 4, `${kept.code} ${kept.message}`)
+          check('…the phone reads it back: each sticker, its code, its quantity', kept.out?.read.stickers.map((s) => s.code).join() === [...boxes.slice(0, 2), ...rolls.slice(0, 2)].map((x) => x.code).join() && kept.out?.read.stickers.every((s, i) => near(s.qty, Number([...boxes.slice(0, 2), ...rolls.slice(0, 2)][i].qty))) === true)
+          check("…the desk's without-scanning mark is not kept (the phone checks each box itself)", kept.out?.read.stickers.every((s) => !('unscanned' in s)) === true)
+          const wrongMr = await attempt(async () => {
+            const saved = await saveIssueList(tx, mr.id, body, store.id)
+            const other = await fresh({ button: 10 })
+            return readIssueList(tx, other.id, saved.id)
+          })
+          check("another requisition's link does not open it", wrongMr.code === 'NOT_FOUND', String(wrongMr.code))
+          const wrongLine = await attempt(async () => {
+            const other = await fresh({ button: 10 })
+            return saveIssueList(tx, mr.id, issueAllSchema.parse({ stickers: [{ packageId: boxes[0].id, lineId: other.b, qty: 1 }], lines: [] }), store.id)
+          })
+          check("a line of another requisition is refused", wrongLine.code === 'WRONG_LINE', String(wrongLine.code))
+          const once = await attempt(async () => {
+            const saved = await saveIssueList(tx, mr.id, body, store.id)
+            const read = await readIssueList(tx, mr.id, saved.id)
+            // The phone's Issue, as the route runs it: the list claimed, then the issue, in one transaction.
+            await claimIssueList(tx, mr.id, saved.id)
+            await go(mr.id, { stickers: read.stickers.map(({ code: _c, ...x }) => x) })
+            const after = await readIssueList(tx, mr.id, saved.id)
+            await tx.$executeRawUnsafe('SAVEPOINT again')
+            let second: string | null = null
+            try {
+              await claimIssueList(tx, mr.id, saved.id)
+            } catch (e) {
+              second = (e as { code?: string }).code ?? 'ERROR'
+            }
+            await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT again')
+            return { after, second, a: await pkg(boxes[0].id), r: await pkg(rolls[0].id), issued: [await issuedOf(mr.b), await issuedOf(mr.f)] }
+          })
+          check('issued from the phone: each box off its own sticker', once.code === null && once.out?.a.status === 'EMPTY' && once.out?.r.status === 'ON_FLOOR' && near(once.out?.issued[0] ?? -1, 2 * box), `${once.code} ${once.message} ${JSON.stringify(once.out)}`)
+          check('…the list is marked issued', !!once.out?.after.issuedAt)
+          check('…and a second Issue of the same list is refused', once.out?.second === 'LIST_ISSUED', String(once.out?.second))
+          const refused = await attempt(async () => {
+            const saved = await saveIssueList(tx, mr.id, body, store.id)
+            await tx.$executeRawUnsafe('SAVEPOINT issue')
+            let code: string | null = null
+            try {
+              await tx.stockPackage.update({ where: { id: rolls[0].id }, data: { grade: 'R' } })
+              await claimIssueList(tx, mr.id, saved.id)
+              await go(mr.id, { stickers: body.stickers })
+            } catch (e) {
+              code = (e as { code?: string }).code ?? 'ERROR'
+            }
+            await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT issue')
+            return { code, open: !(await readIssueList(tx, mr.id, saved.id)).issuedAt }
+          })
+          check('a refused issue (a roll on hold) leaves the list open, to issue once fixed', refused.out?.code === 'HELD' && refused.out?.open === true, JSON.stringify(refused.out))
         }
 
         section('The Stickers & Scan page (one sticker, its own route)')

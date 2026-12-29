@@ -24,7 +24,7 @@ import { itemShade } from '@/lib/items'
 import type { MaterialIssuePrint } from '@/components/print/docs/MaterialIssueDocument'
 import { IssueAllDone, IssueCheck, IssueChoose, IssueDone, IssueLoading, IssueStepper, enteredOf, goingRows, type IssueStep } from './IssueSteps'
 import { IssuePhoneQr } from './IssuePhoneQr'
-import { packPickList, pickLinkFor } from './issuePickLink'
+import { pickLinkFor } from './issuePickLink'
 import { MoMaterialWarning, useMoMaterialOut } from './MoMaterialWarning'
 import { Section } from '@/components/purchase/Section'
 import { SidePanel } from '@/components/ui/SidePanel'
@@ -130,9 +130,10 @@ export function ProcessDialog({
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   /** The issue QR open on the desk (29 Dec 2026): the list, packed into the link the phone opens. */
+  /** The phone's list being kept on the server, before its QR shows. */
+  const [makingList, setMakingList] = useState(false)
   const [phoneQr, setPhoneQr] = useState<{
     url: string
-    tooLong: boolean
     packages: number
     materials: number
     stickers: Array<{ code: string; number: string; item: string; qty: number; unit: string; scanned: boolean; store: string }>
@@ -1384,32 +1385,40 @@ export function ProcessDialog({
       </span>
     ) : null
   // The list taken to the racks on the store phone: each box checked there, and issued from the phone.
+  // The list kept for the phone, and its QR shown (29 Dec 2026, the owner: one QR for the whole issue).
+  const openPhone = async () => {
+    if (!collect || !collectN || makingList) return
+    setMakingList(true)
+    setError(null)
+    try {
+      const res = await api.post<{ data: { id: string } }>(`/inventory/requisitions/${mr.id}/pick-lists`, collect)
+      const stickers = collect.stickers.flatMap((s) => {
+        const p = cart.picks.find((x) => x.packageId === s.packageId)
+        return p ? [{ code: p.code, number: p.code.match(/\d{4}-\d{5}$/)?.[0] ?? p.code, item: p.item.trim(), qty: s.qty, unit: p.unit, scanned: p.via === 'scan', store: p.store }] : []
+      })
+      const loose = collect.lines.map((l) => {
+        const line = mr.lines.find((x) => x.id === l.lineId)
+        return { item: line?.item.name.trim() ?? '', qty: l.issueQty, unit: rows.find((r) => r.l.id === l.lineId)?.unit ?? '' }
+      })
+      setPhoneQr({ url: pickLinkFor(mr.id, res.data.id), packages: collectN, materials: going.length, stickers, loose })
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Could not make the list for the phone. Try again.')
+    } finally {
+      setMakingList(false)
+    }
+  }
   const phoneButton =
     collect && collectN > 0 ? (
-        <button
-          type="button"
-          className="btn-secondary"
-          title="Take this list to the racks on the store phone: check each box there and press Issue on the phone"
-          onClick={() => {
-            const packed = packPickList(
-              collect,
-              (id) => cart.picks.find((p) => p.packageId === id)?.code ?? '',
-              (lineId) => mr.lines.find((l) => l.id === lineId)?.item.code ?? '',
-            )
-            const stickers = collect.stickers.flatMap((s) => {
-              const p = cart.picks.find((x) => x.packageId === s.packageId)
-              return p ? [{ code: p.code, number: p.code.match(/\d{4}-\d{5}$/)?.[0] ?? p.code, item: p.item.trim(), qty: s.qty, unit: p.unit, scanned: p.via === 'scan', store: p.store }] : []
-            })
-            const loose = collect.lines.map((l) => {
-              const line = mr.lines.find((x) => x.id === l.lineId)
-              return { item: line?.item.name.trim() ?? '', qty: l.issueQty, unit: rows.find((r) => r.l.id === l.lineId)?.unit ?? '' }
-            })
-            setPhoneQr({ ...pickLinkFor(mr.id, packed), packages: collectN, materials: going.length, stickers, loose })
-          }}
-          data-phone-qr-open
-        >
-          <Smartphone size={15} /> Issue from phone
-        </button>
+      <button
+        type="button"
+        className="btn-secondary"
+        title="Take this list to the racks on the store phone: one QR for the whole list; check the boxes there and press Issue on the phone"
+        onClick={() => void openPhone()}
+        disabled={makingList}
+        data-phone-qr-open
+      >
+        {makingList ? <Loader2 size={15} className="animate-spin" /> : <Smartphone size={15} />} Issue from phone
+      </button>
     ) : null
   const issuePrimary =
     step === 'done' ? (
@@ -1580,6 +1589,7 @@ export function ProcessDialog({
             onActive={setActiveLine}
             phoneItem={phoneItem}
             onPhoneItem={setPhoneItem}
+            onAllAtOnce={collectN > 1 ? () => void openPhone() : undefined}
             skipped={skipped}
             onSkip={skip}
             onMakeStickers={(r, stock) =>

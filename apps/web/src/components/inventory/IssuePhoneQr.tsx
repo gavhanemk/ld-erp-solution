@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, CheckCircle2, ExternalLink, ListChecks, Loader2, Package, QrCode as QrIcon, Smartphone } from 'lucide-react'
+import { CheckCircle2, ExternalLink, ListChecks, Loader2, Package, QrCode as QrIcon, Smartphone } from 'lucide-react'
 import { api } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
@@ -22,7 +22,6 @@ export function IssuePhoneQr({
   mrId,
   mrNumber,
   url,
-  tooLong,
   packages,
   materials,
   stickers = [],
@@ -33,7 +32,6 @@ export function IssuePhoneQr({
   mrId: string
   mrNumber: string
   url: string
-  tooLong: boolean
   /** Stickers to collect, and materials going. */
   packages: number
   materials: number
@@ -87,8 +85,8 @@ export function IssuePhoneQr({
   const howItWorks = (
     <Section icon={ListChecks} title="How it works">
       <ol className="space-y-3.5">
-        {step(1, 'Scan this QR with the store phone', 'The phone opens this list, signed in as you or the store person.')}
-        {step(2, 'Collect each box from its rack', 'Scan each sticker on the phone as you pick it up, or tick it by hand if it will not scan.')}
+        {step(1, 'Scan this QR with the store phone', `One QR for the whole list: all ${plural(packages, 'box', 'boxes')} open on the phone.`)}
+        {step(2, 'Collect the boxes from their racks', 'Boxes issued by quantity: one tap, "All collected". Rolls and other scan-each items: scan each sticker, or tick it by hand with a reason.')}
         {step(3, 'Press Issue on the phone', 'Stock goes down then, each quantity off its own sticker. This window closes by itself.')}
       </ol>
     </Section>
@@ -196,19 +194,6 @@ export function IssuePhoneQr({
             <p className="text-muted-foreground text-sm">Each sticker&apos;s quantity went down. This window closes by itself.</p>
           </div>
         </Section>
-      ) : tooLong ? (
-        <div className="grid items-start gap-4 lg:grid-cols-2">
-          <Section icon={AlertTriangle} title="Too many for one QR">
-            <div className="flex items-start gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm" data-phone-too-many>
-              <AlertTriangle size={17} className="mt-0.5 shrink-0 text-amber-500" />
-              <div className="min-w-0">
-                <p className="text-foreground font-semibold">{packages} packages are too many for one QR a phone can read.</p>
-                <p className="text-muted-foreground mt-1">Issue from this screen, or issue part of the list first: about 25 boxes fit one QR.</p>
-              </div>
-            </div>
-          </Section>
-          {toCollect}
-        </div>
       ) : (
         <div className="grid items-start gap-4 lg:grid-cols-[auto_minmax(0,1fr)]">
           <Section icon={QrIcon} title="Scan with the store phone">

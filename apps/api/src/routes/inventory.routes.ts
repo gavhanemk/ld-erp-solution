@@ -96,7 +96,7 @@ import { assertNoVariantParents } from '../lib/variants'
 import { afterChallanRollsBack, afterChallanRollsSent, assertNoRollsOnFloor, onFloorRules, rollsSentOn, undoEndBitReturns } from '../services/sticker/custody.service'
 import { lotTakenBy, moveBackMoved, PUT_BACK_REF, putBackOnStickers, takeBackPutBacks } from '../services/sticker/putBack.service'
 import { assertNoExpenseItems } from '../services/itemGroups.service'
-import { checkSticker, issueAll, issueTyped, stickerFacts } from '../services/requisitionIssue.service'
+import { checkSticker, claimIssueList, issueAll, issueTyped, readIssueList, saveIssueList, stickerFacts } from '../services/requisitionIssue.service'
 import { stickerAddress } from '../services/sticker/site'
 
 /** The slip's pick list: each sticker going out, its quantity and its rack, as the store finds the boxes. */
@@ -3097,6 +3097,8 @@ router.post('/requisitions/:id/issue-all', requirePermission(MODULE, 'edit'), as
   const once = await prisma.$transaction(
     (tx) =>
       onceFor(tx, body.requestId, 'MR_ISSUE_ALL', req.user?.id ?? null, async () => {
+        // The phone's issue list: issued once, with this issue.
+        if (body.pickListId) await claimIssueList(tx, req.params.id, body.pickListId)
         const result = await issueAll(tx, req.params.id, body, req.user)
         first = result
         return {
@@ -3138,6 +3140,19 @@ router.post('/requisitions/:id/issue-all', requirePermission(MODULE, 'edit'), as
     data: once.result,
     repeat: once.repeat,
   })
+})
+
+/**
+ * The issue list for the store phone (29 Dec 2026, the owner: one consolidated Issue QR, a link to the selected
+ * issue): POST keeps the desk's list and gives its id for the QR; GET is the phone reading it.
+ */
+router.post('/requisitions/:id/pick-lists', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const body = issueAllSchema.parse(req.body ?? {})
+  res.json({ success: true, data: await saveIssueList(prisma, req.params.id, body, req.user!.id) })
+})
+
+router.get('/requisitions/:id/pick-lists/:pickId', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ success: true, data: await readIssueList(prisma, req.params.id, req.params.pickId) })
 })
 
 const checkStickerSchema = zod.object({

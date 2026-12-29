@@ -143,6 +143,7 @@ export function IssueChoose({
   onActive,
   phoneItem,
   onPhoneItem,
+  onAllAtOnce,
   skipped,
   onSkip,
   onMakeStickers,
@@ -164,6 +165,8 @@ export function IssueChoose({
   /** On a phone: the material is on the screen, not the list. */
   phoneItem: boolean
   onPhoneItem: (on: boolean) => void
+  /** The whole list as one QR for the store phone, instead of a sticker at a time. */
+  onAllAtOnce?: () => void
   /** Materials put aside with Not now. */
   skipped: Set<string>
   onSkip: (lineId: string, on: boolean) => void
@@ -593,6 +596,14 @@ export function IssueChoose({
           setScreenAt(null)
           setFocusKey((k) => k + 1)
         }}
+        onAllAtOnce={
+          onAllAtOnce
+            ? () => {
+                setScreenAt(null)
+                onAllAtOnce()
+              }
+            : undefined
+        }
         stickers={mine.map((p) => ({
           code: p.code,
           number: ownNumber(p.code, r.l.item.code),

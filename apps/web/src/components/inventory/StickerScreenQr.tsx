@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState, type ReactNode } from 'react'
-import { CheckCircle2, ChevronLeft, ChevronRight, Layers, QrCode as QrIcon } from 'lucide-react'
+import { CheckCircle2, ChevronLeft, ChevronRight, Layers, QrCode as QrIcon, Smartphone } from 'lucide-react'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { QrCode } from '@/components/packages/QrCode'
@@ -28,7 +28,18 @@ export interface ScreenSticker {
 
 const fmt = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 
-export function StickerScreenQr({ stickers, start = 0, onClose }: { stickers: ScreenSticker[]; start?: number; onClose: () => void }) {
+export function StickerScreenQr({
+  stickers,
+  start = 0,
+  onClose,
+  onAllAtOnce,
+}: {
+  stickers: ScreenSticker[]
+  start?: number
+  onClose: () => void
+  /** The whole list as one QR for the store phone (29 Dec 2026, the owner: bulk, not a sticker at a time). */
+  onAllAtOnce?: () => void
+}) {
   const [at, setAt] = useState(Math.min(start, Math.max(0, stickers.length - 1)))
   const s = stickers[at]
   const many = stickers.length > 1
@@ -81,6 +92,20 @@ export function StickerScreenQr({ stickers, start = 0, onClose }: { stickers: Sc
       footerNote={many ? 'The arrow keys ← → move between stickers.' : 'The same code as on its printed label.'}
       onClose={onClose}
     >
+      {many && onAllAtOnce && (
+        <div className="border-primary/30 bg-primary/5 flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3" data-screen-bulk>
+          <span className="bg-primary/10 border-primary/20 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border">
+            <Smartphone size={17} className="text-primary" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-foreground text-sm font-semibold">All {stickers.length} at once</p>
+            <p className="text-muted-foreground text-[13px]">One QR for the whole list: scan it once with the store phone, collect the boxes, and issue from the phone.</p>
+          </div>
+          <button type="button" className="btn-primary h-9" onClick={onAllAtOnce} data-screen-bulk-open>
+            <Smartphone size={15} /> One QR for all
+          </button>
+        </div>
+      )}
       <Section
         icon={QrIcon}
         title="Sticker"
