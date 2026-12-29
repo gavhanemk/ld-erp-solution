@@ -775,7 +775,7 @@ function AddOpeningStock() {
                         </button>
                       </>
                     )}
-                    <button type="button" className="btn-primary h-9" disabled={busy || !mayAdd} onClick={() => void review()}>
+                    <button type="button" className="btn-primary h-9" disabled={busy || !mayAdd} onClick={() => void review()} data-hotkey="save">
                       {busy ? <Loader2 size={15} className="animate-spin" /> : null} Review stock <ArrowRight size={15} />
                     </button>
                   </>

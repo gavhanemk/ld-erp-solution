@@ -1,7 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { AlertTriangle, Check, Loader2, Lock, PackagePlus, Plus, Search } from 'lucide-react'
+import { AlertTriangle, Check, Download, Loader2, Lock, PackagePlus, Plus, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { ColourPicker } from '@/components/sales/ColourPicker'
@@ -74,6 +74,9 @@ interface Choice {
   sizes: string[]
 }
 
+/** Every stock code of this item is already on the sheet: its own checkbox is disabled for the same reason. */
+const fullyOnSheet = (g: PickItem) => g.onSheet === g.codes.length
+
 /**
  * Tick (or untick) every eligible item among `shown` at once (29 Dec 2026, the owner: too many clicks to
  * tick many items — colours already got "Select all" on 26 Dec, items never did). An item already entirely
@@ -81,7 +84,7 @@ interface Choice {
  * item's colours or sizes, and never touches the choices of an item already ticked.
  */
 export function toggleAllPicked(shown: PickItem[], picked: Map<string, Choice>): Map<string, Choice> {
-  const eligible = shown.filter((g) => g.onSheet !== g.codes.length)
+  const eligible = shown.filter((g) => !fullyOnSheet(g))
   const allOn = eligible.length > 0 && eligible.every((g) => picked.has(g.key))
   const next = new Map(picked)
   for (const g of eligible) {
@@ -117,6 +120,9 @@ export function CountPickerDialog({
   const [dlBusy, setDlBusy] = useState(false)
   const [dlError, setDlError] = useState<string | null>(null)
   const groups = useMemo(() => groupItems(items ?? [], onSheet), [items, onSheet])
+  // One item can be ticked from any list of thousands (29 Dec 2026, the final review: "Tick all" on
+  // every raw material made every lookup by key an O(items) scan) — a lookup map keeps it O(1).
+  const byKey = useMemo(() => new Map(groups.map((g) => [g.key, g] as const)), [groups])
   const inCat = groups.filter((g) => !cat || g.categoryId === cat)
   const shown = inCat.filter((g) => {
     if (boughtOnly && !g.bought && !picked.has(g.key)) return false
@@ -124,7 +130,7 @@ export function CountPickerDialog({
     return !q || key(g.name).includes(q) || key(g.code).includes(q) || g.codes.some((c) => key(c.code).includes(q))
   })
   const hiddenNever = boughtOnly ? inCat.filter((g) => !g.bought).length : 0
-  const eligible = shown.filter((g) => g.onSheet !== g.codes.length)
+  const eligible = shown.filter((g) => !fullyOnSheet(g))
   const allOn = eligible.length > 0 && eligible.every((g) => picked.has(g.key))
 
   /** The stock codes an item's choice makes: its colours × sizes picked (all of a dimension it does not have). */
@@ -133,7 +139,7 @@ export function CountPickerDialog({
       (it) => !onSheet.has(it.id) && (!g.colours.length || c.colours.some((x) => key(x) === key(it.colour))) && (!g.sizes.length || c.sizes.some((z) => key(z) === key(it.size))),
     )
   const total = [...picked.entries()].reduce((s, [k, c]) => {
-    const g = groups.find((x) => x.key === k)
+    const g = byKey.get(k)
     return s + (g ? codesOf(g, c).length : 0)
   }, 0)
   const toggle = (g: PickItem) =>
@@ -146,19 +152,24 @@ export function CountPickerDialog({
   const setChoice = (k: string, c: Partial<Choice>) => setPicked((m) => new Map(m).set(k, { ...(m.get(k) ?? { colours: [], sizes: [] }), ...c }))
   const add = () => {
     const codes = [...picked.entries()].flatMap(([k, c]) => {
-      const g = groups.find((x) => x.key === k)
+      const g = byKey.get(k)
       return g ? codesOf(g, c) : []
     })
     if (codes.length) onAdd(codes)
   }
   const countIn = (id: string) => groups.filter((g) => g.categoryId === id && (!boughtOnly || g.bought)).length
-  // Independent of "Only items bought before": a category of items never bought still gets its blank sheet.
+  // Independent of "Only items bought before" (29 Dec 2026, the final review: the old count hid the button
+  // for a category where almost nothing had ever been bought — opening stock's normal case).
   const catCount = inCat.length
+  const catName = cat ? categories.find((c2) => c2.id === cat)?.name : null
   const downloadCategory = async () => {
     setDlBusy(true)
     setDlError(null)
     try {
-      await download(`/inventory/opening-stock/count-sheet?categoryIds=${cat}&storeId=${storeId ?? ''}`)
+      const q = new URLSearchParams()
+      if (cat) q.set('categoryIds', cat)
+      if (storeId) q.set('storeId', storeId)
+      await download(`/inventory/opening-stock/count-sheet${q.size ? `?${q}` : ''}`)
     } catch (err) {
       setDlError(err instanceof Error ? err.message : 'Could not make the sheet.')
     } finally {
@@ -199,7 +210,10 @@ export function CountPickerDialog({
                 type="button"
                 role="tab"
                 aria-selected={on}
-                onClick={() => setCat(c.id)}
+                onClick={() => {
+                  setCat(c.id)
+                  setDlError(null)
+                }}
                 className={cn('rounded-md px-2.5 py-1 text-xs', on ? 'bg-primary/10 text-primary font-semibold' : 'text-muted-foreground hover:text-foreground')}
                 data-pick-category={c.name}
               >
@@ -224,16 +238,16 @@ export function CountPickerDialog({
               {find.trim() ? ' matching' : ''}
             </button>
           )}
-          {catCount > 3 && (
+          {catCount > 0 && (
             <button
               type="button"
               className="btn-ghost h-7 px-2 py-0 text-xs"
               disabled={dlBusy}
-              title="A blank sheet of this category's items, to fill in Excel and upload"
+              title="A blank sheet of these items, to fill in Excel and upload — every one, not only what the filters above show"
               onClick={() => void downloadCategory()}
               data-download-category
             >
-              {dlBusy ? <Loader2 size={13} className="animate-spin" /> : null} Download a blank sheet
+              {dlBusy ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />} Blank sheet: {catName ? `all ${catCount} in ${catName}` : `every item (${catCount})`}
             </button>
           )}
         </div>
@@ -255,7 +269,7 @@ export function CountPickerDialog({
             {shown.map((g) => {
               const on = picked.get(g.key)
               const rows = on ? codesOf(g, on).length : 0
-              const all = g.onSheet === g.codes.length
+              const all = fullyOnSheet(g)
               return (
                 <li key={g.key} className={cn('px-3 py-2', on && 'bg-primary/5')} data-pick-item={g.code}>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

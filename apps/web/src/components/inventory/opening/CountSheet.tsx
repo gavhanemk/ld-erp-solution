@@ -187,11 +187,16 @@ export function sheetLines(
 /** A file from the API with the sign-in token, handed to the browser to save. */
 export async function download(path: string, body?: unknown) {
   const base = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:5000/api'
-  const res = await fetch(`${base}${path}`, {
-    method: body ? 'POST' : 'GET',
-    headers: { Authorization: `Bearer ${tokens.access() ?? ''}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  })
+  let res: Response
+  try {
+    res = await fetch(`${base}${path}`, {
+      method: body ? 'POST' : 'GET',
+      headers: { Authorization: `Bearer ${tokens.access() ?? ''}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+  } catch {
+    throw new Error('Could not reach the server to make the sheet. Check the connection and try again.')
+  }
   if (!res.ok) {
     let message = `The sheet could not be made (${res.status}).`
     try {
