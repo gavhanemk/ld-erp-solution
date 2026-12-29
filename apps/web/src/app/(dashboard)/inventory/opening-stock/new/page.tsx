@@ -784,7 +784,7 @@ function AddOpeningStock() {
                     <button type="button" className="btn-secondary h-9" disabled={busy} onClick={() => setStep('enter')}>
                       <ArrowLeft size={15} /> {bad ? 'Back to put them right' : 'Back to the entry'}
                     </button>
-                    <button type="button" className="btn-primary h-9" disabled={busy || bad > 0} onClick={() => void confirm()}>
+                    <button type="button" className="btn-primary h-9" disabled={busy || bad > 0} onClick={() => void confirm()} data-hotkey="save">
                       {busy ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />} Confirm and save
                     </button>
                   </>

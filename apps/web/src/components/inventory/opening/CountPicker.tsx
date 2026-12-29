@@ -5,7 +5,7 @@ import { Check, Loader2, Lock, PackagePlus, Plus, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { ColourPicker } from '@/components/sales/ColourPicker'
-import type { CountItem } from './CountSheet'
+import { download, type CountItem } from './CountSheet'
 
 /*
  * Add items to the count sheet (26 Dec 2026, the owner: "I don't need all", then "a clean UI like spreadsheets"): a
@@ -74,12 +74,30 @@ interface Choice {
   sizes: string[]
 }
 
+/**
+ * Tick (or untick) every eligible item among `shown` at once (29 Dec 2026, the owner: too many clicks to
+ * tick many items — colours already got "Select all" on 26 Dec, items never did). An item already entirely
+ * on the sheet is left out, the same way its own checkbox is already disabled. Ticking never picks an
+ * item's colours or sizes, and never touches the choices of an item already ticked.
+ */
+export function toggleAllPicked(shown: PickItem[], picked: Map<string, Choice>): Map<string, Choice> {
+  const eligible = shown.filter((g) => g.onSheet !== g.codes.length)
+  const allOn = eligible.length > 0 && eligible.every((g) => picked.has(g.key))
+  const next = new Map(picked)
+  for (const g of eligible) {
+    if (allOn) next.delete(g.key)
+    else if (!next.has(g.key)) next.set(g.key, { colours: [], sizes: [] })
+  }
+  return next
+}
+
 export function CountPickerDialog({
   items,
   categories,
   onSheet,
   onAdd,
   onClose,
+  storeId,
 }: {
   /** Every raw-material stock code; null while it is read. */
   items: CountItem[] | null
@@ -89,6 +107,8 @@ export function CountPickerDialog({
   /** The stock codes picked, to come in as rows. */
   onAdd: (codes: CountItem[]) => void
   onClose: () => void
+  /** The entry's store, for the blank sheet's own "Store" column. */
+  storeId: string
 }) {
   const [find, setFind] = useState('')
   const [cat, setCat] = useState<string>('')
@@ -102,6 +122,8 @@ export function CountPickerDialog({
     return !q || key(g.name).includes(q) || key(g.code).includes(q) || g.codes.some((c) => key(c.code).includes(q))
   })
   const hiddenNever = boughtOnly ? inCat.filter((g) => !g.bought).length : 0
+  const eligible = shown.filter((g) => g.onSheet !== g.codes.length)
+  const allOn = eligible.length > 0 && eligible.every((g) => picked.has(g.key))
 
   /** The stock codes an item's choice makes: its colours × sizes picked (all of a dimension it does not have). */
   const codesOf = (g: PickItem, c: Choice) =>
@@ -128,6 +150,7 @@ export function CountPickerDialog({
     if (codes.length) onAdd(codes)
   }
   const countIn = (id: string) => groups.filter((g) => g.categoryId === id && (!boughtOnly || g.bought)).length
+  const catCount = cat ? countIn(cat) : groups.filter((g) => !boughtOnly || g.bought).length
 
   return (
     <FormFrame
@@ -181,6 +204,23 @@ export function CountPickerDialog({
             Only items bought before
             {hiddenNever > 0 && <span className="text-muted-foreground">({hiddenNever} never bought hidden)</span>}
           </label>
+          {eligible.length > 1 && (
+            <button type="button" className="btn-secondary h-7 px-2 py-0 text-xs" onClick={() => setPicked((m) => toggleAllPicked(shown, m))} data-tick-all>
+              {allOn ? 'Untick' : 'Tick'} all {eligible.length}
+              {find.trim() ? ' matching' : ''}
+            </button>
+          )}
+          {catCount > 3 && (
+            <button
+              type="button"
+              className="btn-ghost h-7 px-2 py-0 text-xs"
+              title="A blank sheet of this category's items, to fill in Excel and upload"
+              onClick={() => void download(`/inventory/opening-stock/count-sheet?categoryIds=${cat}&storeId=${storeId ?? ''}`)}
+              data-download-category
+            >
+              Download a blank sheet
+            </button>
+          )}
         </div>
 
         {!items ? (
