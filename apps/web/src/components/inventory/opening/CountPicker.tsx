@@ -74,6 +74,23 @@ interface Choice {
   sizes: string[]
 }
 
+/**
+ * Tick (or untick) every eligible item among `shown` at once (29 Dec 2026, the owner: too many clicks to
+ * tick many items — colours already got "Select all" on 26 Dec, items never did). An item already entirely
+ * on the sheet is left out, the same way its own checkbox is already disabled. Ticking never picks an
+ * item's colours or sizes, and never touches the choices of an item already ticked.
+ */
+export function toggleAllPicked(shown: PickItem[], picked: Map<string, Choice>): Map<string, Choice> {
+  const eligible = shown.filter((g) => g.onSheet !== g.codes.length)
+  const allOn = eligible.length > 0 && eligible.every((g) => picked.has(g.key))
+  const next = new Map(picked)
+  for (const g of eligible) {
+    if (allOn) next.delete(g.key)
+    else if (!next.has(g.key)) next.set(g.key, { colours: [], sizes: [] })
+  }
+  return next
+}
+
 export function CountPickerDialog({
   items,
   categories,
@@ -102,6 +119,8 @@ export function CountPickerDialog({
     return !q || key(g.name).includes(q) || key(g.code).includes(q) || g.codes.some((c) => key(c.code).includes(q))
   })
   const hiddenNever = boughtOnly ? inCat.filter((g) => !g.bought).length : 0
+  const eligible = shown.filter((g) => g.onSheet !== g.codes.length)
+  const allOn = eligible.length > 0 && eligible.every((g) => picked.has(g.key))
 
   /** The stock codes an item's choice makes: its colours × sizes picked (all of a dimension it does not have). */
   const codesOf = (g: PickItem, c: Choice) =>
@@ -181,6 +200,12 @@ export function CountPickerDialog({
             Only items bought before
             {hiddenNever > 0 && <span className="text-muted-foreground">({hiddenNever} never bought hidden)</span>}
           </label>
+          {eligible.length > 1 && (
+            <button type="button" className="btn-secondary h-7 px-2 py-0 text-xs" onClick={() => setPicked((m) => toggleAllPicked(shown, m))} data-tick-all>
+              {allOn ? 'Untick' : 'Tick'} all {eligible.length}
+              {find.trim() ? ' matching' : ''}
+            </button>
+          )}
         </div>
 
         {!items ? (
