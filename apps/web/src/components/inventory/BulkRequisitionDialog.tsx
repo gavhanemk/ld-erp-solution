@@ -1,7 +1,7 @@
 'use client'
 
 import { Fragment, useEffect, useState } from 'react'
-import { CheckCircle2, CircleAlert, ClipboardList, Loader2, PackageCheck, ScanLine, ShoppingCart, Tag, ThumbsUp, type LucideIcon } from 'lucide-react'
+import { Ban, CheckCircle2, CircleAlert, ClipboardList, Clock, Loader2, PackageCheck, ScanLine, ShoppingCart, Tag, ThumbsUp, type LucideIcon } from 'lucide-react'
 import { api, ApiError, currentUser } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { StepInput } from '@/components/ui/StepInput'
@@ -486,6 +486,27 @@ export function BulkRequisitionDialog({
   ]
     .filter(Boolean)
     .join(' ')
+  /** Under an unticked material: what happens to it, and — on an order's requisition — Mark not needed. Ticked: nothing. */
+  const untickedStrip = (p: Plan, l: ProcessRequisition['lines'][number]) => (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1.5" data-unticked={l.item.code}>
+      <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium warn-text">
+        <Clock size={12} className="shrink-0" />
+        {tickedOf(p) > 0 ? 'Waits — moves to a new requisition' : 'Stays waiting for approval'}
+      </span>
+      {p.mr.mo && (
+        <button
+          type="button"
+          className="border-border bg-card text-foreground hover:border-primary hover:text-primary inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors"
+          onClick={() => setDropping({ mr: p.mr, line: l })}
+          disabled={running}
+          title={`${p.mr.mo.moNumber} can be made without it: it is let go here and the order stops asking for it`}
+          data-not-needed-line={l.item.code}
+        >
+          <Ban size={12} className="shrink-0" /> Mark not needed on this order
+        </button>
+      )}
+    </div>
+  )
   const placesOf = (l: ProcessRequisition['lines'][number]) => l.item.decimalPlaces ?? l.item.uom.decimalPlaces ?? 3
   const qtyBox = (l: ProcessRequisition['lines'][number], cls = 'h-8 w-24') => {
     const asked = Number(l.requestedQty)
@@ -776,7 +797,7 @@ export function BulkRequisitionDialog({
                             const asked = Number(l.requestedQty)
                             const cut = on && qtyOf(l.id) > 0 && qtyOf(l.id) < asked - 1e-9
                             return (
-                              <tr key={l.id} className={on ? '' : 'opacity-70'} data-approve-line={l.item.code}>
+                              <tr key={l.id} className={on ? '' : 'bg-amber-500/5'} data-approve-line={l.item.code}>
                                 <td>
                                   <input
                                     type="checkbox"
@@ -791,19 +812,7 @@ export function BulkRequisitionDialog({
                                   <span className="text-primary font-mono">{l.item.code}</span> — <span className="text-foreground">{l.item.name}</span>
                                   {l.ownership === 'CUSTOMER_OWNED' && <span className="badge badge-info ml-2">Customer&apos;s</span>}
                                   {itemShade(l.item) && <div className="text-muted-foreground text-[11px]">{itemShade(l.item)}</div>}
-                                  {!on && tickedOf(p) > 0 && <div className="text-muted-foreground text-[11px] italic">Waits — moves to a new requisition</div>}
-                                  {p.mr.mo && (
-                                    <button
-                                      type="button"
-                                      className="text-muted-foreground hover:text-primary block text-[11px] hover:underline"
-                                      onClick={() => setDropping({ mr: p.mr, line: l })}
-                                      disabled={running}
-                                      title={`${p.mr.mo.moNumber} can be made without it`}
-                                      data-not-needed-line={l.item.code}
-                                    >
-                                      Not needed on this order?
-                                    </button>
-                                  )}
+                                  {!on && untickedStrip(p, l)}
                                 </td>
                                 {anyStyle && <td className="text-muted-foreground text-xs">{l.styleNo || '—'}</td>}
                                 <td className="text-right text-xs tabular-nums">
@@ -861,7 +870,7 @@ export function BulkRequisitionDialog({
                           {p.mr.lines.map((l) => {
                             const on = !!lineTicked[l.id]
                             return (
-                              <li key={l.id} className={`flex items-start gap-2 py-2 text-xs ${on ? '' : 'opacity-70'}`}>
+                              <li key={l.id} className={`flex items-start gap-2 py-2 text-xs ${on ? '' : '-mx-3 bg-amber-500/5 px-3'}`}>
                                 <input
                                   type="checkbox"
                                   className="accent-primary mt-0.5"
@@ -879,13 +888,8 @@ export function BulkRequisitionDialog({
                                   </span>
                                   <span className="text-muted-foreground block text-[11px]">
                                     Asked {fmt(Number(l.requestedQty))} {l.item.uom.symbol}
-                                    {!on && t > 0 ? ' · waits in a new requisition' : ''}
                                   </span>
-                                  {p.mr.mo && (
-                                    <button type="button" className="text-muted-foreground hover:text-primary block text-[11px] hover:underline" onClick={() => setDropping({ mr: p.mr, line: l })} disabled={running}>
-                                      Not needed on this order?
-                                    </button>
-                                  )}
+                                  {!on && untickedStrip(p, l)}
                                 </span>
                                 <span className="flex shrink-0 items-center gap-1">
                                   {qtyBox(l, 'h-8 w-20')}
