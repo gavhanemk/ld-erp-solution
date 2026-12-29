@@ -9,6 +9,7 @@ import { StepInput } from '@/components/ui/StepInput'
 import { ColourDot } from '@/components/ui/PickPanel'
 import { MultiFilter } from '@/components/ui/MultiFilter'
 import { Section } from '@/components/purchase/Section'
+import { splitEvenly } from '@/components/packages/packageTypes'
 import { CountPickerDialog } from './CountPicker'
 
 /*
@@ -261,6 +262,8 @@ export function CountSheet({
   const [allItems, setAllItems] = useState<CountItem[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [openRolls, setOpenRolls] = useState<Set<string>>(new Set())
+  /** "Into how many rolls", by item — a transient box beside "Split equally", never saved. */
+  const [splitCount, setSplitCount] = useState<Record<string, string>>({})
   const [upload, setUpload] = useState<CheckResult | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
@@ -409,6 +412,22 @@ export function CountSheet({
 
   const setRow = (itemId: string, patch: Partial<SheetRow>, tag = '') => change({ ...sheet, rows: sheet.rows.map((r) => (r.itemId === itemId ? { ...r, ...patch } : r)) }, tag)
   const removeRow = (itemId: string) => change({ ...sheet, rows: sheet.rows.filter((r) => r.itemId !== itemId), items: sheet.items.filter((i) => i.id !== itemId) })
+
+  /**
+   * "Split equally" (29 Dec 2026, the owner: splitting a fabric's metres into rolls should be as easy as
+   * typing how many, not adding each one by hand and doing the arithmetic) — the same even split every
+   * packaging screen in the app already offers (components/packages/packageTypes.ts), on the row's
+   * current total (whatever is counted so far, rolls or the plain quantity box). The roll already
+   * batched by a typed Lot label is left alone: splitting only ever replaces the rolls with none.
+   */
+  const splitRollsEqually = (row: SheetRow, it: CountItem, count: number) => {
+    const total = rowQty(row)
+    if (total === null || !(total > 0) || !(count >= 1)) return
+    const qtys = splitEvenly(total, count, it.decimals ?? 2)
+    if (!qtys.length) return
+    const lot = row.rolls[0]?.lot ?? ''
+    setRow(row.itemId, { qty: '', rolls: qtys.map((q) => ({ key: rollKey(), lot, roll: '', metres: String(q) })) })
+  }
 
   const errorsOf = (row: SheetRow) => [...rowErrors(row, byId.get(row.itemId)), ...(problems.get(row.itemId) ?? [])]
   const lockedOf = (row: SheetRow) => {
@@ -1124,6 +1143,40 @@ export function CountSheet({
                                     Will be counted as <span className="font-mono font-semibold">{lotPreview.lotOf[it.id]}</span> if saved now — write it on the roll.
                                   </p>
                                 )}
+                                {(() => {
+                                  const total = rowQty(row)
+                                  const count = Number(splitCount[row.itemId] ?? '')
+                                  return (
+                                    <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
+                                      {total !== null && (
+                                        <span className="text-muted-foreground">
+                                          Total <b className="text-foreground tabular-nums">{qtyText(total)}</b> {it.unit}
+                                        </span>
+                                      )}
+                                      <label className="text-muted-foreground flex items-center gap-1.5" htmlFor={`${it.code}-split-count`}>
+                                        Into how many rolls
+                                        <StepInput
+                                          id={`${it.code}-split-count`}
+                                          className="form-input h-7 w-14 py-0 text-right text-xs"
+                                          value={splitCount[row.itemId] ?? ''}
+                                          onValueChange={(v) => setSplitCount((s) => ({ ...s, [row.itemId]: v }))}
+                                          min={0}
+                                          max={1000}
+                                          aria-label={`${it.code}: into how many rolls`}
+                                        />
+                                      </label>
+                                      <button
+                                        type="button"
+                                        className="btn-secondary h-7 px-2 py-0 text-xs"
+                                        disabled={!(count >= 1) || total === null || !(total > 0)}
+                                        onClick={() => splitRollsEqually(row, it, Math.floor(count))}
+                                        data-split-equally={it.code}
+                                      >
+                                        Split equally
+                                      </button>
+                                    </div>
+                                  )
+                                })()}
                                 <div className="space-y-1.5">
                                   {row.rolls.map((r, i) => (
                                     <div key={r.key} className="grid grid-cols-[1.5rem_minmax(0,1fr)_minmax(0,1fr)_8rem_2rem] items-center gap-2">
