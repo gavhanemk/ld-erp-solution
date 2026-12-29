@@ -5,6 +5,7 @@ import { CheckCircle2, ChevronLeft, ChevronRight, Layers, QrCode as QrIcon, Smar
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { QrCode } from '@/components/packages/QrCode'
+import { stickerLink } from '@/lib/stickerLink'
 
 /*
  * A sticker shown on the screen, to be scanned off it (29 Dec 2026, the owner: "what if user need to scan from screen —
@@ -16,7 +17,7 @@ import { QrCode } from '@/components/packages/QrCode'
 
 export interface ScreenSticker {
   code: string
-  /** What its printed label's QR carries — shown the same, so a phone reads the screen as it reads the label. */
+  /** What its printed label's QR carries (kept for reference; the screen always shows a link, below). */
   qr?: string
   /** Its own number, the item's code left off: "2627-00058". */
   number: string
@@ -123,7 +124,10 @@ export function StickerScreenQr({
       >
         <div className="grid items-center gap-6 sm:grid-cols-[auto_minmax(0,1fr)]" data-screen-sticker={s.code}>
           <div className="border-border mx-auto w-fit rounded-xl border bg-white p-2">
-            <QrCode text={s.qr || s.code} forScreen={240} />
+            {/* Always a link to the sticker's own page here (29 Dec 2026, the owner: Google Lens must open it), even when its
+                older label carries only the number: Google Lens and a phone's camera open the page, after signing in;
+                the ERP's own scanners read the sticker's code out of the link, as from a printed label. */}
+            <QrCode text={stickerLink(typeof window !== 'undefined' ? window.location.origin : '', s.code)} forScreen={240} />
           </div>
           <dl className="grid grid-cols-2 gap-x-6 gap-y-4">
             {fact('Sticker no.', <span className="font-mono text-2xl tracking-wide">{s.number}</span>, true)}
