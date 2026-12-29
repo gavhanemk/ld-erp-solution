@@ -90,6 +90,18 @@ export function useIssueCart(mrId: string) {
     async (code: string, reason?: string | null, opts: { via?: AddVia; unscannedReason?: string | null; qty?: number } = {}): Promise<StickerCheck | null> => {
       const raw = code.trim()
       if (!raw) return null
+      if ((opts.via ?? 'scan') === 'scan') {
+        const up = raw.toUpperCase()
+        const on = latest.current.find((p) => p.code.toUpperCase() === up || p.code.toUpperCase().endsWith(`-${up}`))
+        if (on) {
+          if (on.via !== 'scan') {
+            latest.current = latest.current.map((p) => (p.packageId === on.packageId ? { ...p, via: 'scan' as const, unscannedReason: null } : p))
+            setPicks(latest.current)
+          }
+          setSay({ tone: 'ok', text: on.via === 'scan' ? `${on.code} is already scanned.` : `${on.code} checked: the box is here.` })
+          return { ok: true, packageId: on.packageId, code: on.code, lineId: on.lineId, qty: num(on.qty), max: on.max, unit: on.unit, item: on.item, store: on.store, onFloor: on.onFloor }
+        }
+      }
       setBusy(true)
       try {
         const picked = latest.current.map((p) => ({ packageId: p.packageId, lineId: p.lineId, qty: num(p.qty) }))

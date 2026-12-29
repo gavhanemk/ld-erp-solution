@@ -485,7 +485,14 @@ export function IssueChoose({
   const goingOut = (
     <div data-going-out>
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h4 className="font-semibold text-foreground">Going out</h4>
+        <h4 className="flex items-center gap-2 font-semibold text-foreground">
+          Going out
+          {mine.length > 0 && (
+            <span className={`badge ${mine.every((p) => p.via === 'scan') ? 'badge-success' : 'badge-neutral'}`} data-scanned-count>
+              {mine.filter((p) => p.via === 'scan').length} of {mine.length} scanned
+            </span>
+          )}
+        </h4>
         <span className={`text-sm font-semibold tabular-nums ${full ? 'text-emerald-600' : 'text-foreground'}`} data-going-total>
           {fmt(e)} of {fmt(r.owed)} {r.unit}
           {full ? (
@@ -514,6 +521,11 @@ export function IssueChoose({
                   </span>
                   <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                     {viaTag(p)}
+                    {p.via !== 'scan' && (
+                      <span className="text-primary flex items-center gap-0.5" title="Scan its sticker to check the box is here">
+                        <ScanLine size={11} /> scan to check
+                      </span>
+                    )}
                     {p.fifoReason && <span title={p.fifoReason}>Newer, allowed: {p.fifoReason}</span>}
                     {listed.find((x) => x.id === p.packageId)?.rack ? (
                       <span className="text-foreground flex items-center gap-0.5 font-medium">

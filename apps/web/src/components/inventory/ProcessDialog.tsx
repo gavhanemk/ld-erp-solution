@@ -1322,7 +1322,13 @@ export function ProcessDialog({
       <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5" data-collect-bar>
         <span className="text-foreground flex items-center gap-1.5 font-medium">
           <Package size={15} className="text-primary" /> To collect: {collectN} {collectN === 1 ? 'box' : 'boxes'} · {materials(going.length)}
+          {collect.stickers.length > 0 && (
+            <span className={`badge ${cart.picks.filter((p) => p.via === 'scan').length >= collect.stickers.length ? 'badge-success' : 'badge-neutral'}`}>
+              {cart.picks.filter((p) => p.via === 'scan' && collect.stickers.some((s) => s.packageId === p.packageId)).length} scanned
+            </span>
+          )}
         </span>
+        <span className="text-muted-foreground">Scan each box here, or</span>
         <button
           type="button"
           className="btn-secondary h-8 px-3 text-xs"
