@@ -680,7 +680,10 @@ export function CountSheet({
     </th>
   )
   const td = 'border-border/50 border-b border-r px-1.5 py-1 align-middle'
-  const cellInput = 'h-7 w-full rounded-none border-0 bg-transparent px-1.5 text-right text-sm tabular-nums outline-none ring-inset focus:bg-card focus:ring-2 focus:ring-primary/70'
+  // A faint box even when empty and unfocused (29 Dec 2026, the owner: couldn't tell an editable cell
+  // from a locked one) — Colour/Size/Unit stay plain text; only what you can type into gets a box.
+  const cellInput =
+    'h-7 w-full rounded border border-border/50 bg-card/60 px-1.5 text-right text-sm tabular-nums outline-none ring-inset focus:bg-card focus:ring-2 focus:ring-primary/70 disabled:border-transparent disabled:bg-transparent'
   const colCount = noRates ? 9 : 11
 
   return (
