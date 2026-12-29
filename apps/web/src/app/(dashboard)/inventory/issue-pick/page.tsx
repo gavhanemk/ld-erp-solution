@@ -218,7 +218,7 @@ export default function IssuePickPage() {
 
       {list && (
         <>
-          <div className="rounded-xl border border-primary/40 bg-card p-3">
+          <div className="rounded-xl border border-primary/40 bg-card p-4">
             <p className="mb-2 flex items-center gap-1.5 text-sm font-medium text-foreground">
               <ScanLine size={16} className="text-primary" /> Scan a sticker to check its box
             </p>
@@ -265,16 +265,18 @@ export default function IssuePickPage() {
                       <CheckCheck size={16} />
                     </span>
                     <span className="min-w-0 flex-1 text-sm font-semibold text-emerald-600">All {rs.length} boxes collected</span>
-                    <button type="button" className="text-primary shrink-0 text-xs font-medium hover:underline" onClick={() => setOpened((x) => new Set([...x, lineId]))}>
-                      Show boxes
-                    </button>
-                    <button
-                      type="button"
-                      className="text-muted-foreground shrink-0 text-xs hover:underline"
-                      onClick={() => setMarks((x) => Object.fromEntries(Object.entries(x).filter(([k]) => !rs.some((r) => r.key === k))))}
-                    >
-                      Undo all
-                    </button>
+                    <span className="flex shrink-0 items-center gap-3 whitespace-nowrap">
+                      <button type="button" className="text-xs font-medium text-primary hover:underline" onClick={() => setOpened((x) => new Set([...x, lineId]))}>
+                        Show boxes
+                      </button>
+                      <button
+                        type="button"
+                        className="text-xs text-muted-foreground hover:underline"
+                        onClick={() => setMarks((x) => Object.fromEntries(Object.entries(x).filter(([k]) => !rs.some((r) => r.key === k))))}
+                      >
+                        Undo all
+                      </button>
+                    </span>
                   </div>
                 ) : (
                 <ul className="divide-y divide-border">
@@ -289,9 +291,6 @@ export default function IssuePickPage() {
                         <span className="min-w-0 flex-1">
                           <span className="block truncate font-semibold text-foreground">{r.kind === 'sticker' ? ownNumber(r.code, l?.item.code ?? '') : 'No sticker'}</span>
                           <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-                            <span className="text-foreground font-medium tabular-nums">
-                              {fmt(r.qty)} {unit}
-                            </span>
                             {rack && (
                               <span className="flex items-center gap-0.5">
                                 <MapPin size={11} /> Rack {rack}
@@ -302,20 +301,27 @@ export default function IssuePickPage() {
                             {m?.by === 'hand' && <span className="warn-text">By hand{m.reason ? `: ${m.reason}` : ''}</span>}
                           </span>
                         </span>
-                        {!m ? (
-                          <button
-                            type="button"
-                            className="btn-secondary h-9 shrink-0 px-3 text-xs"
-                            onClick={() => (r.kind === 'typed' ? setMarks((x) => ({ ...x, [r.key]: { by: 'collected' } })) : setHand({ key: r.key, code: r.code, needsWhy: !quantityItem }))}
-                            data-pick-hand={r.code || r.key}
-                          >
-                            {r.kind === 'typed' ? 'Collected' : "Can't scan"}
-                          </button>
-                        ) : (
-                          <button type="button" className="text-muted-foreground shrink-0 text-xs hover:underline" onClick={() => setMarks((x) => Object.fromEntries(Object.entries(x).filter(([k]) => k !== r.key)))}>
-                            Undo
-                          </button>
-                        )}
+                        {/* Its own column, right-aligned, so figures line up down the list instead of trailing the name at whatever width it happens to be. */}
+                        <span className="w-16 shrink-0 text-right text-sm font-medium tabular-nums text-foreground sm:w-20">
+                          {fmt(r.qty)} <span className="text-xs font-normal text-muted-foreground">{unit}</span>
+                        </span>
+                        {/* Another fixed column: the action ends at the same edge on every row, whether it says "Undo" or "Can't scan". */}
+                        <span className="flex w-20 shrink-0 justify-end sm:w-24">
+                          {!m ? (
+                            <button
+                              type="button"
+                              className="btn-secondary h-9 px-2.5 text-xs"
+                              onClick={() => (r.kind === 'typed' ? setMarks((x) => ({ ...x, [r.key]: { by: 'collected' } })) : setHand({ key: r.key, code: r.code, needsWhy: !quantityItem }))}
+                              data-pick-hand={r.code || r.key}
+                            >
+                              {r.kind === 'typed' ? 'Collected' : "Can't scan"}
+                            </button>
+                          ) : (
+                            <button type="button" className="text-xs text-muted-foreground hover:underline" onClick={() => setMarks((x) => Object.fromEntries(Object.entries(x).filter(([k]) => k !== r.key)))}>
+                              Undo
+                            </button>
+                          )}
+                        </span>
                       </li>
                     )
                   })}
