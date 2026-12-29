@@ -1339,7 +1339,11 @@ export function ProcessDialog({
           type="button"
           className="btn-secondary h-8 px-3 text-xs"
           onClick={() => {
-            const packed = packPickList(collect, (id) => cart.picks.find((p) => p.packageId === id)?.code ?? '')
+            const packed = packPickList(
+              collect,
+              (id) => cart.picks.find((p) => p.packageId === id)?.code ?? '',
+              (lineId) => mr.lines.find((l) => l.id === lineId)?.item.code ?? '',
+            )
             const stickers = collect.stickers.flatMap((s) => {
               const p = cart.picks.find((x) => x.packageId === s.packageId)
               return p ? [{ code: p.code, number: p.code.match(/\d{4}-\d{5}$/)?.[0] ?? p.code, item: p.item.trim(), qty: s.qty, unit: p.unit, scanned: p.via === 'scan' }] : []

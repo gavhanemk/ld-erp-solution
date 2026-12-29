@@ -78,7 +78,7 @@ export function IssuePhoneQr({
       icon={Smartphone}
       title="Issue from the phone"
       subtitle={`${mrNumber} · ${packages} ${packages === 1 ? 'package' : 'packages'} · ${materials} ${materials === 1 ? 'material' : 'materials'}`}
-      width="max-w-md"
+      width="max-w-xl"
       layer="z-[60]"
       primary={null}
       primaryInHeader={false}
@@ -103,8 +103,8 @@ export function IssuePhoneQr({
         </p>
       ) : (
         <div className="space-y-5">
-          <div className="mx-auto w-64 rounded-xl border border-border bg-white p-3" data-phone-qr>
-            <QrCode text={url} margin={2} />
+          <div className="mx-auto w-fit max-w-full rounded-xl border border-border bg-white p-2" data-phone-qr>
+            <QrCode text={url} forScreen={480} />
           </div>
           <ol className="space-y-3">
             {step(<Smartphone size={15} />, 'Scan this with the store phone')}

@@ -7,7 +7,7 @@ import { api, ApiError } from '@/lib/api'
 import { newRequestId } from '@/lib/utils'
 import { Scanner } from '@/components/packages/Scanner'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
-import { unpackPickList, type PickList } from '@/components/inventory/issuePickLink'
+import { codeFrom, unpackPickList, type PickList } from '@/components/inventory/issuePickLink'
 
 /*
  * The issue QR's page on the store phone (29 Dec 2026, the owner: "the phone displays all selected materials, their
@@ -31,6 +31,9 @@ const ownNumber = (code: string, itemCode: string) => (code.startsWith(`${itemCo
 
 export default function IssuePickPage() {
   const [mrId, setMrId] = useState<string | null>(null)
+  /** The list as the link has it: each sticker by its own number. */
+  const [raw, setRaw] = useState<PickList | null>(null)
+  /** …and with each code made whole from its material's item, once the requisition is read. */
   const [list, setList] = useState<PickList | null>(null)
   const [mr, setMr] = useState<MrDetail | null>(null)
   const [byQuantity, setByQuantity] = useState<Set<string>>(new Set())
@@ -45,43 +48,44 @@ export default function IssuePickPage() {
   const requestId = useRef(newRequestId())
 
   useEffect(() => {
-    const q = new URLSearchParams(window.location.search)
-    const id = q.get('mr')
-    const unpacked = unpackPickList(q.get('d') ?? '')
-    if (!id || !unpacked) {
+    const unpacked = unpackPickList(window.location.search)
+    if (!unpacked) {
       setProblem('This link is not complete. Scan the QR on the desk again.')
       return
     }
-    setMrId(id)
-    setList(unpacked)
+    setMrId(unpacked.mrId)
+    setRaw(unpacked)
   }, [])
 
   // The requisition, which items go by scanning, and each sticker's rack (the slip's own preview: nothing is issued).
   useEffect(() => {
-    if (!mrId || !list) return
+    if (!mrId || !raw) return
     void (async () => {
       try {
         const [m, f] = await Promise.all([
           api.get<{ data: MrDetail }>(`/inventory/requisitions/${mrId}`),
           api.get<{ data: { stickers?: { byQuantity?: string[] } } }>(`/inventory/requisitions/${mrId}/fulfil`),
         ])
+        const itemCodeOf = (lineId: string) => m.data.lines.find((l) => l.id === lineId)?.item.code ?? ''
+        const whole = { ...raw, stickers: raw.stickers.map((s) => ({ ...s, code: codeFrom(s.code, itemCodeOf(s.lineId)) })) }
         setMr(m.data)
+        setList(whole)
         setByQuantity(new Set(f.data.stickers?.byQuantity ?? []))
         const pv = await api.post<{ data: { pickList?: Array<{ code: string; rack?: string | null }> } }>(`/inventory/requisitions/${mrId}/issue-all/preview`, {
-          stickers: list.stickers.map(({ code: _c, ...s }) => s),
-          lines: list.lines,
+          stickers: whole.stickers,
+          lines: whole.lines,
         })
         setRacks(Object.fromEntries((pv.data.pickList ?? []).map((p) => [p.code, p.rack ?? null])))
       } catch (e) {
         setProblem(e instanceof ApiError ? e.message : 'Could not read this issue. Check the connection and scan the QR again.')
       }
     })()
-  }, [mrId, list])
+  }, [mrId, raw])
 
   const lineOf = (lineId: string) => mr?.lines.find((l) => l.id === lineId)
   const rows = useMemo(() => {
     if (!list) return []
-    const s = list.stickers.map((x) => ({ key: x.packageId, kind: 'sticker' as const, lineId: x.lineId, code: x.code, qty: x.qty }))
+    const s = list.stickers.map((x) => ({ key: x.code, kind: 'sticker' as const, lineId: x.lineId, code: x.code, qty: x.qty }))
     const t = list.lines.map((x, i) => ({ key: `t:${i}`, kind: 'typed' as const, lineId: x.lineId, code: '', qty: x.issueQty }))
     return [...s, ...t]
   }, [list])
@@ -112,16 +116,16 @@ export default function IssuePickPage() {
       const res = await api.post<{ message?: string; data?: { issued?: Array<{ newSticker: { id: string } | null }> } }>(`/inventory/requisitions/${mrId}/issue-all`, {
         requestId: requestId.current,
         stickers: list.stickers.map((s) => {
-          const m = marks[s.packageId]
+          const m = marks[s.code]
           // Scanned on the phone is a real scan; ticked by hand goes as without scanning, with its reason.
           const byHand = m?.by === 'hand'
           return {
-            packageId: s.packageId,
+            code: s.code,
             lineId: s.lineId,
             qty: s.qty,
             fifoReason: s.fifoReason,
             toContractorId: s.toContractorId,
-            ...(byHand ? { unscanned: true, unscannedReason: (m as { reason: string }).reason || s.unscannedReason || null } : {}),
+            ...(byHand ? { unscanned: true, unscannedReason: (m as { reason: string }).reason || null } : {}),
           }
         }),
         lines: list.lines,
@@ -277,7 +281,8 @@ export default function IssuePickPage() {
           minLength={3}
           placeholder="Sticker torn, will not scan…"
           onConfirm={(reason) => {
-            setMarks((m) => ({ ...m, [hand.key]: { by: 'hand', reason } }))
+            // The issue keeps up to 200 letters of a reason, as the desk's box does.
+            setMarks((m) => ({ ...m, [hand.key]: { by: 'hand', reason: reason.trim().slice(0, 200) } }))
             setHand(null)
           }}
           onCancel={() => setHand(null)}

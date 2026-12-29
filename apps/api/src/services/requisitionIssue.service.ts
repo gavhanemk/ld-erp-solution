@@ -223,6 +223,18 @@ export async function issueFromPackage(tx: Db, packageId: string, input: Package
 
 export type IssueAllInput = Pick<z.infer<typeof issueAllSchema>, 'stickers' | 'lines'>
 
+/** Each sticker by its id: one named by its code instead (the phone's issue QR carries codes) is looked up. */
+async function withIds(tx: Db, stickers: IssueAllInput['stickers']) {
+  const codes = [...new Set(stickers.filter((s) => !s.packageId && s.code).map((s) => s.code!))]
+  const found = codes.length ? await tx.stockPackage.findMany({ where: { code: { in: codes } }, select: { id: true, code: true } }) : []
+  const idOf = new Map(found.map((p) => [p.code, p.id]))
+  return stickers.map((s) => {
+    const packageId = s.packageId ?? idOf.get(s.code ?? '')
+    if (!packageId) throw new AppError(`No sticker with the code ${s.code ?? '(none)'}. Scan the QR on the desk again.`, 404, 'NOT_FOUND')
+    return { ...s, packageId }
+  })
+}
+
 /**
  * The requisition window's one issue (26 Dec 2026, the owner: "scan, then
  * confirm once"): every sticker on the list through the same rules as a scan,
@@ -230,7 +242,8 @@ export type IssueAllInput = Pick<z.infer<typeof issueAllSchema>, 'stickers' | 'l
  * a typed quantity for an item issued by sticker. Inside the caller's
  * transaction, so one refusal leaves nothing issued.
  */
-export async function issueAll(tx: Db, mrId: string, body: IssueAllInput, user: AuthRequest['user']) {
+export async function issueAll(tx: Db, mrId: string, input: IssueAllInput, user: AuthRequest['user']) {
+  const body = { ...input, stickers: await withIds(tx, input.stickers) }
   const ids = body.stickers.map((s) => s.packageId)
   const twice = ids.find((id, i) => ids.indexOf(id) !== i)
   if (twice) {

@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import QRCode from 'qrcode'
 import { isTestSite } from '@/lib/site'
 
@@ -16,15 +16,28 @@ export function QrCode({
   size = '100%',
   className,
   margin = 1,
+  forScreen,
 }: {
   text: string
   size?: string
   className?: string
   /** The white border, in squares of the code: 1 for a small label, more where there is room (a reader finds it sooner). */
   margin?: number
+  /**
+   * Only ever shown on a screen for a phone to read off it, never printed (the issue QR, 29 Dec 2026 audit): no TEST
+   * mark across it, the standard border of four squares, and each square a whole number of the screen's pixels, as
+   * big as fits this many pixels across — a long link's squares drawn 3.4 pixels wide came out 3 and 4 by turns,
+   * and a reader lost its grid.
+   */
+  forScreen?: number
 }) {
   // A sticker made outside live says TEST across the middle of its QR (24 Dec 2026); error correction H scans through it.
-  const test = isTestSite()
+  const test = isTestSite() && !forScreen
+  // The screen's pixels to a CSS pixel (1.25 on a laptop at 125%), so a square is whole device pixels.
+  const [dpr, setDpr] = useState(1)
+  useEffect(() => {
+    if (forScreen) setDpr(window.devicePixelRatio || 1)
+  }, [forScreen])
   const path = useMemo(() => {
     const qr = QRCode.create(text, { errorCorrectionLevel: test ? 'H' : 'M' })
     const n = qr.modules.size
@@ -39,11 +52,13 @@ export function QrCode({
   const pill = { w: path.n * 0.5, h: path.n * 0.2 }
 
   // A quiet border on every side: one module by default, enough for a scanner, little enough for a 25 mm label.
-  const m = margin
+  const m = forScreen ? Math.max(margin, 4) : margin
+  const cells = path.n + 2 * m
+  const side = forScreen ? `${(Math.max(1, Math.floor((forScreen * dpr) / cells)) * cells) / dpr}px` : size
   return (
     <svg
-      viewBox={`${-m} ${-m} ${path.n + 2 * m} ${path.n + 2 * m}`}
-      style={{ width: size, height: size, display: 'block' }}
+      viewBox={`${-m} ${-m} ${cells} ${cells}`}
+      style={{ width: side, height: side, display: 'block', ...(forScreen ? { maxWidth: '100%', margin: '0 auto' } : {}) }}
       className={className}
       shapeRendering="crispEdges"
       role="img"

@@ -371,7 +371,9 @@ export const issueAllSchema = z
     stickers: z
       .array(
         z.object({
-          packageId: z.string().min(1),
+          packageId: z.string().min(1).optional(),
+          /** Or the sticker's code, in place of its id: the phone's issue QR carries codes, to stay small enough to read off a screen. */
+          code: z.string().trim().min(1).max(100).optional(),
           lineId: z.string().min(1),
           qty: z.number({ invalid_type_error: 'Quantity has to be a number' }).positive('Each sticker needs a quantity above nothing'),
           /** The store manager's reason for a newer sticker before an older one. */
@@ -382,7 +384,7 @@ export const issueAllSchema = z
           unscanned: z.boolean().optional(),
           /** Why, for an item whose category is issued by scanning each sticker. */
           unscannedReason: z.string().trim().max(200).nullish(),
-        }),
+        }).refine((s) => !!s.packageId || !!s.code, { message: 'Each sticker needs its code.' }),
       )
       .max(200)
       .default([]),
