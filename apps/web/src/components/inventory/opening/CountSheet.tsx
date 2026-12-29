@@ -9,7 +9,7 @@ import { StepInput } from '@/components/ui/StepInput'
 import { ColourDot } from '@/components/ui/PickPanel'
 import { MultiFilter } from '@/components/ui/MultiFilter'
 import { Section } from '@/components/purchase/Section'
-import { packWord, splitEvenly } from '@/components/packages/packageTypes'
+import { packLabel, packWord, splitEvenly } from '@/components/packages/packageTypes'
 
 /**
  * What this panel calls one package, for a given item (29 Dec 2026, the owner: "keep UOM flexible for
@@ -1258,64 +1258,77 @@ export function CountSheet({
                                     </div>
                                   )
                                 })()}
-                                <div className="space-y-1.5">
-                                  {row.rolls.map((r, i) => {
-                                    // Our own number, read before saving (29 Dec 2026, the owner: "we don't have our own
-                                    // separate lot no to add manually" — shown, not typed, so it can be written on the
-                                    // roll straight away). The lot is one for the whole item; the roll no. is its own
-                                    // place under it, the same shape as Job Work In's (OPLOT-2627-00021-01-02).
-                                    const lotNo = lotPreview.lotOf[it.id] ?? ''
-                                    const rollNo = lotNo ? `${lotNo}-${String(i + 1).padStart(2, '0')}` : ''
-                                    return (
-                                    <div key={r.key} className="grid grid-cols-[1.5rem_minmax(0,1fr)_minmax(0,1fr)_8rem_2rem] items-center gap-2">
-                                      <span className="text-muted-foreground text-center text-[11px] tabular-nums" aria-hidden title={`${packWord(it.packType)} ${i + 1} of this item`}>
-                                        {i + 1}
-                                      </span>
-                                      <input
-                                        className="form-input text-muted-foreground h-8 cursor-default select-all py-1 font-mono text-[11px]"
-                                        value={lotNo}
-                                        readOnly
-                                        placeholder="Save to get its lot no."
-                                        title={`Given automatically when saved; select and copy to write it on the ${packOne(it.packType)} now`}
-                                        aria-label={`${it.code} ${packOne(it.packType)} ${i + 1}: its lot number`}
-                                      />
-                                      <input
-                                        className="form-input text-muted-foreground h-8 cursor-default select-all py-1 font-mono text-[11px]"
-                                        value={rollNo}
-                                        readOnly
-                                        placeholder="Save to get its roll no."
-                                        title={`Given automatically when saved; select and copy to write it on the ${packOne(it.packType)} now`}
-                                        aria-label={`${it.code} ${packOne(it.packType)} ${i + 1}: its roll number`}
-                                      />
-                                      <StepInput
-                                        decimals
-                                        step={1}
-                                        wheel={false}
-                                        className="form-input h-8 py-1 text-right text-xs tabular-nums"
-                                        value={r.metres}
-                                        placeholder={it.unit || 'mtr'}
-                                        aria-label={`${it.code} ${packOne(it.packType)} ${i + 1} ${it.unit || 'quantity'}`}
-                                        onValueChange={(v) => setRow(row.itemId, { rolls: row.rolls.map((x) => (x.key === r.key ? { ...x, metres: v } : x)) }, `${r.key}:m`)}
-                                        onPaste={(e) => {
-                                          const text = e.clipboardData.getData('text')
-                                          if (!/[\r\n]/.test(text)) return
-                                          e.preventDefault()
-                                          const values = text
-                                            .replace(/\r/g, '')
-                                            .split('\n')
-                                            .map((v) => v.split('\t')[0].trim().replace(/,/g, ''))
-                                            .filter(Boolean)
-                                          const rest = row.rolls.slice(i)
-                                          const filled = values.map((v, k) => (rest[k] ? { ...rest[k], metres: v } : { key: rollKey(), lot: '', roll: '', metres: v }))
-                                          setRow(row.itemId, { qty: '', rolls: [...row.rolls.slice(0, i), ...filled, ...rest.slice(values.length)] })
-                                        }}
-                                      />
-                                      <button type="button" className="btn-ghost text-muted-foreground p-1" aria-label={`Remove ${packOne(it.packType)} ${i + 1}`} onClick={() => setRow(row.itemId, { rolls: row.rolls.filter((x) => x.key !== r.key) })}>
-                                        <X size={13} />
-                                      </button>
-                                    </div>
-                                    )
-                                  })}
+                                <div className="border-border max-h-64 overflow-y-auto rounded-lg border">
+                                  <table className="subtable w-full">
+                                    <thead className="bg-secondary sticky top-0">
+                                      <tr>
+                                        <th className="w-10 text-center">#</th>
+                                        <th>Lot No</th>
+                                        <th>{packLabel(it.packType ?? 'OTHER')} No</th>
+                                        <th className="text-right">Qty ({it.unit || 'quantity'})</th>
+                                        <th className="w-8" />
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {row.rolls.map((r, i) => {
+                                        // Our own number, read before saving (29 Dec 2026, the owner: "we don't have our
+                                        // own separate lot no to add manually" — shown, not typed, so it can be written
+                                        // on the package straight away). The lot is one for the whole item; its own
+                                        // number under it, the same shape as Job Work In's (OPLOT-2627-00021-01-02).
+                                        const lotNo = lotPreview.lotOf[it.id] ?? ''
+                                        const rollNo = lotNo ? `${lotNo}-${String(i + 1).padStart(2, '0')}` : ''
+                                        return (
+                                          <tr key={r.key}>
+                                            <td className="text-muted-foreground text-center tabular-nums" title={`${packWord(it.packType)} ${i + 1} of this item`}>
+                                              {i + 1}
+                                            </td>
+                                            <td
+                                              className="text-muted-foreground max-w-0 truncate font-mono"
+                                              title={lotNo ? `${lotNo} — given automatically when saved; select and copy to write it on the ${packOne(it.packType)} now` : 'Given automatically when saved'}
+                                            >
+                                              {lotNo || <span className="italic">given on save</span>}
+                                            </td>
+                                            <td
+                                              className="text-muted-foreground max-w-0 truncate font-mono"
+                                              title={rollNo ? `${rollNo} — given automatically when saved; select and copy to write it on the ${packOne(it.packType)} now` : 'Given automatically when saved'}
+                                            >
+                                              {rollNo || <span className="italic">given on save</span>}
+                                            </td>
+                                            <td className="p-0">
+                                              <StepInput
+                                                decimals
+                                                step={1}
+                                                wheel={false}
+                                                className="form-input h-8 w-full rounded-none border-0 bg-transparent py-1 text-right text-xs tabular-nums"
+                                                value={r.metres}
+                                                placeholder={it.unit || 'mtr'}
+                                                aria-label={`${it.code} ${packOne(it.packType)} ${i + 1} ${it.unit || 'quantity'}`}
+                                                onValueChange={(v) => setRow(row.itemId, { rolls: row.rolls.map((x) => (x.key === r.key ? { ...x, metres: v } : x)) }, `${r.key}:m`)}
+                                                onPaste={(e) => {
+                                                  const text = e.clipboardData.getData('text')
+                                                  if (!/[\r\n]/.test(text)) return
+                                                  e.preventDefault()
+                                                  const values = text
+                                                    .replace(/\r/g, '')
+                                                    .split('\n')
+                                                    .map((v) => v.split('\t')[0].trim().replace(/,/g, ''))
+                                                    .filter(Boolean)
+                                                  const rest = row.rolls.slice(i)
+                                                  const filled = values.map((v, k) => (rest[k] ? { ...rest[k], metres: v } : { key: rollKey(), lot: '', roll: '', metres: v }))
+                                                  setRow(row.itemId, { qty: '', rolls: [...row.rolls.slice(0, i), ...filled, ...rest.slice(values.length)] })
+                                                }}
+                                              />
+                                            </td>
+                                            <td className="p-0 text-center">
+                                              <button type="button" className="btn-ghost text-muted-foreground p-1" aria-label={`Remove ${packOne(it.packType)} ${i + 1}`} onClick={() => setRow(row.itemId, { rolls: row.rolls.filter((x) => x.key !== r.key) })}>
+                                                <X size={13} />
+                                              </button>
+                                            </td>
+                                          </tr>
+                                        )
+                                      })}
+                                    </tbody>
+                                  </table>
                                 </div>
                                 <button
                                   type="button"
