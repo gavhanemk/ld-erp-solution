@@ -185,7 +185,7 @@ export function sheetLines(
 }
 
 /** A file from the API with the sign-in token, handed to the browser to save. */
-async function download(path: string, body?: unknown) {
+export async function download(path: string, body?: unknown) {
   const base = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:5000/api'
   const res = await fetch(`${base}${path}`, {
     method: body ? 'POST' : 'GET',
@@ -685,6 +685,7 @@ export function CountSheet({
           items={allItems}
           categories={categories}
           onSheet={onSheet}
+          storeId={storeId}
           onClose={() => setAdding(false)}
           onAdd={(codes) => {
             const before = latest.current.rows.length

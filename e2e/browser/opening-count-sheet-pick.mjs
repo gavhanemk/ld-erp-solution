@@ -99,7 +99,15 @@ try {
   const bAfterUntick = await rowB.locator('button[role="checkbox"]').getAttribute('aria-checked')
   check('clicking "Untick all" unticks only what is shown (A and B both off)', aAfterUntick === 'false' && bAfterUntick === 'false', { aAfterUntick, bAfterUntick })
 
-  // Narrow the search to just item A: with only one eligible item left, the button hides.
+  // ── Task 2: a direct "blank sheet for this category" download. Clear the search first: the category
+  // itself (not this run's two fixtures alone) must have more than a few items for the button to show. ──
+  await dialog.locator('input[aria-label="Find an item"]').fill('')
+  const downloadBtn = dialog.locator('[data-download-category]')
+  check('a category tab offers "Download a blank sheet" when it has more than a few items', await visible(downloadBtn))
+  const [dl] = await Promise.all([page.waitForEvent('download'), downloadBtn.click()])
+  check('clicking it downloads an xlsx without ticking anything first', /^Opening stock count sheet \d{4}-\d{2}-\d{2}\.xlsx$/.test(dl.suggestedFilename()), dl.suggestedFilename())
+
+  // Narrow the search to just item A: with only one eligible item left, the "Tick all" button hides.
   await dialog.locator('input[aria-label="Find an item"]').fill(itemA.body?.data?.code ?? '')
   check('searching to one item hides the button when nothing else is left to tick', !(await tickAll.first().isVisible().catch(() => false)))
 

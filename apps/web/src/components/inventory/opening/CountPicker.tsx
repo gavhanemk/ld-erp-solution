@@ -5,7 +5,7 @@ import { Check, Loader2, Lock, PackagePlus, Plus, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { ColourPicker } from '@/components/sales/ColourPicker'
-import type { CountItem } from './CountSheet'
+import { download, type CountItem } from './CountSheet'
 
 /*
  * Add items to the count sheet (26 Dec 2026, the owner: "I don't need all", then "a clean UI like spreadsheets"): a
@@ -97,6 +97,7 @@ export function CountPickerDialog({
   onSheet,
   onAdd,
   onClose,
+  storeId,
 }: {
   /** Every raw-material stock code; null while it is read. */
   items: CountItem[] | null
@@ -106,6 +107,8 @@ export function CountPickerDialog({
   /** The stock codes picked, to come in as rows. */
   onAdd: (codes: CountItem[]) => void
   onClose: () => void
+  /** The entry's store, for the blank sheet's own "Store" column. */
+  storeId: string
 }) {
   const [find, setFind] = useState('')
   const [cat, setCat] = useState<string>('')
@@ -147,6 +150,7 @@ export function CountPickerDialog({
     if (codes.length) onAdd(codes)
   }
   const countIn = (id: string) => groups.filter((g) => g.categoryId === id && (!boughtOnly || g.bought)).length
+  const catCount = cat ? countIn(cat) : groups.filter((g) => !boughtOnly || g.bought).length
 
   return (
     <FormFrame
@@ -204,6 +208,17 @@ export function CountPickerDialog({
             <button type="button" className="btn-secondary h-7 px-2 py-0 text-xs" onClick={() => setPicked((m) => toggleAllPicked(shown, m))} data-tick-all>
               {allOn ? 'Untick' : 'Tick'} all {eligible.length}
               {find.trim() ? ' matching' : ''}
+            </button>
+          )}
+          {catCount > 3 && (
+            <button
+              type="button"
+              className="btn-ghost h-7 px-2 py-0 text-xs"
+              title="A blank sheet of this category's items, to fill in Excel and upload"
+              onClick={() => void download(`/inventory/opening-stock/count-sheet?categoryIds=${cat}&storeId=${storeId ?? ''}`)}
+              data-download-category
+            >
+              Download a blank sheet
             </button>
           )}
         </div>
