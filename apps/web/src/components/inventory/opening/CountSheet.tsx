@@ -12,14 +12,13 @@ import { Section } from '@/components/purchase/Section'
 import { packWord, splitEvenly } from '@/components/packages/packageTypes'
 
 /**
- * What this panel calls one package (29 Dec 2026, the owner: "keep UOM flexible for all items" — don't
- * write "roll" into the panel's own words, say it through the one place that decides the noun). Every
- * caller today is a fabric row, always packed as rolls; a later item of another pack type would only
- * need this to follow it, not every string below rewritten.
+ * What this panel calls one package, for a given item (29 Dec 2026, the owner: "keep UOM flexible for
+ * all items" — don't write "roll" into the panel's own words, say it through the one place that
+ * decides the noun, against the item's OWN pack type (its category's "Kept as labelled packages"
+ * setting, the same rule Purchase GRN and Job Work In already read) rather than a fixed word).
  */
-const PANEL_PACK_TYPE = 'ROLL'
-const packOne = () => packWord(PANEL_PACK_TYPE).toLowerCase()
-const packMany = () => packWord(PANEL_PACK_TYPE, true).toLowerCase()
+const packOne = (type: string | null) => packWord(type).toLowerCase()
+const packMany = (type: string | null) => packWord(type, true).toLowerCase()
 import { CountPickerDialog } from './CountPicker'
 
 /*
@@ -53,6 +52,12 @@ export interface CountItem {
   categoryId: string
   category: string
   fabric: boolean
+  /** Whether it is kept in packages at all (its category's own setting, read via /masters/item-categories —
+      the same rule Purchase GRN and Job Work In already use), what it is packed in, and in what unit. */
+  tracked: boolean
+  packType: string | null
+  packUnit: string | null
+  perPack: number | null
   standardRate: number | null
   lastRate: number | null
   lastAt: string | null
@@ -144,7 +149,7 @@ export function rowErrors(row: SheetRow, it: CountItem | undefined): string[] {
   // not an error to shout the moment it exists (29 Dec 2026, the owner: added 2 rows, saw two red lines
   // before typing anything). One actually typed and wrong still says so right away, same as Qty.
   for (const r of row.rolls) {
-    if (!blank(r.metres) && (Number.isNaN(n(r.metres)) || !(n(r.metres) > 0))) out.push(`A ${packOne()} needs its ${it.unit || 'quantity'}: "${r.metres}" is not one.`)
+    if (!blank(r.metres) && (Number.isNaN(n(r.metres)) || !(n(r.metres) > 0))) out.push(`A ${packOne(it.packType)} needs its ${it.unit || 'quantity'}: "${r.metres}" is not one.`)
   }
   if (!blank(row.rate) && (Number.isNaN(n(row.rate)) || n(row.rate) < 0)) out.push(`Rate "${row.rate}" is not a rate.`)
   if (row.adding && !row.addMore.trim()) out.push('Say why more is added to stock already counted.')
@@ -193,13 +198,13 @@ export function sheetLines(
       for (const [lot, rs] of lots) {
         const bad = rs.some((r) => blank(r.metres) || Number.isNaN(n(r.metres)) || !(n(r.metres) > 0))
         if (bad) {
-          rollProblems.push(`${it.code}${lot ? ` (lot ${lot})` : ''}: give every ${packOne()}'s ${it.unit || 'quantity'} before saving — one is still blank or not a number.`)
+          rollProblems.push(`${it.code}${lot ? ` (lot ${lot})` : ''}: give every ${packOne(it.packType)}'s ${it.unit || 'quantity'} before saving — one is still blank or not a number.`)
           continue
         }
         const metres = rs.map((r) => n(r.metres) || 0)
         const total = Math.round(metres.reduce((s, m) => s + m, 0) * 1000) / 1000
         value += total * (n(rate) || 0)
-        lines.push({ ...base, location, category: it.category, code: it.code, uom: it.unit, qty: total, rate, lot, pack: { type: 'ROLL', qtys: metres, refs: rs.map((r) => r.roll.trim() || null) }, ...more })
+        lines.push({ ...base, location, category: it.category, code: it.code, uom: it.unit, qty: total, rate, lot, pack: { type: it.packType ?? 'OTHER', qtys: metres, refs: rs.map((r) => r.roll.trim() || null) }, ...more })
         refs.push({ key: it.id, label: `${it.code}${lot ? ` lot ${lot}` : ''}` })
       }
       continue
@@ -374,7 +379,7 @@ export function CountSheet({
   const countedItemIds = useMemo(() => sheet.rows.filter((r) => rowQty(r) !== null).map((r) => r.itemId), [sheet.rows])
   const [lotPreview, setLotPreview] = useState<{ entryLot: string | null; lotOf: Record<string, string> }>({ entryLot: null, lotOf: {} })
   useEffect(() => {
-    if (!countedItemIds.some((id) => byId.get(id)?.fabric)) return
+    if (!countedItemIds.some((id) => byId.get(id)?.tracked)) return
     const timer = setTimeout(() => {
       api
         .get<{ data: { entryLot: string | null; lotOf: Record<string, string> } }>(
@@ -1116,17 +1121,19 @@ export function CountSheet({
                           <td className="border-border/50 border-b px-1 py-0.5">
                             <span className="flex items-center justify-end gap-0.5">
                               {/* Full opacity always, not just on hover (29 Dec 2026, the owner: "I didn't see anything" —
-                                this is how a fabric row is counted at all, not a housekeeping icon to fade out). */}
-                              {it.fabric && !locked && (
+                                this is how a packaged row is counted at all, not a housekeeping icon to fade out).
+                                Gated on the item's own "kept in packages" setting (its category's rule, the same
+                                one Purchase GRN and Job Work In read), not a fabric-only flag. */}
+                              {it.tracked && !locked && (
                                 <button
                                   type="button"
                                   tabIndex={-1}
                                   className="btn-secondary mr-1 h-6 gap-1 px-2 text-[11px]"
-                                  title={`Its ${packMany()}: lot, number and ${it.unit || 'quantity'}, each its own sticker`}
+                                  title={`Its ${packMany(it.packType)}: lot, number and ${it.unit || 'quantity'}, each its own sticker`}
                                   onClick={() => setOpenRolls((s) => (s.has(row.itemId) ? new Set([...s].filter((x) => x !== row.itemId)) : new Set(s).add(row.itemId)))}
                                   data-open-rolls={it.code}
                                 >
-                                  <Boxes size={12} /> {packWord(PANEL_PACK_TYPE, true)}
+                                  <Boxes size={12} /> {packWord(it.packType, true)}
                                   {row.rolls.length ? ` ${row.rolls.length}` : ''}
                                 </button>
                               )}
@@ -1186,16 +1193,17 @@ export function CountSheet({
                             </td>
                           </tr>
                         )}
-                        {it.fabric && rollsOpen && !locked && (
+                        {it.tracked && rollsOpen && !locked && (
                           <tr>
                             <td colSpan={colCount} className="border-border/50 border-b px-3 pb-3 pt-1">
                               <div className="bg-secondary/30 border-border ml-12 rounded-lg border p-2.5" data-rolls={it.code}>
                                 <p className="text-muted-foreground mb-2 text-[11px]">
-                                  {it.code}: one line per {packOne()}. Each {packOne()} gets its own sticker; paste a column of {it.unit || 'quantities'} to add many at once.
+                                  {it.code}: one line per {packOne(it.packType)}. Each {packOne(it.packType)} gets its own sticker; paste a column of {it.unit || 'quantities'} to add many at
+                                  once.
                                 </p>
                                 {lotPreview.lotOf[it.id] && (
                                   <p className="text-primary/80 mb-2 text-[11px]" data-lot-preview>
-                                    Will be counted as <span className="font-mono font-semibold">{lotPreview.lotOf[it.id]}</span> if saved now — write it on the {packOne()}.
+                                    Will be counted as <span className="font-mono font-semibold">{lotPreview.lotOf[it.id]}</span> if saved now — write it on the {packOne(it.packType)}.
                                   </p>
                                 )}
                                 {(() => {
@@ -1210,7 +1218,7 @@ export function CountSheet({
                                           </span>
                                         )}
                                         <label className="text-muted-foreground flex items-center gap-1.5" htmlFor={`${it.code}-split-count`}>
-                                          Into how many {packMany()}
+                                          Into how many {packMany(it.packType)}
                                           <StepInput
                                             id={`${it.code}-split-count`}
                                             className="form-input h-7 w-14 py-0 text-right text-xs"
@@ -1221,7 +1229,7 @@ export function CountSheet({
                                             }}
                                             min={0}
                                             max={1000}
-                                            aria-label={`${it.code}: into how many ${packMany()}`}
+                                            aria-label={`${it.code}: into how many ${packMany(it.packType)}`}
                                           />
                                         </label>
                                         <button
@@ -1235,7 +1243,7 @@ export function CountSheet({
                                         <button
                                           type="button"
                                           className="btn-secondary h-7 px-2 py-0 text-xs"
-                                          title={`Divides the total above evenly into this many ${packMany()}`}
+                                          title={`Divides the total above evenly into this many ${packMany(it.packType)}`}
                                           onClick={() => setSplitMsg((s) => ({ ...s, [row.itemId]: splitRollsEqually(row, it, Math.floor(count)) ?? '' }))}
                                           data-split-equally={it.code}
                                         >
@@ -1260,7 +1268,7 @@ export function CountSheet({
                                     const rollNo = lotNo ? `${lotNo}-${String(i + 1).padStart(2, '0')}` : ''
                                     return (
                                     <div key={r.key} className="grid grid-cols-[1.5rem_minmax(0,1fr)_minmax(0,1fr)_8rem_2rem] items-center gap-2">
-                                      <span className="text-muted-foreground text-center text-[11px] tabular-nums" aria-hidden title={`${packWord(PANEL_PACK_TYPE)} ${i + 1} of this item`}>
+                                      <span className="text-muted-foreground text-center text-[11px] tabular-nums" aria-hidden title={`${packWord(it.packType)} ${i + 1} of this item`}>
                                         {i + 1}
                                       </span>
                                       <input
@@ -1268,16 +1276,16 @@ export function CountSheet({
                                         value={lotNo}
                                         readOnly
                                         placeholder="Save to get its lot no."
-                                        title={`Given automatically when saved; select and copy to write it on the ${packOne()} now`}
-                                        aria-label={`${it.code} ${packOne()} ${i + 1}: its lot number`}
+                                        title={`Given automatically when saved; select and copy to write it on the ${packOne(it.packType)} now`}
+                                        aria-label={`${it.code} ${packOne(it.packType)} ${i + 1}: its lot number`}
                                       />
                                       <input
                                         className="form-input text-muted-foreground h-8 cursor-default select-all py-1 font-mono text-[11px]"
                                         value={rollNo}
                                         readOnly
                                         placeholder="Save to get its roll no."
-                                        title={`Given automatically when saved; select and copy to write it on the ${packOne()} now`}
-                                        aria-label={`${it.code} ${packOne()} ${i + 1}: its roll number`}
+                                        title={`Given automatically when saved; select and copy to write it on the ${packOne(it.packType)} now`}
+                                        aria-label={`${it.code} ${packOne(it.packType)} ${i + 1}: its roll number`}
                                       />
                                       <StepInput
                                         decimals
@@ -1286,7 +1294,7 @@ export function CountSheet({
                                         className="form-input h-8 py-1 text-right text-xs tabular-nums"
                                         value={r.metres}
                                         placeholder={it.unit || 'mtr'}
-                                        aria-label={`${it.code} ${packOne()} ${i + 1} ${it.unit || 'quantity'}`}
+                                        aria-label={`${it.code} ${packOne(it.packType)} ${i + 1} ${it.unit || 'quantity'}`}
                                         onValueChange={(v) => setRow(row.itemId, { rolls: row.rolls.map((x) => (x.key === r.key ? { ...x, metres: v } : x)) }, `${r.key}:m`)}
                                         onPaste={(e) => {
                                           const text = e.clipboardData.getData('text')
@@ -1302,7 +1310,7 @@ export function CountSheet({
                                           setRow(row.itemId, { qty: '', rolls: [...row.rolls.slice(0, i), ...filled, ...rest.slice(values.length)] })
                                         }}
                                       />
-                                      <button type="button" className="btn-ghost text-muted-foreground p-1" aria-label={`Remove ${packOne()} ${i + 1}`} onClick={() => setRow(row.itemId, { rolls: row.rolls.filter((x) => x.key !== r.key) })}>
+                                      <button type="button" className="btn-ghost text-muted-foreground p-1" aria-label={`Remove ${packOne(it.packType)} ${i + 1}`} onClick={() => setRow(row.itemId, { rolls: row.rolls.filter((x) => x.key !== r.key) })}>
                                         <X size={13} />
                                       </button>
                                     </div>
@@ -1314,7 +1322,7 @@ export function CountSheet({
                                   className="text-primary mt-2 flex items-center gap-1 text-xs font-medium hover:underline"
                                   onClick={() => setRow(row.itemId, { qty: '', rolls: [...row.rolls, { key: rollKey(), lot: '', roll: '', metres: '' }] })}
                                 >
-                                  <Plus size={12} /> Add a {packOne()}
+                                  <Plus size={12} /> Add a {packOne(it.packType)}
                                 </button>
                               </div>
                             </td>
