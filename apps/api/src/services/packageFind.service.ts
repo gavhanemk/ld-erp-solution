@@ -211,7 +211,7 @@ export async function demandByItemOwner(itemIds: string[]): Promise<Map<string, 
   const out = new Map<string, Demand[]>()
   if (!itemIds.length) return out
   const lines = await prisma.materialRequisitionLine.findMany({
-    where: { itemId: { in: itemIds }, mr: { status: 'APPROVED', closedAt: null } },
+    where: { itemId: { in: itemIds }, approval: 'APPROVED', mr: { status: 'APPROVED', closedAt: null } },
     select: {
       itemId: true,
       ownerCustomerId: true,

@@ -1,4 +1,5 @@
-import { assertQtyFitsUnits, assertRequisitionFitsUnits } from '../unitQuantity.service'
+import { assertQtyFitsUnits } from '../unitQuantity.service'
+import { approveRequisition, refuseRequisition } from '../requisition.service'
 import { prisma } from '@ld-erp/database'
 import { recordAudit } from '../../lib/audit'
 import { nextDocumentNumber } from '../../lib/docNumber'
@@ -1154,17 +1155,13 @@ async function findDocument(number: string) {
       before: mr,
       describe: `${mr.department.name}, ${mr.lines.length} item${mr.lines.length === 1 ? '' : 's'}`,
       decide: async (approve: boolean, userId: string, reason: string | null) => {
-        if (mr.status !== 'PENDING') {
-          throw new Error(`${mr.mrNumber} is already ${mr.status.toLowerCase()}.`)
-        }
-        // As on the requisitions screen: 2.1 cartons is refused, not approved.
-        if (approve) await assertRequisitionFitsUnits(prisma, mr.id)
-        return prisma.materialRequisition.update({
-          where: { id: mr.id },
-          data: approve
-            ? { status: 'APPROVED', approvedById: userId, approvedAt: new Date() }
-            : { status: 'REJECTED', approvedById: userId, approvedAt: new Date(), rejectionReason: reason },
+        // Every material still waiting, by the requisitions screen's own rules (29 Dec 2026: a status on each
+        // material). The assistant's gate has already refused a raiser approving their own.
+        const by = { id: userId, superAdmin: true }
+        await prisma.$transaction((tx) => (approve ? approveRequisition(tx, mr.id, {}, by) : refuseRequisition(tx, mr.id, reason ?? 'Refused through the assistant', by)), {
+          timeout: 30_000,
         })
+        return prisma.materialRequisition.findUniqueOrThrow({ where: { id: mr.id } })
       },
     }
   }

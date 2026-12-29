@@ -60,6 +60,9 @@ export interface MaterialIssuePrint {
       warehouse: { name: string }
       ownership?: 'OWNED' | 'CUSTOMER_OWNED'
       ownerCustomer?: { name: string } | null
+      /** Each material approved, waiting or refused on its own (29 Dec 2026). */
+      approval?: 'PENDING' | 'APPROVED' | 'REJECTED'
+      refuseReason?: string | null
     }>
   }
   handovers: Array<{
@@ -151,7 +154,9 @@ export function MaterialIssueDocument({ data }: { data: MaterialIssuePrint }) {
           ? Math.max(0, Number(l.requestedQty) - Number(l.issuedQty))
           : 0
     const toBuy = buying > 0
-    const owed = owedOf(l)
+    // Waiting for approval, or refused: nothing is handed over against it (29 Dec 2026).
+    const notYours = l.approval === 'PENDING' || l.approval === 'REJECTED'
+    const owed = notYours ? 0 : owedOf(l)
     return {
       key: l.id,
       cells: {
@@ -168,6 +173,8 @@ export function MaterialIssueDocument({ data }: { data: MaterialIssuePrint }) {
             {(l.purpose || toBuy) && (
               <SubLine>{[l.purpose, toBuy ? `${qty(buying)} being bought` : null].filter(Boolean).join(' · ')}</SubLine>
             )}
+            {l.approval === 'PENDING' && <SubLine style={{ fontWeight: 700 }}>NOT YET APPROVED — not to be handed over</SubLine>}
+            {l.approval === 'REJECTED' && <SubLine style={{ fontWeight: 700 }}>REFUSED{l.refuseReason ? `: ${l.refuseReason}` : ''} — not to be handed over</SubLine>}
           </>
         ),
         store: l.warehouse.name,

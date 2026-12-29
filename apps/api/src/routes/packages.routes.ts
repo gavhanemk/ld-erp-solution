@@ -269,6 +269,7 @@ async function detail(id: string) {
         itemId: pkg.itemId,
         ownership: pkg.ownership,
         ownerCustomerId: pkg.ownerCustomerId,
+        approval: 'APPROVED',
         mr: { status: 'APPROVED', closedAt: null, issuedAt: null },
       },
       select: {

@@ -12,7 +12,7 @@ import { assertStockUnused, balanceOf, lockBalances, lockedBalanceOf, onHand, pa
 import { lockRow } from '../lib/lockRow'
 import { stepBackDocumentNumber } from '../lib/numberSeries'
 import { MOVEMENT_DOC_JOIN, movementDocs } from '../services/movementDocs.service'
-import { decidePending } from '../services/requisition.service'
+import { approveRequisition, lockRequisition, refuseRequisition } from '../services/requisition.service'
 import { approveAdjustment, rejectAdjustment, brandLosses } from '../services/stockAdjustment.service'
 import { qcByGrnLine } from '../services/grnQc.service'
 import { checkFifo, cutOffForMove, lockPackage, packageRule, packageRules, positionOf, recordPackageMove, stickerDefaultsFrom, takeFromPackage } from '../services/package.service'
@@ -48,6 +48,7 @@ import {
   createCustomerReturnSchema,
   createJobWorkChallanSchema,
   createJobWorkReturnSchema,
+  approveRequisitionSchema,
   createRequisitionSchema,
   requisitionSourcingSchema,
   requisitionPlanSchema,
@@ -1602,6 +1603,8 @@ const mrInclude = {
       warehouse: { select: { id: true, name: true } },
       // Whose material the line draws, when it is a customer's.
       ownerCustomer: { select: { id: true, name: true } },
+      // Who approved or refused this material (29 Dec 2026: a status on each material).
+      decidedBy: { select: { id: true, name: true } },
       // Stock held on the rack for this line.
       reservations: { where: { status: 'ACTIVE' as const }, select: { id: true, warehouseId: true, qty: true } },
     },
@@ -1658,7 +1661,8 @@ router.get('/requisitions', requirePermission(MODULE, 'view'), async (req, res) 
     // approved one may be waiting, part handed over, complete, or closed.
     const open = { closedAt: null, issuedAt: null }
     const stages: Record<string, Record<string, unknown>> = {
-      PENDING: { status: 'PENDING', closedAt: null },
+      // Anything with a material still waiting (29 Dec 2026): part approved ones as well as untouched ones.
+      PENDING: { status: { not: 'REJECTED' }, closedAt: null, lines: { some: { approval: 'PENDING' } } },
       APPROVED: { status: 'APPROVED', ...open },
       PARTLY: { status: 'APPROVED', ...open, lines: { some: { issuedQty: { gt: 0 } } } },
       ISSUED: { issuedAt: { not: null } },
@@ -2286,6 +2290,7 @@ router.patch(
             'WRONG_LINE',
           )
         }
+        assertLineApproved(mr.mrNumber, line, 'answered by the store')
         // Part of it has already left the rack, so it is the store's line now.
         if (l.fulfilment === 'PURCHASE' && Number(line.issuedQty) > 0) {
           throw new AppError(
@@ -2401,6 +2406,7 @@ router.patch(
       for (const l of data.lines) {
         const line = own.get(l.lineId)
         if (!line) throw new AppError(`One of those lines is not on ${mr.mrNumber}. Reopen it and try again.`, 400, 'WRONG_LINE')
+        if (l.buyQty > 0) assertLineApproved(mr.mrNumber, line, 'put on the indent')
         // A customer's cloth is theirs to send, never ours to buy.
         if (line.ownership === 'CUSTOMER_OWNED' && l.buyQty > 0) {
           throw new AppError(`${nameWithShade(line.item)} is a customer's material, so it cannot be bought. Ask them to send the rest.`, 400, 'CUSTOMER_MATERIAL')
@@ -2449,43 +2455,17 @@ router.patch(
   '/requisitions/:id/approve',
   requirePermission(MODULE, 'approve'),
   async (req: AuthRequest, res) => {
+    const body = approveRequisitionSchema.parse(req.body ?? {})
     const before = await prisma.materialRequisition.findUnique({
       where: { id: req.params.id },
       include: mrInclude,
     })
     if (!before) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
 
-    if (before.status !== 'PENDING') {
-      throw new AppError(
-        `This requisition is already ${before.status.toLowerCase()}.`,
-        400,
-        'NOT_PENDING',
-      )
-    }
-
-    // docs/04-business-rules.md, section 7. Nobody signs off their own request,
-    // and this is the only place that rule can actually be held — except the
-    // Admin, who may, because in a small mill the owner often raises and
-    // approves in one go. The audit log says when that happened.
-    const selfApproved = Boolean(before.raisedById && before.raisedById === req.user!.id)
-    if (selfApproved && !isAdmin(req.user)) {
-      throw new AppError(
-        'You raised this requisition, so somebody else has to approve it.',
-        403,
-        'SELF_APPROVAL',
-      )
-    }
-    // One raised before its item's unit counted whole (2.1 cartons) is refused, not approved.
-    await assertRequisitionFitsUnits(prisma, before.id)
-
-    // Only a requisition still pending is approved, checked in the same
-    // statement that approves it, so an approve and a refuse arriving
-    // together cannot both land.
-    await decidePending(before.id, before.mrNumber, {
-      status: 'APPROVED',
-      approvedById: req.user!.id,
-      approvedAt: new Date(),
-    })
+    // Material by material (29 Dec 2026, the owner): what is approved, at what quantity, what is refused, and what
+    // stays waiting on the same requisition — in one transaction, the requisition locked first. The rules (nobody
+    // approves their own request except the Admin, whole units, still waiting) are the service's.
+    const done = await prisma.$transaction((tx) => approveRequisition(tx, before.id, body, req.user!), { timeout: 30_000 })
     const after = await prisma.materialRequisition.findUniqueOrThrow({
       where: { id: before.id },
       include: mrInclude,
@@ -2497,10 +2477,10 @@ router.patch(
       entityType: 'MaterialRequisition',
       entityId: after.id,
       before,
-      after: selfApproved ? { ...after, note: 'Approved by the Admin who raised it' } : after,
+      after: done.selfApproved ? { ...after, note: 'Approved by the Admin who raised it' } : after,
     })
 
-    res.json({ success: true, message: `${after.mrNumber} approved.`, data: after })
+    res.json({ success: true, message: done.message, data: after })
   },
 )
 
@@ -2515,20 +2495,9 @@ router.patch(
       include: mrInclude,
     })
     if (!before) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
-    if (before.status !== 'PENDING') {
-      throw new AppError(
-        `This requisition is already ${before.status.toLowerCase()}.`,
-        400,
-        'NOT_PENDING',
-      )
-    }
 
-    await decidePending(before.id, before.mrNumber, {
-      status: 'REJECTED',
-      approvedById: req.user!.id,
-      approvedAt: new Date(),
-      rejectionReason: reason,
-    })
+    // Every material still waiting is refused with the reason; any already approved stay approved (29 Dec 2026).
+    const done = await prisma.$transaction((tx) => refuseRequisition(tx, before.id, reason, req.user!), { timeout: 30_000 })
     const after = await prisma.materialRequisition.findUniqueOrThrow({
       where: { id: before.id },
       include: mrInclude,
@@ -2543,7 +2512,7 @@ router.patch(
       after,
     })
 
-    res.json({ success: true, message: `${after.mrNumber} refused.`, data: after })
+    res.json({ success: true, message: done.message, data: after })
   },
 )
 
@@ -2603,17 +2572,6 @@ async function useUpReservations(
 }
 
 /**
- * Holds a requisition for the rest of the transaction.
- *
- * Everything that changes what can still be issued (an issue, a close) takes
- * this first, so two of them cannot both work from the same "still to issue".
- * A second waits here and, once through, reads what the first left.
- */
-async function lockRequisition(tx: Prisma.TransactionClient, id: string) {
-  await tx.$queryRaw`SELECT id FROM ld_erp.material_requisitions WHERE id = ${id} FOR UPDATE`
-}
-
-/**
  * The database half of the issue route below, so material can be issued by
  * scanning a package through exactly the same rules: approved, not closed,
  * not by whoever raised or approved it, not stock held for somebody else.
@@ -2635,6 +2593,22 @@ async function jobWorkShare(
     select: { brandId: true },
   })
   return row?.brandId ?? null
+}
+
+/**
+ * The store works only on approved materials (29 Dec 2026, the owner: a status on each material). A material still
+ * waiting for approval, or refused, is refused by name for whatever the store was about to do with it.
+ */
+function assertLineApproved(mrNumber: string, line: { approval: string; item?: { name: string } | null }, doing: string) {
+  if (line.approval === 'APPROVED') return
+  const what = line.item?.name.trim() || 'That material'
+  throw new AppError(
+    line.approval === 'PENDING'
+      ? `${what} on ${mrNumber} is still waiting for approval, so it cannot be ${doing} yet.`
+      : `${what} on ${mrNumber} was refused, so it is not ${doing}.`,
+    409,
+    'LINE_NOT_APPROVED',
+  )
 }
 
 export async function issueRequisition(
@@ -2738,12 +2712,19 @@ export async function issueRequisition(
       if (!(a.issueQty > 0)) continue
       const line = mr.lines.find((l) => l.id === a.lineId)
       if (!line) throw new AppError(`One of those lines is not on ${mr.mrNumber}. Reopen it and try again.`, 400, 'WRONG_LINE')
+      assertLineApproved(mr.mrNumber, line, 'issued')
+      // Nobody hands over what they approved themselves, except the Admin (as for the requisition as a whole).
+      if (!admin && line.decidedById && line.decidedById === user!.id) {
+        throw new AppError(`You approved ${line.item.name.trim()} on ${mr.mrNumber}, so somebody else in the store has to hand it over.`, 403, 'SELF_ISSUE')
+      }
       const list = plan.get(a.lineId) ?? []
       list.push({ qty: a.issueQty, warehouseId: a.warehouseId || line.warehouseId })
       plan.set(a.lineId, list)
     }
   } else {
     for (const line of mr.lines) {
+      // Only approved materials: one still waiting, or refused, is not the store's yet.
+      if (line.approval !== 'APPROVED') continue
       const owed = Number((Number(line.requestedQty) - Number(line.issuedQty)).toFixed(3))
       if (owed > 0) plan.set(line.id, [{ qty: owed, warehouseId: line.warehouseId }])
     }
@@ -2994,7 +2975,8 @@ export async function issueRequisition(
   // issuedBy is whoever handed over the last of it; each part is in the
   // stock ledger with its own date, and in the audit trail with its person.
   const lines = await tx.materialRequisitionLine.findMany({ where: { mrId: mr.id } })
-  const stillOwed = lines.filter((l) => Number(l.issuedQty) < Number(l.requestedQty) - 1e-9).length
+  // A material still waiting for approval keeps it open; a refused one is not owed (29 Dec 2026).
+  const stillOwed = lines.filter((l) => l.approval === 'PENDING' || (l.approval === 'APPROVED' && Number(l.issuedQty) < Number(l.requestedQty) - 1e-9)).length
   if (stillOwed === 0) {
     await tx.materialRequisition.update({
       where: { id: mr.id },
@@ -3334,6 +3316,7 @@ export async function reserveForRequisition(
   for (const a of body.lines) {
     const line = mr.lines.find((l) => l.id === a.lineId)
     if (!line) throw new AppError(`One of those lines is not on ${mr.mrNumber}. Reopen it and try again.`, 400, 'WRONG_LINE')
+    if (a.qty > 0) assertLineApproved(mr.mrNumber, line, 'held in the store')
     const storeName = stores.get(a.warehouseId)
     if (!storeName) throw new AppError('One of those stores does not exist', 404, 'NOT_FOUND')
     const unit = line.item.uom?.symbol ?? ''

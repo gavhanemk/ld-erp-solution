@@ -30,6 +30,7 @@ import { Dot } from '@/components/purchase/VariantChips'
 import { bundleShort, fabricName, PROGRESS, type Flow, type SizeChangeEntry } from './floor/types'
 import { useMaterial } from './floor/StageMaterial'
 import { MaterialProcessDialog } from './MaterialProcessDialog'
+import { NotNeededDialog } from './NotNeededDialog'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { FLOOR_NOTE, LIVE_MO, moStage } from './status'
 import { directFor } from '@/components/production/moCustomer'
@@ -168,6 +169,8 @@ interface PlanRow {
   bomDepartment?: { id: string; name: string } | null
   /** The requisitions it was asked on; open = still something to issue. */
   mrs?: Array<{ id: string; mrNumber: string; open: boolean }>
+  /** Not needed on this order (29 Dec 2026): why, who and when. It asks for nothing more. */
+  notNeeded?: { reason: string; by: string | null; at: string } | null
 }
 
 interface MaterialPlan {
@@ -241,6 +244,8 @@ export function ManufacturingOrderDetailDialog({
   const [mo, setMo] = useState<MoDetail | null>(null)
   // An item's process being changed on this order (26 Dec 2026): the window that says what moves.
   const [processChange, setProcessChange] = useState<{ itemId: string; bomDepartmentId: string; operationId: string } | null>(null)
+  /** A material being marked not needed on this order (29 Dec 2026, the owner). */
+  const [notNeeded, setNotNeeded] = useState<PlanRow | null>(null)
   // Work allowed ahead of its material (26 Dec 2026): the header says "Material pending"; read again as the order is.
   const material = useMaterial(mo?.steps?.length ? mo.id : null, mo)
   const [plan, setPlan] = useState<MaterialPlan | null>(null)
@@ -487,6 +492,25 @@ export function ManufacturingOrderDetailDialog({
   )
   const live = !!mo && LIVE_MO.includes(mo.status)
   const mayRaise = can('production', 'create')
+  // A production manager or a requisition approver decides that a material is not needed on the order.
+  const mayDrop = can('production', 'approve') || can('inventory', 'approve')
+  const neededAgain = async (r: PlanRow) => {
+    if (!mo) return
+    try {
+      const res = await api.delete<{ message?: string }>(
+        `/production/orders/${mo.id}/materials/not-needed?itemId=${encodeURIComponent(r.item.id)}&bomDepartmentId=${encodeURIComponent(r.bomDepartment?.id ?? '')}`,
+      )
+      await refresh(res.message ?? `${r.item.name.trim()} is needed again.`)
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Could not change it.')
+    }
+  }
+  /** What is still asked for a row and not issued, in words, for the Not needed window. */
+  const stillOf = (r: PlanRow) => {
+    const left = Math.max(0, r.requested - r.issued)
+    const open = (r.mrs ?? []).filter((m) => m.open).map((m) => m.mrNumber)
+    return left > 1e-9 && open.length ? `${qty(left)} ${r.item.uom ?? ''} on ${open.join(', ')}` : null
+  }
   /** 2.5 cartons asked for: what is wrong, said under its box and above Raise. */
   const askProblem = (r: { item: { places?: number } }, v: string | undefined) =>
     v && Number(v) > 0 ? qtyProblem(v, { decimalPlaces: r.item.places ?? null }) : null
@@ -1139,11 +1163,39 @@ export function ManufacturingOrderDetailDialog({
                                                   </td>
                                                 )}
                                                 <td>
-                                                  <div className="text-foreground text-sm font-medium">
+                                                  <div className={`text-sm font-medium ${r.notNeeded ? 'text-muted-foreground line-through' : 'text-foreground'}`}>
                                                     <span className="font-mono text-xs">{r.item.code}</span> — {r.item.name}
                                                   </div>
                                                   {/* Which design and colour: two fabrics of one name can both be on the plan. */}
                                                   {itemShade(r.item) && <div className="text-muted-foreground text-[11px]">{itemShade(r.item)}</div>}
+                                                  {/* Not needed on this order (29 Dec 2026, the owner): why, who, when; or the link to say so. */}
+                                                  {r.notNeeded ? (
+                                                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]" data-not-needed={r.item.code}>
+                                                      <span className="badge badge-neutral">Not needed</span>
+                                                      <span className="text-muted-foreground">
+                                                        {r.notNeeded.reason}
+                                                        {r.notNeeded.by ? ` — ${r.notNeeded.by}` : ''}, {formatDate(r.notNeeded.at)}
+                                                      </span>
+                                                      {live && mayDrop && (
+                                                        <button type="button" className="text-primary font-medium hover:underline" onClick={() => void neededAgain(r)} data-needed-again={r.item.code}>
+                                                          Needed again
+                                                        </button>
+                                                      )}
+                                                    </div>
+                                                  ) : (
+                                                    live &&
+                                                    mayDrop && (
+                                                      <button
+                                                        type="button"
+                                                        className="text-muted-foreground hover:text-primary mt-0.5 text-[11px] hover:underline"
+                                                        onClick={() => setNotNeeded(r)}
+                                                        title="This order can be made without it"
+                                                        data-not-needed-open={r.item.code}
+                                                      >
+                                                        Not needed on this order?
+                                                      </button>
+                                                    )
+                                                  )}
                                                   {((live && mayRaise && plan.mo.owner) || r.ownership === 'CUSTOMER_OWNED') && (
                                                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                                                       {live && mayRaise && plan.mo.owner ? (
@@ -1224,7 +1276,9 @@ export function ManufacturingOrderDetailDialog({
                                                         />
                                                       ) : null}
                                                       {r.toRequest > 0 && <QtyProblem className="w-28 text-left" text={askProblem(r, a?.qty)} />}
-                                                      {r.toRequest > 0 ? null : (
+                                                      {r.toRequest > 0 ? null : r.notNeeded ? (
+                                                        <span className="text-muted-foreground text-xs">Not needed</span>
+                                                      ) : (
                                                         // All asked: where the store stands with it (26 Dec 2026) — green only when all of it is issued.
                                                         <IssueStatus r={r} />
                                                       )}
@@ -1394,6 +1448,20 @@ export function ManufacturingOrderDetailDialog({
           if (mo) void load(mo.id)
         }}
       />
+      {notNeeded && mo && (
+        <NotNeededDialog
+          moId={mo.id}
+          moNumber={mo.moNumber}
+          item={notNeeded.item}
+          target={{ itemId: notNeeded.item.id, bomDepartmentId: notNeeded.bomDepartment?.id ?? '' }}
+          still={stillOf(notNeeded)}
+          onClose={() => setNotNeeded(null)}
+          onSaved={(msg) => {
+            setNotNeeded(null)
+            void refresh(msg)
+          }}
+        />
+      )}
       {processChange && mo && (
         <MaterialProcessDialog
           moId={mo.id}

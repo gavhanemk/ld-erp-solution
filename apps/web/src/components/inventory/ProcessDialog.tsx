@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type React
 import {
   AlertTriangle, ChevronDown, ChevronRight, ChevronUp, History, Loader2, Lock, Package, PackageCheck, ScanLine, ShoppingCart, CheckCircle2, Warehouse, ShoppingBag,
   FileText, CircleAlert, ClipboardList, type LucideIcon,
+  Clock,
 } from 'lucide-react'
 import { api, ApiError, currentUser } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -17,7 +18,7 @@ import { openPrintTab, printLabels } from '@/components/packages/packageTypes'
 import { useIssueCart, type IssueAllBody, type IssueWay } from './issueCart'
 import { IssueLines, fillLine, type LooseStock } from './IssueLines'
 import { LinkMoBox } from './LinkMoBox'
-import { noBuyBox, planRows, r3, shortOf, spread, startingQty, coveredByPo, type FulfilData, type FulfilOrder, type ProcessLine } from './processPlan'
+import { approvalOf, approvedLines, noBuyBox, planRows, r3, shortOf, spread, startingQty, coveredByPo, type FulfilData, type FulfilOrder, type ProcessLine } from './processPlan'
 import { isAdminRole } from '@/lib/access'
 import { itemShade } from '@/lib/items'
 import type { MaterialIssuePrint } from '@/components/print/docs/MaterialIssueDocument'
@@ -183,7 +184,24 @@ export function ProcessDialog({
   }, [read])
 
   /** One item's figures, the same on every tab. */
-  const rows = useMemo(() => (data ? planRows(mr.lines, data) : []), [mr.lines, data])
+  // The store works only on approved materials (29 Dec 2026); waiting and refused ones are named at the top.
+  const rows = useMemo(() => (data ? planRows(approvedLines(mr), data) : []), [mr, data])
+  const undecided = mr.lines.filter((l) => approvalOf(l, mr) !== 'APPROVED')
+  const undecidedNote = undecided.length ? (
+    <div className="flex items-start gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-sm text-foreground" data-undecided>
+      <Clock size={17} className="warn-text mt-0.5 shrink-0" />
+      <span className="min-w-0 flex-1">
+        {undecided.map((l, i) => (
+          <span key={l.id}>
+            {i > 0 && ' · '}
+            <span className="font-medium">{l.item.name.trim()}</span> {Number(l.requestedQty).toLocaleString('en-IN', { maximumFractionDigits: 3 })} {l.item.uom.symbol}{' '}
+            {approvalOf(l, mr) === 'PENDING' ? 'is still waiting for approval' : `was refused${l.refuseReason ? ` (${l.refuseReason})` : ''}`}
+          </span>
+        ))}
+        . The store issues {undecided.length === 1 ? 'it' : 'them'} only once approved.
+      </span>
+    </div>
+  ) : null
   type Row = (typeof rows)[number]
   /** The lines issued by their sticker — the category says so, or there are stickers — as the server decides it. */
   const bySticker = useMemo(() => new Set(data?.stickers?.bySticker ?? []), [data])
@@ -1323,6 +1341,7 @@ export function ProcessDialog({
       >
         {switcher}
         <IssueStepper step={step} className="lg:hidden" />
+        {step === 'choose' && undecidedNote}
         {needsMo && mr.so && (
           <LinkMoBox
             mrId={mr.id}
@@ -1526,6 +1545,7 @@ export function ProcessDialog({
       busy={saving}
     >
       {switcher}
+      {undecidedNote}
       {needsMo && mr.so && (
         <LinkMoBox
           mrId={mr.id}

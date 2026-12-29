@@ -9,6 +9,7 @@ import { api, ApiError, can, currentUser, type Paginated } from '@/lib/api'
 import { indexRequisitions, searchRequisitions } from '@/lib/requisitionSearch'
 import { RequisitionDialog } from '@/components/inventory/RequisitionDialog'
 import { ProcessDialog, type ProcessTab } from '@/components/inventory/ProcessDialog'
+import { approvalOf, approvedLines, waitingLines, type Approval } from '@/components/inventory/processPlan'
 import { BulkRequisitionDialog, type BulkAction } from '@/components/inventory/BulkRequisitionDialog'
 import { ReservationsView } from '@/components/inventory/ReservationsView'
 import { IndentsView } from '@/components/inventory/IndentsView'
@@ -70,6 +71,11 @@ interface Line {
   available?: number
   /** The garment style it is for, when given. */
   styleNo?: string | null
+  /** Each material approved, waiting or refused on its own (29 Dec 2026). */
+  approval?: Approval
+  decidedBy?: { id: string; name: string } | null
+  decidedAt?: string | null
+  refuseReason?: string | null
 }
 
 interface Requisition {
@@ -143,8 +149,11 @@ function stageKey(mr: Requisition): StageKey {
   if (mr.status === 'REJECTED') return 'refused'
   if (mr.status === 'PENDING') return 'approval'
   if (mr.issuedAt) return 'issued'
+  // The store's part is its approved materials (29 Dec 2026: a status on each material).
+  const owedLines = approvedLines(mr).filter((l) => Number(l.issuedQty) < Number(l.requestedQty))
+  // Every approved one handed over and some still waiting: the approver's move.
+  if (!owedLines.length && waitingLines(mr).length) return 'approval'
   // Everything still owed is on the indent: the next move is the buyer's.
-  const owedLines = mr.lines.filter((l) => Number(l.issuedQty) < Number(l.requestedQty))
   if (owedLines.length && owedLines.every((l) => buyQtyOf(l) >= Number(l.requestedQty) - Number(l.issuedQty) - 1e-9))
     // Bought, and some of it is now in the store: the store's move, not the buyer's.
     return owedLines.some((l) => (l.available ?? 0) > 0) ? 'arrived' : 'purchase'
@@ -381,6 +390,8 @@ function RequisitionsScreen() {
   const [outward, setOutward] = useState<OutwardRef | null>(null)
   /** Several requisitions taken through one step together. */
   const [bulk, setBulk] = useState<BulkAction | null>(null)
+  /** One requisition's Approve (29 Dec 2026, the owner): the Approve window for it, to approve all or only some of it. */
+  const [approveOne, setApproveOne] = useState<Requisition | null>(null)
   /** The requisitions of one MO (or sales order) taken through one step together, from its group header. */
   const [orderBulk, setOrderBulk] = useState<{ action: BulkAction; mrs: Requisition[] } | null>(null)
   /** A return from the floor just saved: stickers for what came back, ready to print. */
@@ -490,9 +501,11 @@ function RequisitionsScreen() {
 
   /* ── what each row is, worked out once ── */
   const facts = useMemo(() => {
-    const m = new Map<string, { stage: StageKey; need: NeedKey; daysLate: number; groups: UnitGroup[] }>()
+    const m = new Map<string, { stage: StageKey; need: NeedKey; daysLate: number; groups: UnitGroup[]; waiting: number }>()
     for (const mr of rows) {
       const stage = stageKey(mr)
+      // Materials still waiting for approval, on a part approved requisition as well as a new one.
+      const waiting = waitingLines(mr).length
       const due = mr.requiredDate ? dayKey(mr.requiredDate) : null
       const daysLate = due ? daysBetween(due, today) : 0
       const need: NeedKey = !OPEN_STAGES.includes(stage)
@@ -504,7 +517,7 @@ function RequisitionsScreen() {
             : daysLate >= -3
               ? 'soon'
               : 'later'
-      m.set(mr.id, { stage, need, daysLate, groups: qtyByUnit(mr.lines) })
+      m.set(mr.id, { stage, need, daysLate, groups: qtyByUnit(mr.lines), waiting })
     }
     return m
   }, [rows, today])
@@ -513,7 +526,10 @@ function RequisitionsScreen() {
   /** The values a row has for each filter; a requisition can draw on several stores and categories. */
   const valuesOf: Record<FilterKey, (mr: Requisition) => string[]> = useMemo(
     () => ({
-      stage: (mr) => [facts.get(mr.id)?.stage ?? 'issued'],
+      stage: (mr) => {
+        const f = facts.get(mr.id)
+        return f && f.waiting > 0 && f.stage !== 'approval' ? [f.stage, 'approval'] : [f?.stage ?? 'issued']
+      },
       department: (mr) => [mr.department.id],
       raisedBy: (mr) => [mr.raisedBy?.id ?? 'none'],
       store: (mr) => [...new Set(mr.lines.map((l) => l.warehouse.id))],
@@ -619,7 +635,7 @@ function RequisitionsScreen() {
   /* ── the figures: each counts what the other filters leave, so a tile never hides itself ── */
   const figures = useMemo(() => {
     const byStage = rows.filter((mr) => passes(mr, 'stage'))
-    const inStage = (keys: StageKey[]) => byStage.filter((mr) => keys.includes(fact(mr).stage))
+    const inStage = (keys: StageKey[]) => byStage.filter((mr) => keys.includes(fact(mr).stage) || (keys.includes('approval') && fact(mr).waiting > 0))
     const approval = inStage(['approval'])
     const handover = inStage(['arrived', 'handover', 'split', 'partly'])
     const purchase = inStage(['purchase'])
@@ -738,13 +754,23 @@ function RequisitionsScreen() {
     const iApproved = Boolean(me?.id && mr.approvedBy?.id === me.id)
     const f = fact(mr)
     const s = { ...STAGE[f.stage], next: nextStep(mr, f.stage, isMine, iApproved, admin), waiting: f.stage === 'purchase' }
-    const canDecide = mr.status === 'PENDING' && !mr.closedAt && (!isMine || admin)
-    // Approved with something still owed: the store hands it over, buys it, or both.
+    // Something still waiting for approval: a new requisition, or the rest of a part approved one.
+    const canDecide = f.waiting > 0 && !mr.closedAt && (!isMine || admin)
+    // Approved with something still owed: the store hands it over, buys it, or both — its approved materials only.
     const canFulfil =
-      mr.status === 'APPROVED' && !mr.closedAt && mr.lines.some((l) => Number(l.issuedQty) < Number(l.requestedQty))
+      mr.status === 'APPROVED' && !mr.closedAt && approvedLines(mr).some((l) => Number(l.issuedQty) < Number(l.requestedQty))
     const actions: RowAction[] = []
+    // Part approved: the row's button is Approve; the store's Process is here.
+    if (canDecide && canFulfil)
+      actions.push({ key: 'process', label: 'Process the approved', icon: <PackageCheck size={14} />, onClick: () => (setProcessTab('issue'), setFulfilling(mr)) })
     if (canDecide)
-      actions.push({ key: 'refuse', label: 'Refuse', icon: <X size={14} />, onClick: () => setAsking({ mr, kind: 'reject' }), danger: true })
+      actions.push({
+        key: 'refuse',
+        label: mr.status === 'APPROVED' ? 'Refuse what is waiting' : 'Refuse',
+        icon: <X size={14} />,
+        onClick: () => setAsking({ mr, kind: 'reject' }),
+        danger: true,
+      })
     if (mr.status === 'APPROVED')
       actions.push({ key: 'slip', label: 'Print issue slip', icon: <Printer size={14} />, href: `/print/material-issue/${mr.id}`, newTab: true })
     // Leftover from the floor goes back against the requisition it was issued on;
@@ -768,7 +794,7 @@ function RequisitionsScreen() {
   /** The one thing most likely to be done next to this row, as a button. */
   const primaryAction = (mr: Requisition, r: Facts) =>
     r.canDecide ? (
-      <button className="btn-primary h-7 px-2.5 text-xs" onClick={() => void act(mr, 'approve')} disabled={busy === mr.id}>
+      <button className="btn-primary h-7 px-2.5 text-xs" onClick={() => setApproveOne(mr)} disabled={busy === mr.id}>
         <Check size={13} /> Approve
       </button>
     ) : r.canFulfil ? (
@@ -809,6 +835,13 @@ function RequisitionsScreen() {
                     <div className="text-foreground truncate text-xs font-medium" title={l.item.name}>
                       {l.item.name}
                     </div>
+                    {approvalOf(l, mr) === 'PENDING' && <div className="warn-text truncate text-[10px] font-medium">Waiting for approval</div>}
+                    {approvalOf(l, mr) === 'REJECTED' && (
+                      <div className="truncate text-[10px] font-medium text-red-500" title={l.refuseReason ?? undefined}>
+                        Refused{l.refuseReason ? `: ${l.refuseReason}` : ''}
+                        {l.decidedBy ? ` — ${l.decidedBy.name}` : ''}
+                      </div>
+                    )}
                     {l.ownership === 'CUSTOMER_OWNED' && (
                       <div className="truncate text-[10px] text-sky-500">{l.ownerCustomer?.name ?? 'Customer'}&apos;s material</div>
                     )}
@@ -931,7 +964,7 @@ function RequisitionsScreen() {
   const owedOf = (l: Line) => Math.max(0, Number(l.requestedQty) - Number(l.issuedQty))
   const shortNotBought = (l: Line) => owedOf(l) - (l.available ?? 0) > 1e-9 && buyQtyOf(l) + 1e-9 < owedOf(l) - (l.available ?? 0)
   const together: Record<BulkAction, Requisition[]> = {
-    approve: can('inventory', 'approve') ? shown.filter((mr) => fact(mr).stage === 'approval') : [],
+    approve: can('inventory', 'approve') ? shown.filter((mr) => fact(mr).waiting > 0) : [],
     indent: can('inventory', 'edit') ? shown.filter((mr) => ['handover', 'split', 'partly'].includes(fact(mr).stage) && mr.lines.some(shortNotBought)) : [],
     // Not one raised against a sales order with no MO: it is linked to its MO first, in Process.
     issue: can('inventory', 'edit')
@@ -1393,6 +1426,7 @@ function RequisitionsScreen() {
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-xs font-semibold text-teal-400">{mr.mrNumber}</span>
                           <span className={r.s.cls}>{r.s.label}</span>
+                          {r.waiting > 0 && r.stage !== 'approval' && <span className="badge badge-warning">{r.waiting} to approve</span>}
                         </div>
                         <p className="text-foreground mt-1 font-medium leading-snug">{mr.department.name}</p>
                       </div>
@@ -1555,6 +1589,13 @@ function RequisitionsScreen() {
                               <span className={r.s.cls} title={r.s.next}>
                                 {r.s.label}
                               </span>
+                              {r.waiting > 0 && r.stage !== 'approval' && (
+                                <div className="mt-1">
+                                  <span className="badge badge-warning" data-waiting-count title={`${r.waiting} ${r.waiting === 1 ? 'material is' : 'materials are'} still waiting for approval`}>
+                                    {r.waiting} to approve
+                                  </span>
+                                </div>
+                              )}
                               {mr.status === 'REJECTED' && mr.rejectionReason && (
                                 <div className="text-muted-foreground max-w-[200px] truncate text-[10px]" title={mr.rejectionReason}>
                                   {mr.rejectionReason}
@@ -1629,6 +1670,15 @@ function RequisitionsScreen() {
           action={orderBulk.action}
           mrs={orderBulk.mrs}
           onClose={() => setOrderBulk(null)}
+          onDone={() => void load()}
+          onLabels={(o) => setOutward(o)}
+        />
+      )}
+      {approveOne && (
+        <BulkRequisitionDialog
+          action="approve"
+          mrs={[approveOne]}
+          onClose={() => setApproveOne(null)}
           onDone={() => void load()}
           onLabels={(o) => setOutward(o)}
         />

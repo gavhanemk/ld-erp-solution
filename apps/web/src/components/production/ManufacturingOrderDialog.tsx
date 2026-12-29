@@ -3,7 +3,7 @@
 import { lockBodyScroll } from '@/lib/scrollLock'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertCircle, CheckCircle2, ClipboardList, Factory, FileText, Hash, Info, Loader2, Save, Tag, Wand2, X } from 'lucide-react'
+import { AlertCircle, CheckCircle2, ClipboardList, Factory, FileText, Hash, Info, Loader2, Lock, Save, Tag, UserRound, Wand2, X } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { MasterQuickDialog } from '@/components/masters/MasterQuickDialog'
 import { inHouseBrandFormFields, outsideBrandFormFields } from '@/components/masters/brandFormFields'
@@ -18,7 +18,8 @@ import { fetchEveryPage } from '@/lib/export'
 import { DIRECT_PURPOSES, type DirectPurpose } from '@/components/production/moCustomer'
 import { DirectMoLines, directProblem, directTotal, groupDirectLines, newDirectLine, type DirectLine, type DirectStyle, type StyleInfo } from '@/components/production/DirectMoLines'
 import { ColourSizeGrid } from '@/components/sales/ColourSizeGrid'
-import { BomLinks, OrderBomWindow, type OrderBomAsk } from '@/components/masters/OrderBomWindow'
+import { BomLinks, OrderBomWindow, bomRights, type OrderBomAsk } from '@/components/masters/OrderBomWindow'
+import { BomSummaryWindow, type BomSummaryColour } from '@/components/masters/BomSummaryWindow'
 import { newRequestId } from '@/lib/utils'
 import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
 import type { MoSummary } from '@/components/production/MoSummaryCard'
@@ -28,6 +29,7 @@ interface Plannable {
   id: string
   soNumber: string
   deliveryDate: string | null
+  customerId?: string
   customer: string
   ordered: number
   planned: number
@@ -184,6 +186,11 @@ export function ManufacturingOrderDialog({
   const [orders, setOrders] = useState<Plannable[]>([])
   const [saved, setSaved] = useState<SavedMo | null>(null)
   const [soId, setSoId] = useState('')
+  /**
+   * The customer the sales order is picked under (29 Dec 2026, the owner): picking one lists only their orders still
+   * to plan; picking an order fills it in. Empty: every customer's orders.
+   */
+  const [soCustomerId, setSoCustomerId] = useState('')
   const [plan, setPlan] = useState<Plan | null>(null)
   const [draft, setDraft] = useState<Draft>({})
   const [start, setStart] = useState('')
@@ -208,7 +215,8 @@ export function ManufacturingOrderDialog({
   // sales order and quotation show theirs (16 Dec 2026, the owner). Read again when
   // the brand changes; the number itself is given on save.
   const [nextNumber, setNextNumber] = useState('')
-  const numberBrand = mode === 'direct' ? brandId : (plan?.order.brand.id ?? '')
+  // Nothing picked yet: the default in-house brand's (29 Dec 2026, the owner: "user should able to see mo no in form before saving").
+  const numberBrand = (mode === 'direct' ? brandId : (plan?.order.brand.id ?? '')) || suggestedBrand(brands, [], false)
   useEffect(() => {
     if (!open || moId || saved || !numberBrand) {
       setNextNumber('')
@@ -228,6 +236,8 @@ export function ManufacturingOrderDialog({
   const [quick, setQuick] = useState<{ kind: 'own' | 'outside' | 'customer'; typed: string } | null>(null)
   // A line's BOM opened over the order: made, changed or approved here.
   const [bomAsk, setBomAsk] = useState<OrderBomAsk | null>(null)
+  /** The BOM summary open over the form (29 Dec 2026, the owner): a style's colours with a BOM, and the one clicked. */
+  const [bomView, setBomView] = useState<{ styleId: string; colours: BomSummaryColour[]; start: number } | null>(null)
   const [directStyles, setDirectStyles] = useState<DirectStyle[]>([])
   const [directLines, setDirectLines] = useState<DirectLine[]>([newDirectLine()])
   const [infos, setInfos] = useState<Record<string, StyleInfo>>({})
@@ -263,6 +273,7 @@ export function ManufacturingOrderDialog({
     setFinish('')
     setNotes('')
     setSoId('')
+    setSoCustomerId('')
     setRoutingId('')
     setMode('order')
     setBrandId('')
@@ -593,6 +604,25 @@ export function ManufacturingOrderDialog({
 
   if (!open || !mounted) return null
   const o = direct ? undefined : plan?.order
+  /** The customers with an order still to plan, from the orders themselves, with how many each has. */
+  const orderCustomers = (() => {
+    const m = new Map<string, { id: string; name: string; n: number }>()
+    for (const x of orders) {
+      const id = x.customerId ?? x.customer
+      const c = m.get(id) ?? { id, name: x.customer, n: 0 }
+      c.n += 1
+      m.set(id, c)
+    }
+    return [...m.values()].sort((a, b) => a.name.localeCompare(b.name))
+  })()
+  const customerOf = (id: string) => {
+    const x = orders.find((y) => y.id === id)
+    return x ? (x.customerId ?? x.customer) : ''
+  }
+  // The order picked (or opened with) fills its customer in.
+  const pickedCustomer = soId ? customerOf(soId) : ''
+  const shownCustomer = soCustomerId || pickedCustomer
+  const shownOrders = shownCustomer ? orders.filter((x) => (x.customerId ?? x.customer) === shownCustomer) : orders
   const busy = saving !== null || loading
   /** What the form has to have before it can be saved: an order's plan, or nothing more for a direct one. */
   const ready = direct || !!plan
@@ -710,11 +740,17 @@ export function ManufacturingOrderDialog({
                 */}
                 <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6">
                   <Field label="MO no." icon={Hash}>
+                    {/* Locked: the system gives it, nobody types it. */}
                     <div
-                      className={`form-input truncate pl-9 font-mono ${saved?.moNumber || nextNumber ? 'text-foreground' : 'text-muted-foreground'}`}
-                      title={saved ? undefined : 'The next MO number. It is given when the MO is saved: if another MO is saved first, this one takes the next.'}
+                      className={`form-input bg-secondary/60 flex cursor-not-allowed items-center gap-2 pl-9 font-mono ${saved?.moNumber || nextNumber ? 'text-foreground' : 'text-muted-foreground'}`}
+                      title={saved ? 'Given by the system; it cannot be changed.' : 'The next MO number, given by the system; it cannot be changed. If another MO is saved first, this one takes the next.'}
+                      aria-readonly="true"
+                      data-mo-number
                     >
-                      {saved?.moNumber ?? (nextNumber || numberHint(direct ? brands.find((b) => b.id === brandId) : brands.find((b) => b.name === o?.brand.name)))}
+                      <span className="min-w-0 flex-1 truncate">
+                        {saved?.moNumber ?? (nextNumber || numberHint(direct ? brands.find((b) => b.id === brandId) : brands.find((b) => b.name === o?.brand.name)))}
+                      </span>
+                      <Lock size={13} className="text-muted-foreground shrink-0" aria-hidden />
                     </div>
                   </Field>
                   {direct ? (
@@ -751,18 +787,57 @@ export function ManufacturingOrderDialog({
                       </Field>
                     </>
                   ) : (
-                  <Field label="Sales order" icon={ClipboardList} htmlFor="mo-so" className="sm:col-span-2" required>
-                    <SmartSelect id="mo-so" className="form-input pl-9" value={soId} onChange={(e) => setSoId(e.target.value)} disabled={!!saved}>
-                      <option value="">Choose an order to make</option>
+                  <>
+                  {/* Customer and sales order in step (29 Dec 2026, the owner): a customer lists only their orders still to plan; an order fills its customer in. */}
+                  <Field label="Customer" icon={UserRound} htmlFor="mo-so-customer" className="sm:col-span-2">
+                    {saved ? (
+                      <div id="mo-so-customer" className="form-input truncate pl-9 text-foreground" title={o?.customer.name}>
+                        {o?.customer.name || '—'}
+                      </div>
+                    ) : (
+                      <SmartSelect
+                        id="mo-so-customer"
+                        className="form-input pl-9"
+                        value={shownCustomer}
+                        onChange={(e) => {
+                          const id = e.target.value
+                          setSoCustomerId(id)
+                          // An order of another customer goes; their own stays. All customers starts again.
+                          if (soId && (!id || customerOf(soId) !== id)) setSoId('')
+                        }}
+                        aria-label="Customer"
+                      >
+                        <option value="">All customers</option>
+                        {orderCustomers.map((c) => (
+                          <option key={c.id} value={c.id} data-sub={`${c.n} ${c.n === 1 ? 'order' : 'orders'} to plan`}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </SmartSelect>
+                    )}
+                  </Field>
+                  <Field label="Sales order" icon={ClipboardList} htmlFor="mo-so" required>
+                    <SmartSelect
+                      id="mo-so"
+                      className="form-input pl-9"
+                      value={soId}
+                      onChange={(e) => {
+                        setSoId(e.target.value)
+                        if (e.target.value) setSoCustomerId(customerOf(e.target.value))
+                      }}
+                      disabled={!!saved}
+                    >
+                      <option value="">{shownCustomer ? `Choose their order (${shownOrders.length})` : 'Choose an order to make'}</option>
                       {/* The order being changed stays pickable even when nothing is left to plan on it. */}
                       {saved && plan && !orders.some((x) => x.id === plan.order.id) && <option value={plan.order.id}>{plan.order.soNumber}</option>}
-                      {orders.map((x) => (
+                      {shownOrders.map((x) => (
                         <option key={x.id} value={x.id} data-sub={`${x.customer} · ${pcs(x.toPlan)} pcs to plan${x.deliveryDate ? ` · due ${formatDate(x.deliveryDate)}` : ''}`}>
                           {x.soNumber}
                         </option>
                       ))}
                     </SmartSelect>
                   </Field>
+                  </>
                   )}
                   {!direct && (
                     // Set on the sales order, not picked again here — a plain readout, same spot as the editable box on a direct order.
@@ -872,12 +947,26 @@ export function ManufacturingOrderDialog({
                           const make = g.rows.reduce((t, r) => t + r.make, 0)
                           const noBom = made.filter((r) => !r.l.bom).length
                           const zebra = i % 2 ? 'zebra-row' : 'bg-card'
+                          // The style's colours with an approved BOM, the pieces typed for each: the BOM summary's tabs.
+                          const withBom = made.filter((r) => r.l.bom)
+                          const viewBom = (l: PlanLine) => () =>
+                            setBomView({
+                              styleId: l.style!.id,
+                              start: Math.max(0, withBom.findIndex((r) => r.l.soLineId === l.soLineId)),
+                              colours: withBom.map(({ l: x, d, make: n }) => ({
+                                colour: x.color,
+                                bom: x.bom!,
+                                draft: x.draft,
+                                pieces: n,
+                                sizes: x.sizes.map((s) => ({ sizeId: s.sizeId, code: s.code, qty: Number(d.sizes[s.sizeId]) || 0 })),
+                              })),
+                            })
                           const itemBom = (l: PlanLine) => (
                             <div className="flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                               <span className="text-primary shrink-0 font-mono" title={`${l.item.code} — ${l.item.name}`}>
                                 {l.item.code}
                               </span>
-                              {l.style && <BomLinks bom={l.bom} draft={l.draft} styleId={l.style.id} colour={l.color} onAsk={setBomAsk} />}
+                              {l.style && <BomLinks bom={l.bom} draft={l.draft} styleId={l.style.id} colour={l.color} onAsk={setBomAsk} onView={l.bom && can('masters', 'view') ? viewBom(l) : undefined} />}
                             </div>
                           )
                           return (
@@ -965,6 +1054,22 @@ export function ManufacturingOrderDialog({
                 )}
               </Section>
 
+              {bomView && (
+                <BomSummaryWindow
+                  colours={bomView.colours}
+                  start={bomView.start}
+                  onClose={() => setBomView(null)}
+                  onChange={
+                    bomRights().change
+                      ? (c) => {
+                          const styleId = bomView.styleId
+                          setBomView(null)
+                          setBomAsk({ bomId: c.draft?.id ?? c.bom.id, styleId, colour: c.colour })
+                        }
+                      : undefined
+                  }
+                />
+              )}
               <OrderBomWindow ask={bomAsk} onClose={() => setBomAsk(null)} onChanged={refreshPlan} />
               {/* "+ Add new" in a box: the master's own form over this order. Saved, it is picked here. */}
               {quick?.kind === 'own' && (

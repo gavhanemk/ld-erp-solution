@@ -46,6 +46,7 @@ export function BomLinks({
   onAsk,
   noBomText = 'no approved BOM',
   actionsOnly = false,
+  onView,
 }: {
   bom: BomRef | null | undefined
   draft?: BomRef | null
@@ -55,17 +56,24 @@ export function BomLinks({
   noBomText?: string
   /** Under a rate, where the BOM is already named: the approved one's label left off, its link "Edit BOM". */
   actionsOnly?: boolean
+  /** Opens the approved BOM's summary (29 Dec 2026, the owner): its label then a link. */
+  onView?: () => void
 }) {
   const r = bomRights()
   const link = 'text-primary whitespace-nowrap font-medium hover:underline'
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
       {bom ? (
-        !actionsOnly && (
+        !actionsOnly &&
+        (onView ? (
+          <button type="button" className={`${link} underline decoration-dotted underline-offset-2`} onClick={onView} title="See what this BOM uses, and how much this order needs" data-bom-view>
+            BOM v{bom.version}
+          </button>
+        ) : (
           <span className="text-primary whitespace-nowrap" title="The approved BOM this colour is made from">
             BOM v{bom.version}
           </span>
-        )
+        ))
       ) : (
         <span className="warn-text whitespace-nowrap">{noBomText}</span>
       )}

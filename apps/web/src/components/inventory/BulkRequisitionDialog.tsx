@@ -1,20 +1,22 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { CheckCircle2, CircleAlert, ClipboardList, Loader2, PackageCheck, ScanLine, ShoppingCart, Tag, ThumbsUp, type LucideIcon } from 'lucide-react'
+import { Fragment, useEffect, useState } from 'react'
+import { Ban, CheckCircle2, CircleAlert, ClipboardList, Clock, Loader2, PackageCheck, ScanLine, ShoppingCart, Tag, ThumbsUp, X, type LucideIcon } from 'lucide-react'
 import { api, ApiError, currentUser } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { StepInput } from '@/components/ui/StepInput'
 import { Section } from '@/components/purchase/Section'
-import { newRequestId } from '@/lib/utils'
+import { formatDate, newRequestId } from '@/lib/utils'
 import type { OutwardRef } from '@/components/packages/packageTypes'
 import { ScanIssue } from '@/components/packages/ScanIssue'
 import { ScanIssueModal, scanBlockOf, type ScanBlock } from '@/components/packages/ScanIssueModal'
 import type { ProcessRequisition } from './ProcessDialog'
-import { noBuyBox, planRows, r3, shortOf, spread, startingQty, type FulfilData } from './processPlan'
+import { approvalOf, approvedLines, noBuyBox, planRows, r3, shortOf, spread, startingQty, waitingLines, type FulfilData } from './processPlan'
+import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { isAdminRole } from '@/lib/access'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { otherWayOut, type MoMaterialOut } from './MoMaterialWarning'
+import { NotNeededDialog } from '@/components/production/NotNeededDialog'
 
 /**
  * Several requisitions at once — an MO raises one per department, and taking
@@ -32,8 +34,9 @@ const WORDS: Record<BulkAction, { title: string; icon: LucideIcon; what: string;
   approve: {
     title: 'Approve requisitions',
     icon: ThumbsUp,
-    what: 'Each ticked requisition is approved, and goes to the store to issue or buy.',
-    button: (n) => `Approve ${n}`,
+    what: 'Each ticked material is approved, and goes to the store to issue or buy.',
+    // n is materials ticked (29 Dec 2026, the owner: approve only some of a requisition's materials).
+    button: (n) => `Approve ${n} ${n === 1 ? 'material' : 'materials'}`,
     none: 'Nothing here is waiting for approval.',
   },
   indent: {
@@ -114,9 +117,9 @@ type Result = { ok: boolean; message: string; outward?: OutwardRef; code?: strin
 const fmt = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 /** An item's name, its design no. and colour beside it when it has them: two "Cotton Twill" lines told apart. */
 const named = (i: ShadeFields & { name: string }) => (itemShade(i) ? `${i.name} (${itemShade(i)})` : i.name)
-/** A plan line is always "item: what happens to it" — split there, so the figure lines up instead of running on after the name. */
+/** A plan line is always "item: what happens to it" — split at the last colon (the item's own colour and size carry theirs), so the figure lines up. */
 const splitLine = (t: string) => {
-  const i = t.indexOf(': ')
+  const i = t.lastIndexOf(': ')
   return i === -1 ? { name: t, detail: '' } : { name: t.slice(0, i), detail: t.slice(i + 2) }
 }
 
@@ -146,6 +149,36 @@ export function BulkRequisitionDialog({
   // buys is kept per line — several requisitions' short items picked and typed over as one list.
   const [rowTicked, setRowTicked] = useState<Record<string, boolean>>({})
   const [buyQty, setBuyQty] = useState<Record<string, string>>({})
+  // Approve only: each material ticked on its own, at the quantity approved (29 Dec 2026, the owner) — what is left
+  // unticked waits for approval in a new requisition; a quantity typed lower is all that is approved of it.
+  const [lineTicked, setLineTicked] = useState<Record<string, boolean>>({})
+  const [approveQty, setApproveQty] = useState<Record<string, string>>({})
+  // A material of an order's requisition being marked not needed on that order (29 Dec 2026, the owner), and what it said.
+  const [dropping, setDropping] = useState<{ mr: ProcessRequisition; line: ProcessRequisition['lines'][number] } | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  // A waiting material marked to be refused, with its reason (sent with Approve), and the one being asked about.
+  const [refuse, setRefuse] = useState<Record<string, string>>({})
+  const [refusing, setRefusing] = useState<{ lineId: string; name: string } | null>(null)
+  const dropped = (mrId: string, lineId: string, message: string) => {
+    setDropping(null)
+    setNotice(message)
+    // The line is off the requisition now (or asks for nothing): out of the window; a requisition left empty is closed.
+    setPlans((ps) =>
+      ps
+        ? ps.map((p) => {
+            if (p.mr.id !== mrId) return p
+            const lines = p.mr.lines.filter((l) => l.id !== lineId)
+            return lines.length ? { ...p, mr: { ...p.mr, lines } } : { ...p, mr: { ...p.mr, lines }, call: null, why: 'Nothing left on it: closed.' }
+          })
+        : ps,
+    )
+    setLineTicked((t) => {
+      const n = { ...t }
+      delete n[lineId]
+      return n
+    })
+    onDone()
+  }
   const [results, setResults] = useState<Record<string, Result>>({})
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -157,15 +190,18 @@ export function BulkRequisitionDialog({
   const plan = async (mr: ProcessRequisition): Promise<Plan> => {
     const base = { mr, lines: [] as string[], call: null, why: null }
     if (action === 'approve') {
-      if (mr.status !== 'PENDING') return { ...base, why: 'Already decided.' }
+      // Its materials still waiting (29 Dec 2026: a status on each material) — all of a new one, the rest of a part approved one.
+      const waitingHere = waitingLines(mr)
+      if (!waitingHere.length) return { ...base, why: 'Already decided.' }
       if (mr.raisedBy?.id === me?.id && !admin) return { ...base, why: 'You raised it, so somebody else approves it.' }
-      return { ...base, lines: mr.lines.map((l) => `${named(l.item)}: ${fmt(Number(l.requestedQty))} ${l.item.uom.symbol}`), call: { method: 'patch', path: `/inventory/requisitions/${mr.id}/approve`, body: {} } }
+      return { ...base, lines: waitingHere.map((l) => `${named(l.item)}: ${fmt(Number(l.requestedQty))} ${l.item.uom.symbol}`), call: { method: 'patch', path: `/inventory/requisitions/${mr.id}/approve`, body: {} } }
     }
     if (mr.status !== 'APPROVED' || mr.closedAt || mr.issuedAt) return { ...base, why: mr.status === 'PENDING' ? 'Waiting for approval first.' : 'Nothing more is owed on it.' }
     const canIssue = admin || (me?.id !== mr.raisedBy?.id && me?.id !== mr.approvedBy?.id)
     if (action === 'issue' && !canIssue) return { ...base, why: 'You raised or approved it, so somebody else in the store issues it.' }
     const res = await api.get<{ data: FulfilData }>(`/inventory/requisitions/${mr.id}/fulfil`)
-    const rows = planRows(mr.lines, res.data)
+    // Only approved materials are the store's to issue or buy.
+    const rows = planRows(approvedLines(mr), res.data)
     const start = startingQty(rows, canIssue)
     if (action === 'indent') {
       const buy = rows
@@ -242,6 +278,10 @@ export function BulkRequisitionDialog({
         // to be picked deliberately, not acted on in full unless the person chooses Select all.
         const rows = ps.flatMap((p) => p.buyRows ?? [])
         setBuyQty(Object.fromEntries(rows.map((r) => [r.lineId, String(r.suggested)])))
+        // Approve starts with every material ticked at what was asked: as approving the whole requisition was.
+        const asked = ps.filter((p) => p.call && action === 'approve').flatMap((p) => waitingLines(p.mr))
+        setLineTicked(Object.fromEntries(asked.map((l) => [l.id, true])))
+        setApproveQty(Object.fromEntries(asked.map((l) => [l.id, String(Number(l.requestedQty))])))
       })
     return () => {
       alive = false
@@ -320,12 +360,25 @@ export function BulkRequisitionDialog({
       : []
   })
 
+  const qtyOf = (lineId: string) => Number(approveQty[lineId] || 0)
+  const approveCalls: Array<{ mr: ProcessRequisition; call: NonNullable<Plan['call']> }> = (plans ?? []).flatMap((p) => {
+    if (action !== 'approve' || !p.call) return []
+    const waiting = waitingLines(p.mr)
+    const picked = waiting.filter((l) => lineTicked[l.id] && !refuse[l.id])
+    const refused = waiting.filter((l) => refuse[l.id]).map((l) => ({ lineId: l.id, reason: refuse[l.id] }))
+    if (!picked.length && !refused.length) return []
+    // Everything waiting, at what was asked, nothing refused: an empty body (approve it all, as before).
+    const whole = !refused.length && picked.length === waiting.length && picked.every((l) => Math.abs(qtyOf(l.id) - Number(l.requestedQty)) < 1e-9)
+    const body = whole ? {} : { ...(picked.length ? { lines: picked.map((l) => ({ lineId: l.id, qty: r3(qtyOf(l.id)) })) } : {}), ...(refused.length ? { refuse: refused } : {}) }
+    return [{ mr: p.mr, call: { ...p.call, body } }]
+  })
+
   const chosen: Array<{ mr: ProcessRequisition; call: NonNullable<Plan['call']>; outward?: OutwardRef }> =
     action === 'indent'
       ? indentCalls.filter((c) => !results[c.mr.id])
       : action === 'issue'
         ? issueCalls.filter((c) => !results[c.mr.id])
-        : (plans ?? []).flatMap((p) => (p.call && ticked[p.mr.id] && !results[p.mr.id] ? [{ mr: p.mr, call: p.call, outward: p.outward }] : []))
+        : approveCalls.filter((c) => !results[c.mr.id])
   const ran = Object.keys(results).length > 0
   // The button's own count — materials ticked for indent and issue (several requisitions' items
   // picked as one list), requisitions ticked for approve (there each is the one thing being decided).
@@ -334,7 +387,7 @@ export function BulkRequisitionDialog({
       ? allBuyRows.filter((r) => rowTicked[r.lineId] && r3(Number(buyQty[r.lineId] || 0)) > 0).length
       : action === 'issue'
         ? allIssueRows.filter((r) => rowTicked[r.lineId]).length
-        : chosen.length
+        : (plans ?? []).filter((p) => p.call && !results[p.mr.id]).reduce((n, p) => n + waitingLines(p.mr).filter((l) => lineTicked[l.id] && !refuse[l.id]).length, 0)
 
   /**
    * One requisition's issue call, several lines at a time: the server refuses
@@ -381,6 +434,13 @@ export function BulkRequisitionDialog({
 
   // One at a time, in order: each is its own save, and one refused does not stop the rest.
   const run = async () => {
+    if (action === 'approve') {
+      const bad = chosen.flatMap((c) => waitingLines(c.mr)).find((l) => lineTicked[l.id] && !refuse[l.id] && (qtyOf(l.id) <= 0 || qtyOf(l.id) > Number(l.requestedQty) + 1e-9))
+      if (bad) {
+        setError(`${bad.item.name.trim()}: type how much to approve — more than 0, and no more than the ${fmt(Number(bad.requestedQty))} ${bad.item.uom.symbol} asked for.`)
+        return
+      }
+    }
     setRunning(true)
     setError(null)
     const toScan: ScanBlock[] = []
@@ -419,6 +479,124 @@ export function BulkRequisitionDialog({
     void refreshOne(mrId)
   }
 
+  // Approve: the requisitions by MO, as the indent and issue tables are; each material ticked on its own.
+  const approvable = (plans ?? []).filter((p) => p.call && !results[p.mr.id])
+  const approvableLines = approvable.flatMap((p) => waitingLines(p.mr))
+  const approveTickedCount = approvableLines.filter((l) => lineTicked[l.id] && !refuse[l.id]).length
+  const allApproveTicked = approvableLines.length > 0 && approveTickedCount === approvableLines.length
+  const tickedOf = (p: Plan) => waitingLines(p.mr).filter((l) => lineTicked[l.id] && !refuse[l.id]).length
+  const refusedOf = (p: Plan) => waitingLines(p.mr).filter((l) => refuse[l.id]).length
+  // Ticking a material takes back its refusal.
+  const tickAll = (lines: Array<{ id: string }>, on: boolean) => {
+    setLineTicked((t) => ({ ...t, ...Object.fromEntries(lines.map((l) => [l.id, on])) }))
+    if (on) setRefuse((r) => Object.fromEntries(Object.entries(r).filter(([id]) => !lines.some((l) => l.id === id))))
+  }
+  const refuseCount = approvable.reduce((n, p) => n + refusedOf(p), 0)
+  // Neither ticked nor refused: it stays waiting on its own requisition (29 Dec 2026: a status on each material).
+  const waitCount = approvable.reduce((n, p) => n + waitingLines(p.mr).length - tickedOf(p) - refusedOf(p), 0)
+  // Short enough to sit beside the buttons: what happens to the rest, else what approving does.
+  const approveNote = [
+    waitCount || refuseCount ? '' : w.what,
+    refuseCount ? `${refuseCount} ${refuseCount === 1 ? 'material is' : 'materials are'} refused.` : '',
+    waitCount ? `${waitCount} unticked ${waitCount === 1 ? 'material stays' : 'materials stay'} waiting for approval on ${waitCount === 1 ? 'its' : 'their'} requisition.` : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+  const approveLabel =
+    approveTickedCount && refuseCount
+      ? `Approve ${approveTickedCount} · refuse ${refuseCount}`
+      : refuseCount
+        ? `Refuse ${refuseCount} ${refuseCount === 1 ? 'material' : 'materials'}`
+        : w.button(approveTickedCount)
+  /** Under an unticked material: what happens to it, and — on an order's requisition — Mark not needed. Ticked: nothing. */
+  const untickedStrip = (p: Plan, l: ProcessRequisition['lines'][number]) =>
+    refuse[l.id] ? (
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5" data-refused={l.item.code}>
+        <span className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-[11px] font-medium text-red-500">
+          <X size={12} className="shrink-0" /> Will be refused: {refuse[l.id]}
+        </span>
+        <button
+          type="button"
+          className="border-border bg-card text-foreground hover:border-primary hover:text-primary inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors"
+          onClick={() => setRefuse((r) => Object.fromEntries(Object.entries(r).filter(([id]) => id !== l.id)))}
+          disabled={running}
+        >
+          Undo
+        </button>
+      </div>
+    ) : (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1.5" data-unticked={l.item.code}>
+      <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium warn-text">
+        <Clock size={12} className="shrink-0" />
+        Not approved now — stays waiting on this requisition
+      </span>
+      <button
+        type="button"
+        className="border-border bg-card text-foreground inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors hover:border-red-500 hover:text-red-500"
+        onClick={() => setRefusing({ lineId: l.id, name: l.item.name.trim() })}
+        disabled={running}
+        data-refuse-line={l.item.code}
+      >
+        <X size={12} className="shrink-0" /> Refuse
+      </button>
+      {p.mr.mo && (
+        <button
+          type="button"
+          className="border-border bg-card text-foreground hover:border-primary hover:text-primary inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors"
+          onClick={() => setDropping({ mr: p.mr, line: l })}
+          disabled={running}
+          title={`${p.mr.mo.moNumber} can be made without it: it is let go here and the order stops asking for it`}
+          data-not-needed-line={l.item.code}
+        >
+          <Ban size={12} className="shrink-0" /> Mark not needed on this order
+        </button>
+      )}
+    </div>
+    )
+  /** A material already decided, as it stands: approved (by whom) or refused (why). */
+  const decidedChip = (p: Plan, l: ProcessRequisition['lines'][number]) =>
+    approvalOf(l, p.mr) === 'APPROVED' ? (
+      <span className="inline-flex flex-col items-end gap-0.5" title={l.decidedAt ? `On ${formatDate(l.decidedAt)}` : undefined}>
+        <span className="badge badge-success whitespace-nowrap">Approved</span>
+        {l.decidedBy && <span className="text-muted-foreground text-[10px]">{l.decidedBy.name}</span>}
+      </span>
+    ) : (
+      <span className="badge badge-danger" title={l.refuseReason ?? undefined}>
+        Refused{l.refuseReason ? `: ${l.refuseReason}` : ''}
+      </span>
+    )
+  const placesOf = (l: ProcessRequisition['lines'][number]) => l.item.decimalPlaces ?? l.item.uom.decimalPlaces ?? 3
+  const qtyBox = (l: ProcessRequisition['lines'][number], cls = 'h-8 w-24') => {
+    const asked = Number(l.requestedQty)
+    const q = qtyOf(l.id)
+    const bad = !!lineTicked[l.id] && (q <= 0 || q > asked + 1e-9)
+    return (
+      <StepInput
+        decimals={placesOf(l) > 0}
+        max={asked}
+        disabled={!lineTicked[l.id] || running}
+        className={`form-input ${cls} px-2 text-right text-xs tabular-nums ${bad ? 'border-amber-500' : ''}`}
+        value={approveQty[l.id] ?? ''}
+        placeholder="0"
+        onValueChange={(v) => setApproveQty((x) => ({ ...x, [l.id]: v }))}
+        aria-label={`Approve how much ${l.item.name.trim()}`}
+        title={bad ? `More than 0, and no more than the ${fmt(asked)} asked for` : undefined}
+        data-approve-qty={l.id}
+      />
+    )
+  }
+  const approveGroups = (() => {
+    const m = new Map<string, { key: string; moNumber: string | null; plans: Plan[] }>()
+    for (const p of plans ?? []) {
+      const key = p.mr.mo?.moNumber ?? '\0none'
+      const g = m.get(key) ?? { key, moNumber: p.mr.mo?.moNumber ?? null, plans: [] }
+      g.plans.push(p)
+      m.set(key, g)
+    }
+    return [...m.values()]
+  })()
+  const anyStyle = (plans ?? []).some((p) => p.mr.lines.some((l) => l.styleNo))
+
   const okCount = Object.values(results).filter((r) => r.ok).length
   // Every requisition the window opened with already has nothing to do — most often
   // because it was already issued in full a moment ago. Treated the same as "done,
@@ -438,14 +616,14 @@ export function BulkRequisitionDialog({
             ? `${allIssueRows.length} ${allIssueRows.length === 1 ? 'material' : 'materials'} across ${count} ${count === 1 ? 'requisition' : 'requisitions'}`
             : `${count} ${count === 1 ? 'requisition' : 'requisitions'} from the list`
       }
-      width={action === 'indent' || action === 'issue' ? 'max-w-none' : 'max-w-3xl'}
+      width={action === 'indent' || action === 'issue' ? 'max-w-none' : 'max-w-4xl'}
       // The table below is busy enough without its own action repeated above it too.
       primaryInHeader={false}
       // All done: nothing left to run, so the only button is one Close (and the × in the corner).
       primary={
         doneState ? null : (
           <button type="button" className="btn-primary" onClick={() => void run()} disabled={running || !plans || !chosen.length}>
-            {running ? <Loader2 size={15} className="animate-spin" /> : <w.icon size={15} />} {w.button(tickedRowCount)}
+            {running ? <Loader2 size={15} className="animate-spin" /> : <w.icon size={15} />} {action === 'approve' ? approveLabel : w.button(tickedRowCount)}
           </button>
         )
       }
@@ -454,11 +632,16 @@ export function BulkRequisitionDialog({
           {ran || nothingToDo ? 'Close' : 'Cancel'}
         </button>
       }
-      footerNote={ran ? `${okCount} of ${Object.keys(results).length} done.` : nothingToDo ? undefined : w.what}
+      footerNote={ran ? `${okCount} of ${Object.keys(results).length} done.` : nothingToDo ? undefined : action === 'approve' ? approveNote : w.what}
       error={error}
       onClose={onClose}
       busy={running}
     >
+      {notice && (
+        <p className="mb-3 flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-foreground" data-approve-notice>
+          <CheckCircle2 size={14} className="mt-px shrink-0 text-emerald-600" /> {notice}
+        </p>
+      )}
       {!plans ? (
         <p className="text-muted-foreground flex items-center gap-2 text-sm">
           <Loader2 size={15} className="animate-spin" /> Working out what each one needs…
@@ -583,6 +766,238 @@ export function BulkRequisitionDialog({
                 </tbody>
               ))}
             </table>
+          </div>
+        </Section>
+      ) : action === 'approve' && !ran ? (
+        // A table like the indent and issue windows' (29 Dec 2026, the owner: "structured professional elegant"):
+        // each requisition a row, each of its materials ticked on its own with the quantity approved.
+        <Section
+          icon={ClipboardList}
+          title="Requisitions to approve"
+          actions={
+            approvableLines.length > 1 ? (
+              <label className="flex cursor-pointer select-none items-center gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  className="accent-primary"
+                  checked={allApproveTicked}
+                  ref={(el) => {
+                    if (el) el.indeterminate = approveTickedCount > 0 && !allApproveTicked
+                  }}
+                  onChange={(e) => tickAll(approvableLines, e.target.checked)}
+                  aria-label="Select all"
+                />
+                <span className="text-muted-foreground">
+                  {approveTickedCount} of {approvableLines.length} {approvableLines.length === 1 ? 'material' : 'materials'} ticked
+                </span>
+              </label>
+            ) : undefined
+          }
+        >
+          <div className="border-border hidden overflow-x-auto rounded-lg border sm:block">
+            <table className="data-table table-compact w-full min-w-[720px]" data-approve-table>
+              <thead>
+                <tr className="bg-secondary divide-border/60 divide-x">
+                  <th style={{ width: 36 }} />
+                  <th>Material</th>
+                  {anyStyle && <th style={{ width: '18%' }}>Style</th>}
+                  <th style={{ textAlign: 'right', width: '8rem' }}>Asked</th>
+                  <th style={{ textAlign: 'right', width: '10rem' }}>Approve</th>
+                </tr>
+              </thead>
+              {approveGroups.map((g) => (
+                <tbody key={g.key} className="border-border border-t-2">
+                  <tr className="bg-secondary/60">
+                    <td colSpan={anyStyle ? 5 : 4} className="px-3 py-1.5">
+                      <span className="text-primary font-mono text-xs font-semibold">{g.moNumber ?? 'No manufacturing order'}</span>
+                      <span className="text-muted-foreground ml-2 text-[11px]">
+                        {g.plans.length} {g.plans.length === 1 ? 'requisition' : 'requisitions'}
+                      </span>
+                    </td>
+                  </tr>
+                  {g.plans.map((p) => {
+                    const t = tickedOf(p)
+                    const waitingHere = waitingLines(p.mr)
+                    const all = t === waitingHere.length
+                    const decided = p.mr.lines.length - waitingHere.length
+                    return (
+                      <Fragment key={p.mr.id}>
+                        <tr className={`bg-card ${p.call ? '' : 'opacity-60'}`} data-approve-mr={p.mr.mrNumber}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              className="accent-primary"
+                              checked={!!p.call && all}
+                              ref={(el) => {
+                                if (el) el.indeterminate = !!p.call && t > 0 && !all
+                              }}
+                              disabled={!p.call || running}
+                              onChange={(e) => tickAll(waitingHere, e.target.checked)}
+                              aria-label={`Include all of ${p.mr.mrNumber}`}
+                            />
+                          </td>
+                          <td colSpan={anyStyle ? 4 : 3}>
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                              <span className="text-foreground font-mono text-[13px] font-semibold">{p.mr.mrNumber}</span>
+                              <span className="badge badge-neutral">{p.mr.department.name}</span>
+                              <span className="text-muted-foreground">
+                                {p.mr.raisedBy ? `Raised by ${p.mr.raisedBy.name} · ` : ''}
+                                {formatDate(p.mr.requestDate)}
+                              </span>
+                              {decided > 0 && <span className="badge badge-info">Part approved</span>}
+                              <span className="text-muted-foreground ml-auto">
+                                {p.call && !all
+                                  ? `${t} of ${waitingHere.length} waiting ticked`
+                                  : `${waitingHere.length} ${waitingHere.length === 1 ? 'material' : 'materials'} waiting${decided ? ` · ${decided} decided` : ''}`}
+                              </span>
+                            </div>
+                            {p.why && <div className="warn-text mt-1 text-[11px]">{p.why}</div>}
+                          </td>
+                        </tr>
+                        {p.call &&
+                          p.mr.lines.map((l) => {
+                            const waits = approvalOf(l, p.mr) === 'PENDING'
+                            const on = waits && !!lineTicked[l.id] && !refuse[l.id]
+                            const asked = Number(l.requestedQty)
+                            const cut = on && qtyOf(l.id) > 0 && qtyOf(l.id) < asked - 1e-9
+                            if (!waits)
+                              return (
+                                <tr key={l.id} className="text-muted-foreground" data-approve-decided={l.item.code}>
+                                  <td />
+                                  <td className="text-xs">
+                                    <span className="font-mono">{l.item.code}</span> — {l.item.name}
+                                    {itemShade(l.item) && <div className="text-[11px]">{itemShade(l.item)}</div>}
+                                  </td>
+                                  {anyStyle && <td className="text-xs">{l.styleNo || '—'}</td>}
+                                  <td className="text-right text-xs tabular-nums">
+                                    {fmt(asked)} {l.item.uom.symbol}
+                                  </td>
+                                  <td className="text-right">{decidedChip(p, l)}</td>
+                                </tr>
+                              )
+                            return (
+                              <tr key={l.id} className={on ? '' : refuse[l.id] ? 'bg-red-500/5' : 'bg-amber-500/5'} data-approve-line={l.item.code}>
+                                <td>
+                                  <input
+                                    type="checkbox"
+                                    className="accent-primary"
+                                    checked={on}
+                                    disabled={running}
+                                    onChange={(e) => tickAll([l], e.target.checked)}
+                                    aria-label={`Approve ${l.item.name.trim()}`}
+                                  />
+                                </td>
+                                <td className="text-xs">
+                                  <span className="text-primary font-mono">{l.item.code}</span> — <span className="text-foreground">{l.item.name}</span>
+                                  {l.ownership === 'CUSTOMER_OWNED' && <span className="badge badge-info ml-2">Customer&apos;s</span>}
+                                  {itemShade(l.item) && <div className="text-muted-foreground text-[11px]">{itemShade(l.item)}</div>}
+                                  {!on && untickedStrip(p, l)}
+                                </td>
+                                {anyStyle && <td className="text-muted-foreground text-xs">{l.styleNo || '—'}</td>}
+                                <td className="text-right text-xs tabular-nums">
+                                  <span className="text-foreground">{fmt(asked)}</span> <span className="text-muted-foreground">{l.item.uom.symbol}</span>
+                                </td>
+                                <td>
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    {qtyBox(l)}
+                                    <span className="text-muted-foreground w-8 text-xs">{l.item.uom.symbol}</span>
+                                  </div>
+                                  {cut && <div className="text-primary mt-0.5 text-right text-[11px]">{fmt(asked - qtyOf(l.id))} not approved</div>}
+                                </td>
+                              </tr>
+                            )
+                          })}
+                      </Fragment>
+                    )
+                  })}
+                </tbody>
+              ))}
+            </table>
+          </div>
+          {/* On a phone: a card a requisition, each material ticked and its quantity typed under it. */}
+          <div className="space-y-3 sm:hidden">
+            {approveGroups.map((g) => (
+              <div key={g.key} className="space-y-2">
+                <p className="text-primary px-1 font-mono text-xs font-semibold">{g.moNumber ?? 'No manufacturing order'}</p>
+                {g.plans.map((p) => {
+                  const t = tickedOf(p)
+                  const waitingHere = waitingLines(p.mr)
+                  const all = t === waitingHere.length
+                  return (
+                    <div key={p.mr.id} className={`border-border bg-card rounded-lg border p-3 ${p.call ? '' : 'opacity-60'}`}>
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          className="accent-primary"
+                          checked={!!p.call && all}
+                          ref={(el) => {
+                            if (el) el.indeterminate = !!p.call && t > 0 && !all
+                          }}
+                          disabled={!p.call || running}
+                          onChange={(e) => tickAll(waitingHere, e.target.checked)}
+                          aria-label={`Include all of ${p.mr.mrNumber}`}
+                        />
+                        <span className="text-foreground font-mono text-[13px] font-semibold">{p.mr.mrNumber}</span>
+                        <span className="badge badge-neutral">{p.mr.department.name}</span>
+                      </label>
+                      <p className="text-muted-foreground mt-1 text-[11px]">
+                        {p.mr.raisedBy ? `Raised by ${p.mr.raisedBy.name} · ` : ''}
+                        {formatDate(p.mr.requestDate)}
+                      </p>
+                      {p.why && <p className="warn-text mt-1 text-[11px]">{p.why}</p>}
+                      {p.call && (
+                        <ul className="border-border divide-border mt-2 divide-y border-t">
+                          {p.mr.lines.map((l) => {
+                            const waits = approvalOf(l, p.mr) === 'PENDING'
+                            const on = waits && !!lineTicked[l.id] && !refuse[l.id]
+                            if (!waits)
+                              return (
+                                <li key={l.id} className="text-muted-foreground flex items-start justify-between gap-2 py-2 text-xs">
+                                  <span className="min-w-0">
+                                    <span className="block">{l.item.name}</span>
+                                    <span className="block text-[11px]">
+                                      <span className="font-mono">{l.item.code}</span> · {fmt(Number(l.requestedQty))} {l.item.uom.symbol}
+                                    </span>
+                                  </span>
+                                  {decidedChip(p, l)}
+                                </li>
+                              )
+                            return (
+                              <li key={l.id} className={`flex items-start gap-2 py-2 text-xs ${on ? '' : refuse[l.id] ? '-mx-3 bg-red-500/5 px-3' : '-mx-3 bg-amber-500/5 px-3'}`}>
+                                <input
+                                  type="checkbox"
+                                  className="accent-primary mt-0.5"
+                                  checked={on}
+                                  disabled={running}
+                                  onChange={(e) => tickAll([l], e.target.checked)}
+                                  aria-label={`Approve ${l.item.name.trim()}`}
+                                />
+                                <span className="min-w-0 flex-1">
+                                  <span className="text-foreground block">{l.item.name}</span>
+                                  <span className="text-muted-foreground block text-[11px]">
+                                    <span className="font-mono">{l.item.code}</span>
+                                    {itemShade(l.item) ? ` · ${itemShade(l.item)}` : ''}
+                                    {l.ownership === 'CUSTOMER_OWNED' ? " · Customer's" : ''}
+                                  </span>
+                                  <span className="text-muted-foreground block text-[11px]">
+                                    Asked {fmt(Number(l.requestedQty))} {l.item.uom.symbol}
+                                  </span>
+                                  {!on && untickedStrip(p, l)}
+                                </span>
+                                <span className="flex shrink-0 items-center gap-1">
+                                  {qtyBox(l, 'h-8 w-20')}
+                                  <span className="text-muted-foreground text-[11px]">{l.item.uom.symbol}</span>
+                                </span>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            ))}
           </div>
         </Section>
       ) : action === 'issue' && !ran ? (
@@ -774,6 +1189,33 @@ export function BulkRequisitionDialog({
         </div>
       )}
       {scanning && <ScanIssueModal blocks={scanning} onIssued={scannedOff} onClose={() => setScanning(null)} />}
+      {refusing && (
+        <ReasonDialog
+          title={`Refuse ${refusing.name}?`}
+          description="Only this material is refused; the rest of the requisition is decided as ticked. Saved when you press the window's button."
+          confirmLabel="Refuse it"
+          danger
+          minLength={3}
+          placeholder="Why it is refused"
+          onConfirm={(reason) => {
+            setRefuse((r) => ({ ...r, [refusing.lineId]: reason }))
+            setLineTicked((t) => ({ ...t, [refusing.lineId]: false }))
+            setRefusing(null)
+          }}
+          onCancel={() => setRefusing(null)}
+        />
+      )}
+      {dropping && dropping.mr.mo && (
+        <NotNeededDialog
+          moId={dropping.mr.mo.id}
+          moNumber={dropping.mr.mo.moNumber}
+          item={dropping.line.item}
+          target={{ mrLineId: dropping.line.id }}
+          still={`${fmt(Math.max(0, Number(dropping.line.requestedQty) - Number(dropping.line.issuedQty)))} ${dropping.line.item.uom.symbol} on ${dropping.mr.mrNumber}`}
+          onClose={() => setDropping(null)}
+          onSaved={(msg) => dropped(dropping.mr.id, dropping.line.id, msg)}
+        />
+      )}
     </FormFrame>
   )
 }

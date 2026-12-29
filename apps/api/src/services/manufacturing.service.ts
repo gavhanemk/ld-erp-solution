@@ -528,7 +528,8 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       : Promise.resolve([]),
     db.warehouse.findMany({ where: { isActive: true, ...issuingStore }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     db.materialRequisitionLine.findMany({
-      where: { mr: { moId: mo.id, status: { not: 'REJECTED' } } },
+      // A refused material is not asked for (29 Dec 2026): it shows again as still to ask for.
+      where: { approval: { not: 'REJECTED' }, mr: { moId: mo.id, status: { not: 'REJECTED' } } },
       select: {
         itemId: true,
         ownership: true,
@@ -555,7 +556,8 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
     // actually approved.
     itemIds.length
       ? db.materialRequisitionLine.findMany({
-          where: { itemId: { in: itemIds }, ownership: 'OWNED', mr: { status: 'PENDING', OR: [{ moId: null }, { moId: { not: mo.id } }] } },
+          // Each material still waiting (29 Dec 2026): on a waiting requisition, or a part approved one.
+          where: { itemId: { in: itemIds }, ownership: 'OWNED', approval: 'PENDING', mr: { status: { not: 'REJECTED' }, closedAt: null, OR: [{ moId: null }, { moId: { not: mo.id } }] } },
           select: { itemId: true, warehouseId: true, requestedQty: true, issuedQty: true },
         })
       : Promise.resolve([]),
@@ -593,8 +595,16 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
     const c = chosen.find((x) => x.itemId === r.item.id && x.bomDepartmentId === (r.department?.id ?? ''))
     return c ? (chosenOps.find((o) => o.id === c.operationId) ?? null) : null
   }
+  // Materials not needed on this order (29 Dec 2026, the owner): kept on the order, by item and the BOM's department.
+  const notNeeded = await db.moMaterialNotNeeded.findMany({ where: { moId: mo.id }, select: { itemId: true, bomDepartmentId: true, reason: true, markedById: true, markedAt: true } })
+  const markers = notNeeded.length ? await db.user.findMany({ where: { id: { in: [...new Set(notNeeded.map((x) => x.markedById))] } }, select: { id: true, name: true } }) : []
+  const notNeededOf = (r: { item: { id: string }; department: { id: string } | null }) => {
+    const x = notNeeded.find((y) => y.itemId === r.item.id && y.bomDepartmentId === (r.department?.id ?? ''))
+    return x ? { reason: x.reason, by: markers.find((u) => u.id === x.markedById)?.name ?? null, at: x.markedAt } : null
+  }
   const data = [...rows.values()].map((r) => {
     const choice = choiceOf(r)
+    const nn = notNeededOf(r)
     const stores = stock
       .filter((s) => s.itemId === r.item.id && s.ownership === r.ownership && (s.ownerCustomerId ?? null) === r.ownerCustomerId)
       // Free, by the one rule: less what is held for other work (our own stock only is ever held).
@@ -634,7 +644,7 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
     const extra = extraGiven.has(ek) ? 0 : (extraOf.get(ek) ?? 0)
     extraGiven.add(ek)
     // Also up: an older requisition asked for 2.1 of 3 cartons leaves 1 to ask, not 0.9.
-    const toRequest = roundUpToPlaces(round3(Math.max(0, required + extra - requested)), r.item.places)
+    const toRequest = nn ? 0 : roundUpToPlaces(round3(Math.max(0, required + extra - requested)), r.item.places)
     return {
       key: r.key,
       baseKey: r.baseKey,
@@ -664,6 +674,8 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       requested,
       toRequest,
       short: round3(Math.max(0, toRequest - inStock)),
+      /** Not needed on this order: why, who and when (29 Dec 2026). It asks for nothing more. */
+      notNeeded: nn,
       stores,
       defaultStoreId: stores[0]?.id ?? warehouses[0]?.id ?? null,
     }

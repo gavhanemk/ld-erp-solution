@@ -65,7 +65,7 @@ export async function processChangePreview(db: Db, moId: string, a: Pick<ChangeI
 
   const [lines, trims, challans, handed] = await Promise.all([
     db.materialRequisitionLine.findMany({
-      where: { itemId: item.id, mr: { moId, departmentId: from.id, status: { not: 'REJECTED' } } },
+      where: { itemId: item.id, approval: { not: 'REJECTED' }, mr: { moId, departmentId: from.id, status: { not: 'REJECTED' } } },
       select: {
         id: true,
         requestedQty: true,
@@ -164,7 +164,7 @@ async function moveOpenPart(tx: Tx, p: Awaited<ReturnType<typeof processChangePr
   for (const mrId of new Set(p.lines.map((l) => l.mrId))) await lockRow(tx, 'requisition', mrId)
   const old = await tx.materialRequisitionLine.findMany({
     where: { id: { in: p.lines.map((l) => l.id) } },
-    select: { id: true, requestedQty: true, issuedQty: true, warehouseId: true, ownership: true, ownerCustomerId: true, styleNo: true, styleId: true, mr: { select: { id: true, mrNumber: true, status: true, approvedById: true, approvedAt: true, soId: true, requiredDate: true } } },
+    select: { id: true, requestedQty: true, issuedQty: true, warehouseId: true, ownership: true, ownerCustomerId: true, styleNo: true, styleId: true, approval: true, decidedById: true, decidedAt: true, mr: { select: { id: true, mrNumber: true, status: true, approvedById: true, approvedAt: true, soId: true, requiredDate: true } } },
   })
   const qty = r3(old.reduce((s, l) => s + Math.max(0, n(l.requestedQty) - n(l.issuedQty)), 0))
   if (qty <= EPS) return null
@@ -182,12 +182,18 @@ async function moveOpenPart(tx: Tx, p: Awaited<ReturnType<typeof processChangePr
     for (const l of old) {
       const open = r3(n(l.requestedQty) - n(l.issuedQty))
       if (open <= EPS) continue
+      // Approved stays approved, waiting stays waiting, where it moves (29 Dec 2026: a status on each material).
       const same = await tx.materialRequisitionLine.findFirst({
-        where: { mrId: target.id, itemId: d.itemId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, warehouseId: l.warehouseId },
+        where: { mrId: target.id, itemId: d.itemId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, warehouseId: l.warehouseId, approval: l.approval },
         select: { id: true },
       })
       if (same) await tx.materialRequisitionLine.update({ where: { id: same.id }, data: { requestedQty: { increment: open } } })
-      else await tx.materialRequisitionLine.create({ data: { mrId: target.id, itemId: d.itemId, requestedQty: open, warehouseId: l.warehouseId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, styleNo: l.styleNo, styleId: l.styleId, purpose } })
+      else
+        await tx.materialRequisitionLine.create({
+          data: { mrId: target.id, itemId: d.itemId, requestedQty: open, warehouseId: l.warehouseId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, styleNo: l.styleNo, styleId: l.styleId, purpose, approval: l.approval, decidedById: l.decidedById, decidedAt: l.decidedAt },
+        })
+      // A moved approved line makes a waiting requisition approved.
+      if (l.approval === 'APPROVED') await tx.materialRequisition.updateMany({ where: { id: target.id, status: 'PENDING' }, data: { status: 'APPROVED', approvedById: l.decidedById ?? userId, approvedAt: l.decidedAt ?? new Date() } })
     }
   } else {
     const made = await createRequisition(
@@ -205,7 +211,10 @@ async function moveOpenPart(tx: Tx, p: Awaited<ReturnType<typeof processChangePr
       userId,
     )
     // The quantity was approved once, on the old requisition: it stays approved where it moves.
-    if (first.mr.status === 'APPROVED') await tx.materialRequisition.update({ where: { id: made.id }, data: { status: 'APPROVED', approvedById: first.mr.approvedById ?? userId, approvedAt: first.mr.approvedAt ?? new Date() } })
+    if (old.every((l) => l.approval === 'APPROVED')) {
+      await tx.materialRequisition.update({ where: { id: made.id }, data: { status: 'APPROVED', approvedById: first.mr.approvedById ?? userId, approvedAt: first.mr.approvedAt ?? new Date() } })
+      await tx.materialRequisitionLine.updateMany({ where: { mrId: made.id }, data: { approval: 'APPROVED', decidedById: first.decidedById ?? first.mr.approvedById ?? userId, decidedAt: first.decidedAt ?? new Date() } })
+    }
     target = { id: made.id, mrNumber: made.mrNumber }
   }
   // The old lines keep what was issued; what was held for their open part on the racks is let go.
@@ -215,7 +224,7 @@ async function moveOpenPart(tx: Tx, p: Awaited<ReturnType<typeof processChangePr
   }
   // An old requisition now wholly issued is done; one with nothing issued at all is closed.
   for (const mrId of new Set(old.map((l) => l.mr.id))) {
-    const ls = await tx.materialRequisitionLine.findMany({ where: { mrId }, select: { requestedQty: true, issuedQty: true } })
+    const ls = await tx.materialRequisitionLine.findMany({ where: { mrId, approval: { not: 'REJECTED' } }, select: { requestedQty: true, issuedQty: true } })
     if (ls.every((l) => n(l.issuedQty) >= n(l.requestedQty) - EPS)) {
       const anyIssued = ls.some((l) => n(l.issuedQty) > EPS)
       await tx.materialRequisition.update({

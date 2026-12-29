@@ -478,7 +478,7 @@ export async function homeDashboard(opts: { days: number; access: HomeAccess }) 
             JOIN ld_erp.items i ON i.id = s."itemId"
             WHERE s."transactionDate" >= ${prevFrom} AND s.ownership = 'OWNED' AND i.type::text <> 'FIXED_ASSET'
             GROUP BY 1, 2`,
-          prisma.materialRequisition.count({ where: { status: 'PENDING', closedAt: null } }),
+          prisma.materialRequisition.count({ where: { status: { not: 'REJECTED' }, closedAt: null, lines: { some: { approval: 'PENDING' } } } }),
           prisma.materialRequisition.count({ where: { status: 'APPROVED', closedAt: null, issuedAt: null } }),
           prisma.jobWorkChallan.findMany({
             where: { status: { in: ['SENT', 'PARTLY_BACK'] } },

@@ -774,6 +774,21 @@ export function CustomerMaterialDialog({
     received: totalsByUnit()
       .filter((t) => t.received > 0)
       .map((t) => `${fmt(t.received)}${t.unit ? ` ${t.unit}` : ''}`),
+    // Each line going, for the window's items table (29 Dec 2026): its item, its packages and its quantities.
+    items: filled.map((n) => {
+      const it = items.find((x) => x.id === n.itemId)
+      const pack = units.find((u) => u.id === packOf(n.line, n.itemId))
+      return {
+        no: n.no,
+        name: `${it?.name ?? 'Item'}${n.what}`,
+        code: it?.code ?? '',
+        packages: n.line.lot.rolls.filter((r) => num(r.meters) > 0).length,
+        packUnit: pack?.symbol || pack?.name || '',
+        challan: num(n.line.challanQty),
+        received: num(n.line.receivedQty),
+        unit: rowUnit(entries[n.e], n.itemId),
+      }
+    }),
   })
 
   /*

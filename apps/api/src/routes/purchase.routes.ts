@@ -995,6 +995,8 @@ router.get('/indent-items', requirePermission(MODULE, 'view'), async (req, res) 
   const lines = await prisma.materialRequisitionLine.findMany({
     where: {
       fulfilment: 'PURCHASE',
+      // Only approved materials are bought (29 Dec 2026: a status on each material).
+      approval: 'APPROVED',
       ...(itemId ? { itemId } : {}),
       mr: {
         status: 'APPROVED',
@@ -1419,6 +1421,7 @@ export async function assertIndentLines(
       purchaseQty: true,
       ownership: true,
       item: { select: { name: true, ...ITEM_SHADE } },
+      approval: true,
       mr: { select: { mrNumber: true, status: true, closedAt: true } },
       poLines: { where: { po: { status: { not: 'CANCELLED' }, deletedAt: null, ...(exceptPoId ? { id: { not: exceptPoId } } : {}) } }, select: { qty: true } },
     },
@@ -1428,7 +1431,7 @@ export async function assertIndentLines(
     if (!m) throw new AppError('One of the requisition lines this order buys for no longer exists. Pick it again from the indents.', 400, 'BAD_INDENT')
     const asked = linked.filter((l) => l.mrLineId === id)
     if (asked.some((l) => l.itemId !== m.itemId)) throw new AppError(`${m.mr.mrNumber} asks for ${itemInWords(m.item)}, not the item on this line.`, 400, 'BAD_INDENT')
-    if (m.mr.status !== 'APPROVED' || m.mr.closedAt) {
+    if (m.mr.status !== 'APPROVED' || m.approval !== 'APPROVED' || m.mr.closedAt) {
       throw new AppError(`${m.mr.mrNumber} is ${m.mr.closedAt ? 'closed' : 'not approved'}, so nothing is bought against it.`, 400, 'INDENT_NOT_OPEN')
     }
     if (m.ownership === 'CUSTOMER_OWNED') throw new AppError(`${itemInWords(m.item)} on ${m.mr.mrNumber} is the customer's material; it is never bought.`, 400, 'CUSTOMER_MATERIAL')

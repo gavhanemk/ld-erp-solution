@@ -31,7 +31,7 @@ router.get('/summary', async (req: AuthRequest, res) => {
       where: { entryDate: { gte: startOfDay, lte: endOfDay } },
       _sum: { achieved: true, target: true, rejection: true },
     }),
-    prisma.materialRequisition.count({ where: { status: 'PENDING', closedAt: null } }),
+    prisma.materialRequisition.count({ where: { status: { not: 'REJECTED' }, closedAt: null, lines: { some: { approval: 'PENDING' } } } }),
     prisma.salesInvoice.aggregate({
       where: { invoiceDate: { gte: startOfMonth } },
       _sum: { totalAmount: true },
@@ -325,8 +325,8 @@ router.get('/pending-approvals', async (req, res) => {
       include: { customer: { select: { name: true } } },
     }),
     prisma.materialRequisition.findMany({
-      // A withdrawn requisition is not waiting for anybody.
-      where: { status: 'PENDING', closedAt: null },
+      // A withdrawn requisition is not waiting for anybody; a part approved one still is, for its waiting materials.
+      where: { status: { not: 'REJECTED' }, closedAt: null, lines: { some: { approval: 'PENDING' } } },
       take: limit,
       orderBy: { createdAt: 'desc' },
       include: { department: { select: { name: true } } },

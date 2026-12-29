@@ -323,6 +323,7 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
   const indentLines = await prisma.materialRequisitionLine.findMany({
     where: {
       fulfilment: 'PURCHASE',
+      approval: 'APPROVED',
       mr: { status: 'APPROVED', closedAt: null },
       ...(categoryId ? { item: { OR: [{ categoryId }, { category: { parentId: categoryId } }] } } : {}),
     },
