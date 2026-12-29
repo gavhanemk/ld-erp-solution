@@ -1196,69 +1196,82 @@ export function CountSheet({
                         {it.tracked && rollsOpen && !locked && (
                           <tr>
                             <td colSpan={colCount} className="border-border/50 border-b px-3 pb-3 pt-1">
-                              <div className="bg-secondary/30 border-border ml-12 rounded-lg border p-2.5" data-rolls={it.code}>
-                                <p className="text-muted-foreground mb-2 text-[11px]">
-                                  {it.code}: one line per {packOne(it.packType)}. Each {packOne(it.packType)} gets its own sticker; paste a column of {it.unit || 'quantities'} to add many at
-                                  once.
-                                </p>
-                                {lotPreview.lotOf[it.id] && (
-                                  <p className="text-primary/80 mb-2 text-[11px]" data-lot-preview>
-                                    Will be counted as <span className="font-mono font-semibold">{lotPreview.lotOf[it.id]}</span> if saved now — write it on the {packOne(it.packType)}.
-                                  </p>
-                                )}
-                                {(() => {
-                                  const total = rowQty(row)
-                                  const count = Number(splitCount[row.itemId] ?? '')
-                                  return (
-                                    <div className="mb-2">
-                                      <div className="flex flex-wrap items-center gap-2 text-xs">
-                                        {total !== null && (
-                                          <span className="text-muted-foreground">
-                                            Total <b className="text-foreground tabular-nums">{qtyText(total)}</b> {it.unit}
-                                          </span>
-                                        )}
-                                        <label className="text-muted-foreground flex items-center gap-1.5" htmlFor={`${it.code}-split-count`}>
-                                          Into how many {packMany(it.packType)}
-                                          <StepInput
-                                            id={`${it.code}-split-count`}
-                                            className="form-input h-7 w-14 py-0 text-right text-xs"
-                                            value={splitCount[row.itemId] ?? ''}
-                                            onValueChange={(v) => {
-                                              setSplitCount((s) => ({ ...s, [row.itemId]: v }))
-                                              setSplitMsg((s) => ({ ...s, [row.itemId]: '' }))
-                                            }}
-                                            min={0}
-                                            max={1000}
-                                            aria-label={`${it.code}: into how many ${packMany(it.packType)}`}
-                                          />
-                                        </label>
-                                        <button
-                                          type="button"
-                                          className="btn-secondary h-7 px-2 py-0 text-xs"
-                                          onClick={() => setSplitMsg((s) => ({ ...s, [row.itemId]: addBlankRolls(row, Math.floor(count)) ?? '' }))}
-                                          data-add-blank-rolls={it.code}
-                                        >
-                                          Add rows
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="btn-secondary h-7 px-2 py-0 text-xs"
-                                          title={`Divides the total above evenly into this many ${packMany(it.packType)}`}
-                                          onClick={() => setSplitMsg((s) => ({ ...s, [row.itemId]: splitRollsEqually(row, it, Math.floor(count)) ?? '' }))}
-                                          data-split-equally={it.code}
-                                        >
-                                          Split equally
-                                        </button>
-                                      </div>
-                                      {splitMsg[row.itemId] && (
-                                        <p className="warn-text mt-1 text-[11px]" role="alert" data-split-error={it.code}>
-                                          {splitMsg[row.itemId]}
+                              {(() => {
+                                const total = rowQty(row)
+                                const filledSum = row.rolls.reduce((s, r) => s + (n(r.metres) || 0), 0)
+                                const filledCount = row.rolls.filter((r) => !blank(r.metres) && n(r.metres) > 0).length
+                                const balance = total !== null ? total - filledSum : null
+                                const complete = total !== null && row.rolls.length > 0 && Math.abs(balance ?? 0) < 0.0005
+                                const count = Number(splitCount[row.itemId] ?? '')
+                                const figure = (label: string, value: string, tone = 'text-foreground') => (
+                                  <span className="whitespace-nowrap">
+                                    <span className="text-muted-foreground">{label}</span> <span className={cn('font-semibold tabular-nums', tone)}>{value}</span>
+                                  </span>
+                                )
+                                return (
+                                  <div className="border-border ml-12 overflow-hidden rounded-lg border" data-rolls={it.code}>
+                                    <div className="border-border bg-secondary/40 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b px-3.5 py-2 text-xs">
+                                      <Boxes size={13} className="text-muted-foreground shrink-0" aria-hidden />
+                                      <span className="text-foreground font-semibold">{packLabel(it.packType ?? 'OTHER')}-wise</span>
+                                      {total !== null && figure('Total', `${qtyText(total)} ${it.unit || ''}`)}
+                                      {row.rolls.length > 0 && figure(packMany(it.packType), String(row.rolls.length))}
+                                      {row.rolls.length > 0 && figure('Filled', `${filledCount} of ${row.rolls.length}`)}
+                                      {total !== null &&
+                                        row.rolls.length > 0 &&
+                                        figure('Balance', `${qtyText(balance ?? 0)} ${it.unit || ''}`, Math.abs(balance ?? 0) < 0.0005 ? 'text-foreground' : 'warn-text')}
+                                      {total !== null && row.rolls.length > 0 && <span className={complete ? 'badge-success' : 'badge-neutral'}>{complete ? 'Matches' : 'Pending'}</span>}
+                                    </div>
+                                    <div className="space-y-2.5 p-3">
+                                      <p className="text-muted-foreground text-[11px]">
+                                        One line per {packOne(it.packType)}. Each {packOne(it.packType)} gets its own sticker; paste a column of {it.unit || 'quantities'} to add many at once.
+                                      </p>
+                                      {lotPreview.lotOf[it.id] && (
+                                        <p className="text-primary/80 text-[11px]" data-lot-preview>
+                                          Will be counted as <span className="font-mono font-semibold">{lotPreview.lotOf[it.id]}</span> if saved now — write it on the {packOne(it.packType)}.
                                         </p>
                                       )}
-                                    </div>
-                                  )
-                                })()}
-                                <div className="border-border max-h-64 overflow-y-auto rounded-lg border">
+                                      <div>
+                                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                                          <label className="text-muted-foreground flex items-center gap-1.5" htmlFor={`${it.code}-split-count`}>
+                                            Into how many {packMany(it.packType)}
+                                            <StepInput
+                                              id={`${it.code}-split-count`}
+                                              className="form-input h-7 w-14 py-0 text-right text-xs"
+                                              value={splitCount[row.itemId] ?? ''}
+                                              onValueChange={(v) => {
+                                                setSplitCount((s) => ({ ...s, [row.itemId]: v }))
+                                                setSplitMsg((s) => ({ ...s, [row.itemId]: '' }))
+                                              }}
+                                              min={0}
+                                              max={1000}
+                                              aria-label={`${it.code}: into how many ${packMany(it.packType)}`}
+                                            />
+                                          </label>
+                                          <button
+                                            type="button"
+                                            className="btn-secondary h-7 px-2 py-0 text-xs"
+                                            onClick={() => setSplitMsg((s) => ({ ...s, [row.itemId]: addBlankRolls(row, Math.floor(count)) ?? '' }))}
+                                            data-add-blank-rolls={it.code}
+                                          >
+                                            Add rows
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="btn-secondary h-7 px-2 py-0 text-xs"
+                                            title={`Divides the total above evenly into this many ${packMany(it.packType)}`}
+                                            onClick={() => setSplitMsg((s) => ({ ...s, [row.itemId]: splitRollsEqually(row, it, Math.floor(count)) ?? '' }))}
+                                            data-split-equally={it.code}
+                                          >
+                                            Split equally
+                                          </button>
+                                        </div>
+                                        {splitMsg[row.itemId] && (
+                                          <p className="warn-text mt-1 text-[11px]" role="alert" data-split-error={it.code}>
+                                            {splitMsg[row.itemId]}
+                                          </p>
+                                        )}
+                                      </div>
+                                      <div className="border-border max-h-64 overflow-y-auto rounded-lg border">
                                   <table className="subtable w-full">
                                     <thead className="bg-secondary sticky top-0">
                                       <tr>
@@ -1335,9 +1348,12 @@ export function CountSheet({
                                   className="text-primary mt-2 flex items-center gap-1 text-xs font-medium hover:underline"
                                   onClick={() => setRow(row.itemId, { qty: '', rolls: [...row.rolls, { key: rollKey(), lot: '', roll: '', metres: '' }] })}
                                 >
-                                  <Plus size={12} /> Add a {packOne(it.packType)}
-                                </button>
-                              </div>
+                                        <Plus size={12} /> Add a {packOne(it.packType)}
+                                      </button>
+                                    </div>
+                                  </div>
+                                )
+                              })()}
                             </td>
                           </tr>
                         )}
