@@ -235,6 +235,14 @@ export const transferSchema = z.object({
 /** Linking a requisition raised against a sales order to one of its MOs. */
 export const linkRequisitionMoSchema = z.object({ moId: z.string().min(1, 'Pick the manufacturing order') })
 
+/**
+ * Approving a requisition material by material (29 Dec 2026, the owner): the lines approved, each at the quantity
+ * approved (never more than asked). Lines left out wait for approval in a new requisition. No lines: all of it.
+ */
+export const approveRequisitionSchema = z.object({
+  lines: z.array(z.object({ lineId: z.string().min(1), qty: z.number().positive('Approve more than nothing') })).optional(),
+})
+
 export const createRequisitionSchema = z.object({
   departmentId: id('the department asking'),
   moId: z.string().optional().nullable(),

@@ -12,7 +12,7 @@ import { assertStockUnused, balanceOf, lockBalances, lockedBalanceOf, onHand, pa
 import { lockRow } from '../lib/lockRow'
 import { stepBackDocumentNumber } from '../lib/numberSeries'
 import { MOVEMENT_DOC_JOIN, movementDocs } from '../services/movementDocs.service'
-import { decidePending } from '../services/requisition.service'
+import { approveRequisition, decidePending, lockRequisition } from '../services/requisition.service'
 import { approveAdjustment, rejectAdjustment, brandLosses } from '../services/stockAdjustment.service'
 import { qcByGrnLine } from '../services/grnQc.service'
 import { checkFifo, cutOffForMove, lockPackage, packageRule, packageRules, positionOf, recordPackageMove, stickerDefaultsFrom, takeFromPackage } from '../services/package.service'
@@ -48,6 +48,7 @@ import {
   createCustomerReturnSchema,
   createJobWorkChallanSchema,
   createJobWorkReturnSchema,
+  approveRequisitionSchema,
   createRequisitionSchema,
   requisitionSourcingSchema,
   requisitionPlanSchema,
@@ -2449,43 +2450,17 @@ router.patch(
   '/requisitions/:id/approve',
   requirePermission(MODULE, 'approve'),
   async (req: AuthRequest, res) => {
+    const body = approveRequisitionSchema.parse(req.body ?? {})
     const before = await prisma.materialRequisition.findUnique({
       where: { id: req.params.id },
       include: mrInclude,
     })
     if (!before) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
 
-    if (before.status !== 'PENDING') {
-      throw new AppError(
-        `This requisition is already ${before.status.toLowerCase()}.`,
-        400,
-        'NOT_PENDING',
-      )
-    }
-
-    // docs/04-business-rules.md, section 7. Nobody signs off their own request,
-    // and this is the only place that rule can actually be held — except the
-    // Admin, who may, because in a small mill the owner often raises and
-    // approves in one go. The audit log says when that happened.
-    const selfApproved = Boolean(before.raisedById && before.raisedById === req.user!.id)
-    if (selfApproved && !isAdmin(req.user)) {
-      throw new AppError(
-        'You raised this requisition, so somebody else has to approve it.',
-        403,
-        'SELF_APPROVAL',
-      )
-    }
-    // One raised before its item's unit counted whole (2.1 cartons) is refused, not approved.
-    await assertRequisitionFitsUnits(prisma, before.id)
-
-    // Only a requisition still pending is approved, checked in the same
-    // statement that approves it, so an approve and a refuse arriving
-    // together cannot both land.
-    await decidePending(before.id, before.mrNumber, {
-      status: 'APPROVED',
-      approvedById: req.user!.id,
-      approvedAt: new Date(),
-    })
+    // Material by material (29 Dec 2026, the owner): what is approved, at what quantity, and what waits in a new
+    // requisition — all in one transaction, the requisition locked first. The rules (nobody approves their own
+    // request except the Admin, whole units, still pending) are the service's (services/requisition.service.ts).
+    const done = await prisma.$transaction((tx) => approveRequisition(tx, before.id, body, req.user!), { timeout: 30_000 })
     const after = await prisma.materialRequisition.findUniqueOrThrow({
       where: { id: before.id },
       include: mrInclude,
@@ -2497,10 +2472,20 @@ router.patch(
       entityType: 'MaterialRequisition',
       entityId: after.id,
       before,
-      after: selfApproved ? { ...after, note: 'Approved by the Admin who raised it' } : after,
+      after: done.selfApproved ? { ...after, note: 'Approved by the Admin who raised it' } : after,
     })
+    if (done.split) {
+      const made = await prisma.materialRequisition.findUniqueOrThrow({ where: { id: done.split.id }, include: mrInclude })
+      await writeAuditLog(req, {
+        module: MODULE,
+        action: 'CREATE',
+        entityType: 'MaterialRequisition',
+        entityId: made.id,
+        after: { ...made, note: `Split from ${after.mrNumber} when it was approved: these materials wait for approval` },
+      })
+    }
 
-    res.json({ success: true, message: `${after.mrNumber} approved.`, data: after })
+    res.json({ success: true, message: done.message, data: after, split: done.split })
   },
 )
 
@@ -2600,17 +2585,6 @@ async function useUpReservations(
       data: left > 0 ? { qty: left } : { qty: 0, status: 'CONSUMED' },
     })
   }
-}
-
-/**
- * Holds a requisition for the rest of the transaction.
- *
- * Everything that changes what can still be issued (an issue, a close) takes
- * this first, so two of them cannot both work from the same "still to issue".
- * A second waits here and, once through, reads what the first left.
- */
-async function lockRequisition(tx: Prisma.TransactionClient, id: string) {
-  await tx.$queryRaw`SELECT id FROM ld_erp.material_requisitions WHERE id = ${id} FOR UPDATE`
 }
 
 /**
