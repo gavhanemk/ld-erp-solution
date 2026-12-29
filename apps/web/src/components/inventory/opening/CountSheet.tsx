@@ -1,7 +1,7 @@
 'use client'
 
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ArrowDown, ArrowUp, ClipboardList, Copy, Download, FileSpreadsheet, Loader2, Lock, Plus, Redo2, Search, Table2, Trash2, Undo2, Upload, X } from 'lucide-react'
+import { AlertTriangle, ArrowDown, ArrowUp, Boxes, ClipboardList, Copy, Download, FileSpreadsheet, Loader2, Lock, Plus, Redo2, Search, Table2, Trash2, Undo2, Upload, X } from 'lucide-react'
 import { api, ApiError, tokens } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -1076,18 +1076,22 @@ export function CountSheet({
                           )}
                           {!noRates && <td className={cn(td, 'text-right text-xs tabular-nums')}>{value === null ? <span className="text-muted-foreground">—</span> : money(value)}</td>}
                           <td className="border-border/50 border-b px-1 py-0.5">
-                            <span className="flex items-center justify-end gap-0.5 opacity-60 group-hover:opacity-100">
+                            <span className="flex items-center justify-end gap-0.5">
+                              {/* Full opacity always, not just on hover (29 Dec 2026, the owner: "I didn't see anything" —
+                                this is how a fabric row is counted at all, not a housekeeping icon to fade out). */}
                               {it.fabric && !locked && (
                                 <button
                                   type="button"
                                   tabIndex={-1}
-                                  className={cn('btn-ghost h-6 px-1.5 text-[11px]', row.rolls.length && 'text-primary')}
+                                  className="btn-secondary mr-1 h-6 gap-1 px-2 text-[11px]"
                                   title="Its rolls: lot, roll number and metres, each roll its own sticker"
                                   onClick={() => setOpenRolls((s) => (s.has(row.itemId) ? new Set([...s].filter((x) => x !== row.itemId)) : new Set(s).add(row.itemId)))}
+                                  data-open-rolls={it.code}
                                 >
-                                  Rolls{row.rolls.length ? ` ${row.rolls.length}` : ''}
+                                  <Boxes size={12} /> Rolls{row.rolls.length ? ` ${row.rolls.length}` : ''}
                                 </button>
                               )}
+                              <span className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100">
                               {!noRates && it.size && (
                                 <button type="button" tabIndex={-1} className="btn-ghost p-1" title={`Copy this rate to all colours in ${it.size}`} aria-label={`Copy ${label} rate to all colours in ${it.size}`} onClick={() => copyRate(row)}>
                                   <Copy size={12} />
@@ -1096,6 +1100,7 @@ export function CountSheet({
                               <button type="button" tabIndex={-1} className="btn-ghost text-muted-foreground p-1" title="Take it off the sheet" aria-label={`Take ${label} off the sheet`} onClick={() => removeRow(row.itemId)}>
                                 <Trash2 size={12} />
                               </button>
+                              </span>
                             </span>
                           </td>
                         </tr>
