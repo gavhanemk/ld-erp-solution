@@ -316,7 +316,7 @@ function AddOpeningStock() {
     const lines: EntryLine[] = []
     const refs: Array<{ key: string; label: string; style?: string; colour?: string }> = []
     let value = 0
-    const none = { zeros: [] as Array<{ code: string; location: string; date: string }>, entered: 0, total: 0 }
+    const none = { zeros: [] as Array<{ code: string; location: string; date: string }>, entered: 0, total: 0, rollProblems: [] as string[] }
     if (!draft || !options) return { lines, refs, value, pieces: 0, ...none }
     if (draft.kind === 'RM') {
       const sheetOut = sheetLines(draft.sheet ?? emptySheet(), {
@@ -326,7 +326,7 @@ function AddOpeningStock() {
         storeName: (id) => options.stores.find((x) => x.id === id)?.name ?? '',
         customer: draft.customerId ?? '',
       })
-      return { lines: sheetOut.lines as EntryLine[], refs: sheetOut.refs, value: sheetOut.value, pieces: 0, zeros: sheetOut.zeros, entered: sheetOut.entered, total: sheetOut.total }
+      return { lines: sheetOut.lines as EntryLine[], refs: sheetOut.refs, value: sheetOut.value, pieces: 0, zeros: sheetOut.zeros, entered: sheetOut.entered, total: sheetOut.total, rollProblems: sheetOut.rollProblems }
     }
     // A fixed asset may be at a department: its place is kept as "dept:<id>".
     const storeName = draft.storeId.startsWith('dept:')
@@ -408,6 +408,7 @@ function AddOpeningStock() {
   const review = async () => {
     if (!draft) return
     if (draft.kind !== 'SFG' && !draft.storeId) return setError(draft.kind === 'FA' ? 'Pick where the assets are: a store or a department.' : 'Pick the store the stock is in.')
+    if (built.rollProblems.length) return setError(built.rollProblems.join(' '))
     if (!built.lines.length && !built.zeros.length) {
       return setError(draft.kind === 'RM' ? 'Enter a count on at least one row. A blank row is not counted; type 0 for counted, none found.' : 'Enter pieces for at least one colour and size.')
     }

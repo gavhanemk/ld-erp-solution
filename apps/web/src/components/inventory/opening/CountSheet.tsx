@@ -108,7 +108,12 @@ const KIND_WORD: Record<string, string> = { FINISHED_GOODS: 'finished goods', WI
 
 /** A row's metres from its rolls, or its quantity as typed (null when not counted). */
 export function rowQty(row: SheetRow): number | null {
-  if (row.rolls.length) return row.rolls.reduce((s, r) => s + (n(r.metres) || 0), 0)
+  if (row.rolls.length) {
+    // Every roll still blank (just added, nothing typed into any of them yet) is "not counted" — the
+    // same as a blank Qty box — not a real, filled zero (29 Dec 2026, so Filled/Empty reads right).
+    if (row.rolls.every((r) => blank(r.metres))) return null
+    return row.rolls.reduce((s, r) => s + (n(r.metres) || 0), 0)
+  }
   return blank(row.qty) ? null : n(row.qty)
 }
 
@@ -125,8 +130,11 @@ export function rowErrors(row: SheetRow, it: CountItem | undefined): string[] {
     else if (q < 0) out.push('A count cannot be below nought.')
     else if (it.decimals === 0 && !Number.isInteger(q)) out.push(`${it.code} is counted in whole ${it.unit || 'units'}.`)
   }
+  // A roll just added, not yet filled in, is "not counted yet" — the same as a blank Qty box above —
+  // not an error to shout the moment it exists (29 Dec 2026, the owner: added 2 rows, saw two red lines
+  // before typing anything). One actually typed and wrong still says so right away, same as Qty.
   for (const r of row.rolls) {
-    if (blank(r.metres) || Number.isNaN(n(r.metres)) || !(n(r.metres) > 0)) out.push(`Roll ${r.roll || r.lot || '?'}: give its metres.`)
+    if (!blank(r.metres) && (Number.isNaN(n(r.metres)) || !(n(r.metres) > 0))) out.push(`Roll ${r.roll || r.lot || '?'}: give its metres.`)
   }
   if (!blank(row.rate) && (Number.isNaN(n(row.rate)) || n(row.rate) < 0)) out.push(`Rate "${row.rate}" is not a rate.`)
   if (row.adding && !row.addMore.trim()) out.push('Say why more is added to stock already counted.')
@@ -148,6 +156,10 @@ export function sheetLines(
   const refs: Array<{ key: string; label: string }> = []
   const zeros: Array<{ code: string; location: string; date: string }> = []
   const zeroKeys: string[] = []
+  // A row with at least one roll filled in, but another still blank or wrong — said plainly and the
+  // whole document held back, rather than a roll with no metres going to the server to be refused in
+  // its own generic words (29 Dec 2026).
+  const rollProblems: string[] = []
   let value = 0
   const byId = new Map(sheet.items.map((i) => [i.id, i]))
   const base = { date: ctx.date, status: ctx.status, process: 'Store', ...(ctx.customer ? { customer: ctx.customer } : {}) }
@@ -169,6 +181,11 @@ export function sheetLines(
       const lots = new Map<string, Roll[]>()
       for (const r of row.rolls) lots.set(r.lot.trim(), [...(lots.get(r.lot.trim()) ?? []), r])
       for (const [lot, rs] of lots) {
+        const bad = rs.some((r) => blank(r.metres) || Number.isNaN(n(r.metres)) || !(n(r.metres) > 0))
+        if (bad) {
+          rollProblems.push(`${it.code}${lot ? ` (lot ${lot})` : ''}: give every roll's metres before saving — one is still blank or not a number.`)
+          continue
+        }
         const metres = rs.map((r) => n(r.metres) || 0)
         const total = Math.round(metres.reduce((s, m) => s + m, 0) * 1000) / 1000
         value += total * (n(rate) || 0)
@@ -182,7 +199,7 @@ export function sheetLines(
     refs.push({ key: it.id, label: it.code })
   }
   const entered = sheet.rows.filter((r) => rowQty(r) !== null).length
-  return { lines, refs, zeros, zeroKeys, value, entered, total: sheet.rows.length }
+  return { lines, refs, zeros, zeroKeys, value, entered, total: sheet.rows.length, rollProblems }
 }
 
 /** A file from the API with the sign-in token, handed to the browser to save. */
