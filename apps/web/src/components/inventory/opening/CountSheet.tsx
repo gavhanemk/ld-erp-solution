@@ -661,8 +661,11 @@ export function CountSheet({
     }
   }
 
+  // A line under every row, not between every column too (29 Dec 2026, the owner: all those vertical
+  // rules made it read as a dense spreadsheet, not a clean list) — the one line that still matters is
+  // where the frozen columns end, added on the Stock code header/cell alone.
   const head = (col: SortCol | null, label: string, cls = '') => (
-    <th className={cn('border-border/70 text-muted-foreground border-b border-r px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wide', cls)}>
+    <th className={cn('border-border/70 text-muted-foreground border-b px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wide', cls)}>
       {col ? (
         <button
           type="button"
@@ -679,7 +682,7 @@ export function CountSheet({
       )}
     </th>
   )
-  const td = 'border-border/50 border-b border-r px-1.5 py-1 align-middle'
+  const td = 'border-border/50 border-b px-1.5 py-1 align-middle'
   // A faint box even when empty and unfocused (29 Dec 2026, the owner: couldn't tell an editable cell
   // from a locked one) — Colour/Size/Unit stay plain text; only what you can type into gets a box.
   const cellInput =
@@ -866,8 +869,8 @@ export function CountSheet({
               <table ref={gridRef} className="w-full min-w-[980px] border-separate border-spacing-0 text-sm" data-grid-arrows onKeyDown={onGridKey}>
                 <thead className="bg-secondary sticky top-0 z-20">
                   <tr>
-                    <th className="border-border/70 bg-secondary text-muted-foreground sticky left-0 z-30 w-10 border-b border-r px-1 py-1.5 text-center text-[10px] font-semibold">#</th>
-                    {head('code', 'Stock code', 'sticky left-10 z-30 bg-secondary text-left')}
+                    <th className="border-border/70 bg-secondary text-muted-foreground sticky left-0 z-30 w-10 border-b px-1 py-1.5 text-center text-[10px] font-semibold">#</th>
+                    {head('code', 'Stock code', 'sticky left-10 z-30 bg-secondary text-left border-r border-border/70')}
                     {head('item', 'Item', 'text-left')}
                     {head('colour', 'Colour', 'text-left')}
                     {head('size', 'Size', 'text-left')}
@@ -936,8 +939,8 @@ export function CountSheet({
                           </tr>
                         )}
                         <tr className={cn('group', errs.length ? 'bg-red-500/5' : 'hover:bg-secondary/30')} data-count-row={it.code}>
-                          <td className="border-border/50 bg-card text-muted-foreground sticky left-0 z-10 border-b border-r px-1 text-center text-[10px] tabular-nums">{ri + 1}</td>
-                          <td className={cn(td, 'bg-card sticky left-10 z-10')}>
+                          <td className="border-border/50 bg-card text-muted-foreground sticky left-0 z-10 border-b px-1 text-center text-[10px] tabular-nums">{ri + 1}</td>
+                          <td className={cn(td, 'bg-card sticky left-10 z-10 border-r border-border/70')}>
                             <span className="text-foreground font-mono text-xs">{it.code}</span>
                           </td>
                           <td className={cn(td, 'text-muted-foreground max-w-[12rem] truncate text-xs')} title={it.parent?.name ?? it.name}>
