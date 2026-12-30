@@ -1171,25 +1171,11 @@ function BomFormWindow({
   /** Raw Materials: what a new line starts in. */
   const rawMaterialsId = categories.find((c) => !c.parentId && c.itemGroup === 'RAW_MATERIALS')?.id ?? ''
 
-  /**
-   * The process a line's material goes to: the item's own, else its
-   * sub-category's, else its category's (set in Masters → Items / Item Categories).
+  /*
+   * The process on a material line is picked by hand, never filled from its item, sub-category or category (30 Dec
+   * 2026, the owner: "The Process field should not be auto-filled"). It stays optional (26 Dec 2026). A line keeps
+   * the process it has when its category, sub-category or item changes.
    */
-  const processFor = (l: Pick<EditLine, 'categoryId' | 'subCategoryId' | 'componentItemId'>) => {
-    const dept = (id: string) => (id ? categories.find((c) => c.id === id)?.departmentId ?? '' : '')
-    return itemsById.get(l.componentItemId)?.departmentId || dept(l.subCategoryId) || dept(l.categoryId)
-  }
-
-  /**
-   * A change to a line's category, sub-category or item, with its process
-   * filled from them — unless somebody picked another process by hand.
-   */
-  const withProcess = (line: EditLine, patch: Partial<EditLine>): Partial<EditLine> => {
-    const next = { ...line, ...patch }
-    const was = processFor(line)
-    const now = processFor(next)
-    return now && (!line.departmentId || line.departmentId === was) ? { ...patch, departmentId: now } : patch
-  }
 
   /** Every sub-category of a main category in Masters → Item Categories, with or without items yet. */
   const subCategoriesOf = (mainId: string) => {
@@ -1274,9 +1260,8 @@ function BomFormWindow({
           }
           const at = placeOf(item)
           const filled = { componentItemId: item.id, categoryId: at.main, subCategoryId: at.sub, carried: nothingCarried }
-          // Its process too (Fabric → Cutting), where the line has none.
-          const process = item.departmentId || processFor({ categoryId: at.main, subCategoryId: at.sub, componentItemId: '' })
-          const fill = (l: EditLine) => ({ ...l, ...filled, departmentId: l.departmentId || process })
+          // Its process is not filled (30 Dec 2026): it is picked by hand.
+          const fill = (l: EditLine) => ({ ...l, ...filled })
           if (untouched) {
             suggested.current = { rowKey: untouched.rowKey, itemId: item.id }
             return ls.map((l) => (l === untouched ? fill(l) : l))
@@ -1548,7 +1533,7 @@ function BomFormWindow({
     const at = placeOf(v)
     return {
       ...l,
-      ...withProcess(l, { componentItemId: v.id, ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}) }),
+      ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
       componentItemId: v.id,
       unitCost: v.id === l.componentItemId ? l.unitCost : '',
       carried: v.id === l.componentItemId ? l.carried : kept,
@@ -1865,12 +1850,10 @@ function BomFormWindow({
       })
     })
 
-  /** A new item of one colour (or none) on the line it was made for, with its category and process. */
+  /** A new item of one colour (or none) on the line it was made for, with its category; the process stays as picked. */
   const putNewItem = (rowKey: number, row: ItemOption) => {
     setItems((list) => [...list.filter((i) => i.id !== row.id), row])
     const at = placeOf(row)
-    // Its process: the new item's own, else its sub-category's — unless one was picked by hand.
-    const process = row.departmentId || processFor({ categoryId: at.main, subCategoryId: at.sub, componentItemId: '' })
     setLines((ls) =>
       ls.map((l) =>
         l.rowKey === rowKey
@@ -1878,7 +1861,6 @@ function BomFormWindow({
               ...l,
               componentItemId: row.id,
               ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
-              ...(process && (!l.departmentId || l.departmentId === processFor(l)) ? { departmentId: process } : {}),
               carried: nothingCarried,
             }
           : l,
@@ -2889,11 +2871,9 @@ function BomFormWindow({
             const keep = !!x.componentItemId && fits(x.componentItemId, categoryId, '')
             return {
               ...x,
-              ...withProcess(x, {
-                categoryId,
-                subCategoryId: keep ? placeOf(itemsById.get(x.componentItemId)).sub : '',
-                ...(keep ? {} : { componentItemId: '', carried: nothingCarried }),
-              }),
+              categoryId,
+              subCategoryId: keep ? placeOf(itemsById.get(x.componentItemId)).sub : '',
+              ...(keep ? {} : { componentItemId: '', carried: nothingCarried }),
             }
           }),
         )
@@ -2918,12 +2898,11 @@ function BomFormWindow({
         aria-label={`${name} sub-category`}
         onChange={(e) => {
           const subCategoryId = e.target.value
-          // The sub-category's process comes with it (Packing Material → Packing).
           setLines((cur) =>
             cur.map((x) => {
               if (x.group !== g) return x
               const keep = !!x.componentItemId && fits(x.componentItemId, x.categoryId, subCategoryId)
-              return { ...x, ...withProcess(x, { subCategoryId, ...(keep ? {} : { componentItemId: '', carried: nothingCarried }) }) }
+              return { ...x, subCategoryId, ...(keep ? {} : { componentItemId: '', carried: nothingCarried }) }
             }),
           )
         }}
@@ -3011,23 +2990,20 @@ function BomFormWindow({
     )
   }
 
-  /** An item put on a line: its category and process with it, and what the old item carried left behind. */
+  /** An item put on a line: its category with it (not its process, 30 Dec 2026), and what the old item carried left behind. */
   const putItem = (l: EditLine, id: string, item = itemsById.get(id)) => {
     const at = placeOf(item)
-    setLine(
-      l.rowKey,
-      withProcess(l, {
-        componentItemId: id,
-        // The item's own category and sub-category, so the boxes say where it is.
-        ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
-        // A different item is a different line: what the old one carried (its part, sizes) was about that
-        // item. Its colours stay (a contrast), and its wastage % (typed for the cutting, 22 Dec 2026).
-        carried: { ...nothingCarried, wastagePercent: l.carried.wastagePercent },
-        pending: undefined,
-        // Another item: whether it is a contrast is asked again.
-        contrast: false,
-      }),
-    )
+    setLine(l.rowKey, {
+      componentItemId: id,
+      // The item's own category and sub-category, so the boxes say where it is.
+      ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
+      // A different item is a different line: what the old one carried (its part, sizes) was about that
+      // item. Its colours stay (a contrast), and its wastage % (typed for the cutting, 22 Dec 2026).
+      carried: { ...nothingCarried, wastagePercent: l.carried.wastagePercent },
+      pending: undefined,
+      // Another item: whether it is a contrast is asked again.
+      contrast: false,
+    })
   }
 
   const itemBox = (l: EditLine, label: string, placeholder = 'Select item...') => {
