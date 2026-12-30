@@ -47,14 +47,17 @@ const WAY_LABEL: Record<IssueWay, string> = { qty: 'Quantity', sticker: 'Scan st
 const ownNumber = (code: string, itemCode: string) => (code.startsWith(`${itemCode}-`) ? `No. ${code.slice(itemCode.length + 1)}` : code)
 const day = (d: string | null) => (d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' }) : null)
 
-/** The query for a line's stickers in one store, as the pick list reads them. */
-export const pickQuery = (mrId: string, r: PlanRow, warehouseId: string) =>
+/**
+ * The query for a line's stickers in one store, as the pick list reads them: for a requisition (its id), or for an
+ * order's Job Work Out (`{ moId }`, Part 3) — the order's own brand's share either way.
+ */
+export const pickQuery = (scope: string | { moId: string }, r: PlanRow, warehouseId: string) =>
   new URLSearchParams({
     itemId: r.l.item.id,
     warehouseId,
     ownership: r.theirs ? 'CUSTOMER_OWNED' : 'OWNED',
     ...(r.theirs && r.l.ownerCustomer?.id ? { ownerCustomerId: r.l.ownerCustomer.id } : {}),
-    mrId,
+    ...(typeof scope === 'string' ? { mrId: scope } : { moId: scope.moId }),
   }).toString()
 
 /**

@@ -61,11 +61,11 @@ export function goingRows(cart: IssueCart, rows: PlanRow[], wayOf: (r: PlanRow) 
 export type IssueStep = 'choose' | 'check' | 'done'
 
 /** The three steps, beside the title: done ones ticked, the one on in colour. */
-export function IssueStepper({ step, className = '' }: { step: IssueStep; className?: string }) {
+export function IssueStepper({ step, className = '', send = false }: { step: IssueStep; className?: string; send?: boolean }) {
   const steps: Array<[IssueStep, string]> = [
     ['choose', 'Choose material'],
-    ['check', 'Check slip'],
-    ['done', 'Issued'],
+    ['check', send ? 'Check challan' : 'Check slip'],
+    ['done', send ? 'Sent' : 'Issued'],
   ]
   const at = steps.findIndex(([s]) => s === step)
   return (
@@ -147,8 +147,9 @@ export function IssueChoose({
   skipped,
   onSkip,
   onMakeStickers,
-  onReserve,
   onIndent,
+  pickScope,
+  send = false,
 }: {
   mrId: string
   rows: PlanRow[]
@@ -170,10 +171,20 @@ export function IssueChoose({
   /** Materials put aside with Not now. */
   skipped: Set<string>
   onSkip: (lineId: string, on: boolean) => void
-  onMakeStickers: (r: PlanRow, stock: LooseStock) => void
-  onReserve: () => void
-  onIndent: () => void
+  /** Stock with no sticker yet, made into stickers here. Left out: the window offers no Make stickers. */
+  onMakeStickers?: (r: PlanRow, stock: LooseStock) => void
+  onReserve?: () => void
+  /** Left out: no Raise indent (an order's Job Work Out buys nothing; the Materials tab does). */
+  onIndent?: () => void
+  /** Whose stickers the store list reads: the requisition's (its id, the default) or an order's (`{ moId }`). */
+  pickScope?: string | { moId: string }
+  /** The order's Job Work Out (Part 3): the same picking, worded as sending to the job worker. */
+  send?: boolean
 }) {
+  const v = send
+    ? { now: 'Send now', done: 'Sent', past: 'sent', doc: 'challan', verb: 'Send', inf: 'send' }
+    : { now: 'Issue now', done: 'Issued', past: 'issued', doc: 'issue', verb: 'Issue', inf: 'issue' }
+  const scope = pickScope ?? mrId
   const [rack, setRack] = useState<Record<string, RackSticker[] | 'loading'>>({})
   const [filling, setFilling] = useState<string | null>(null)
   const [receivers, setReceivers] = useState<Receivers | null>(null)
@@ -194,7 +205,7 @@ export function IssueChoose({
   // A roll kept tracked on the floor goes to somebody: the department, or one of its contractors.
   const needReceivers = cart.picks.some((p) => p.onFloor)
   useEffect(() => {
-    if (!needReceivers || receivers) return
+    if (!needReceivers || receivers || send) return
     api
       .get<{ data: Receivers }>(`/packages/requisitions/${mrId}/receivers`)
       .then((x) => setReceivers(x.data))
@@ -207,7 +218,7 @@ export function IssueChoose({
     if (!listKey || !r) return
     let alive = true
     setRack((m) => ({ ...m, [r.l.id]: m[r.l.id] && m[r.l.id] !== 'loading' ? m[r.l.id] : 'loading' }))
-    Promise.all(stickerStores(r).map((s) => api.get<{ data: { packages: RackSticker[] } }>(`/packages/pick?${pickQuery(mrId, r, s.id)}`)))
+    Promise.all(stickerStores(r).map((s) => api.get<{ data: { packages: RackSticker[] } }>(`/packages/pick?${pickQuery(scope, r, s.id)}`)))
       .then((lists) => alive && setRack((m) => ({ ...m, [r.l.id]: lists.flatMap((x) => x.data.packages) })))
       .catch((err) => {
         if (!alive) return
@@ -218,12 +229,12 @@ export function IssueChoose({
       alive = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [listKey, mrId])
+  }, [listKey, mrId, send])
 
   const entered = (x: PlanRow) => enteredOf(cart, x, wayOf(x))
   /** Where a material stands, in the list's words. */
   const statusOf = (x: PlanRow): { key: 'done' | 'ready' | 'part' | 'todo' | 'skip' | 'none'; text: string } => {
-    if (x.owed <= 0) return { key: 'done', text: 'Issued' }
+    if (x.owed <= 0) return { key: 'done', text: v.done }
     const e = entered(x)
     const kept = !!cart.selected[x.l.id]
     if (e > 0 && kept) return e + 1e-9 >= x.owed ? { key: 'ready', text: 'Ready' } : { key: 'part', text: `${fmt(r3(x.owed - e))} ${x.unit} left` }
@@ -233,7 +244,7 @@ export function IssueChoose({
   }
   /** How it goes, under its name in the list. */
   const hintOf = (x: PlanRow) => {
-    if (x.owed <= 0) return `${fmt(x.issued)} ${x.unit} issued`
+    if (x.owed <= 0) return `${fmt(x.issued)} ${x.unit} ${v.past}`
     if (wayOf(x) === 'qty') return 'By quantity'
     const n = x.stores.reduce((t, s) => t + (s.free > 0 ? s.packN : 0), 0)
     return n > 0 ? `${n} ${n === 1 ? oneOf(packWord(x)) : packWord(x)} in store` : 'No sticker in store'
@@ -407,12 +418,12 @@ export function IssueChoose({
         </select>
       </label>
     ) : null
-  const makeStickers = mineLoose.map((x) => (
+  const makeStickers = (onMakeStickers ? mineLoose : []).map((x) => (
     <div key={`${x.warehouseId}-${x.lotNo ?? ''}`} className="flex flex-wrap items-center gap-3 rounded-lg bg-amber-500/10 px-3.5 py-2.5 text-sm">
       <span className="warn-text min-w-0 flex-1">
         {fmt(x.qty)} {r.unit} in {x.store} {x.qty === 1 ? 'has' : 'have'} no sticker yet.
       </span>
-      <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => onMakeStickers(r, x)}>
+      <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => onMakeStickers?.(r, x)}>
         <Tags size={13} /> Make stickers
       </button>
     </div>
@@ -449,7 +460,7 @@ export function IssueChoose({
   const nowTyped = issueNow[r.l.id]
   const nowValue = nowTyped ?? (e > 0 ? String(e) : '')
   const nowV = num(nowValue)
-  const nowProblem = nowTyped === undefined || !(nowV > 0) ? null : nowV > r.owed + 1e-9 ? `Only ${fmt(r.owed)} ${r.unit} is still to issue.` : nowV > r.free + 1e-9 ? `Only ${fmt(r.free)} ${r.unit} in store.` : null
+  const nowProblem = nowTyped === undefined || !(nowV > 0) ? null : nowV > r.owed + 1e-9 ? `Only ${fmt(r.owed)} ${r.unit} is still to ${v.inf}.` : nowV > r.free + 1e-9 ? `Only ${fmt(r.free)} ${r.unit} in store.` : null
   const applyIssueNow = async (raw?: string) => {
     const target = roundDownToPlaces(r3(num(raw ?? nowValue)), r.places)
     if (!(target >= 0) || target > r.owed + 1e-9 || target > r.free + 1e-9) return
@@ -483,7 +494,7 @@ export function IssueChoose({
   }
   const issueNowBox = (
     <div className="rounded-xl border border-primary/30 bg-primary/5 p-4" data-issue-now>
-      <h4 className="font-semibold text-foreground">Issue now</h4>
+      <h4 className="font-semibold text-foreground">{v.now}</h4>
       <p className="mt-0.5 text-xs text-muted-foreground">Type how much — the oldest {word} are selected for it, first in first out. Or scan or add them one by one below.</p>
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <span className={`flex h-14 w-48 items-center gap-2 rounded-xl border bg-card px-4 ${nowProblem ? 'border-red-500' : 'border-border focus-within:border-primary'}`}>
@@ -500,7 +511,7 @@ export function IssueChoose({
               ev.preventDefault()
               void applyIssueNow()
             }}
-            aria-label={`${r.l.item.name} quantity to issue now`}
+            aria-label={`${r.l.item.name} quantity to ${v.inf} now`}
             data-issue-now-qty
           />
           <span className="text-sm text-muted-foreground">{r.unit}</span>
@@ -816,7 +827,7 @@ export function IssueChoose({
 
   const typedBox = (
     <div>
-      <h4 className="mb-2 font-semibold text-foreground">Issue now</h4>
+      <h4 className="mb-2 font-semibold text-foreground">{v.now}</h4>
       <div className="flex flex-wrap items-center gap-3">
         <span className={`flex h-14 w-44 items-center gap-2 rounded-xl border bg-card px-4 ${tooHigh ? 'border-red-500' : 'border-border focus-within:border-primary'}`}>
           <StepInput
@@ -830,7 +841,7 @@ export function IssueChoose({
               onSkip(r.l.id, false)
               cart.setTyped(r.l.id, v)
             }}
-            aria-label={`${r.l.item.name} quantity to issue`}
+            aria-label={`${r.l.item.name} quantity to ${v.inf}`}
           />
           <span className="text-sm text-muted-foreground">{r.unit}</span>
         </span>
@@ -876,7 +887,7 @@ export function IssueChoose({
                 onSkip(r.l.id, true)
                 if (next) goTo(next.l.id)
               }}
-              title="Leave it out of this issue"
+              title={`Leave it out of this ${v.doc}`}
             >
               Not now
             </button>
@@ -894,7 +905,7 @@ export function IssueChoose({
 
       <div className="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-4">
         {fig('Required', r.asked)}
-        {fig('Already issued', r.issued)}
+        {fig(`Already ${v.past}`, r.issued)}
         {fig('Remaining', r.owed, true)}
         {fig('In store', r.free)}
       </div>
@@ -905,7 +916,7 @@ export function IssueChoose({
       <div className="mt-6 space-y-5">
         {r.owed <= 0 ? (
           <p className="flex items-center gap-2 rounded-lg bg-emerald-500/10 px-4 py-3 text-sm text-foreground">
-            <CheckCircle2 size={17} className="text-emerald-600" /> All of it is issued.
+            <CheckCircle2 size={17} className="text-emerald-600" /> All of it is {v.past}.
           </p>
         ) : !canIssue ? (
           <p className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-4 py-3 text-sm text-foreground">
@@ -915,7 +926,7 @@ export function IssueChoose({
           <>
             {leftOut && (
               <p className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-500/10 px-4 py-2.5 text-sm">
-                <span className="warn-text flex-1">Not now: left out of this issue.</span>
+                <span className="warn-text flex-1">Not now: left out of this {v.doc}.</span>
                 <button type="button" className="font-medium text-primary hover:underline" onClick={() => (cart.select([r.l.id], true), onSkip(r.l.id, false))}>
                   Put it back in
                 </button>
@@ -944,7 +955,11 @@ export function IssueChoose({
                     <b className="warn-text">
                       Only {fmt(r.free)} of {fmt(r.owed)} {r.unit} in store.
                     </b>{' '}
-                    {r.theirs ? `Issue ${fmt(r.free)} ${r.unit} now; the customer sends the rest.` : `Issue ${fmt(r.free)} ${r.unit} now and raise an indent for ${fmt(short)} ${r.unit}.`}
+                    {r.theirs
+                      ? `${v.verb} ${fmt(r.free)} ${r.unit} now; the customer sends the rest.`
+                      : onIndent
+                        ? `Issue ${fmt(r.free)} ${r.unit} now and raise an indent for ${fmt(short)} ${r.unit}.`
+                        : `${v.verb} ${fmt(r.free)} ${r.unit} now, and the other ${fmt(short)} ${r.unit} once it is bought in.`}
                   </p>
                   <div className="mt-2.5 flex flex-wrap gap-2">
                     {e + 1e-9 < r.free && (
@@ -958,10 +973,10 @@ export function IssueChoose({
                           else openNoScan(r.free)
                         }}
                       >
-                        Issue {fmt(r.free)} {r.unit}
+                        {v.verb} {fmt(r.free)} {r.unit}
                       </button>
                     )}
-                    {!r.theirs && (
+                    {!r.theirs && onIndent && (
                       <button type="button" className="btn-secondary h-9" onClick={onIndent}>
                         Raise indent
                       </button>
@@ -970,7 +985,8 @@ export function IssueChoose({
                 </div>
               ) : (
                 <div className="rounded-lg bg-amber-500/10 px-4 py-3 text-sm">
-                  <b className="warn-text">Nothing of it is in store.</b> {r.theirs ? 'The customer sends it.' : 'Raise an indent for it, or keep stock aside when it comes.'}
+                  <b className="warn-text">Nothing of it is in store.</b>{' '}
+                  {r.theirs ? 'The customer sends it.' : onIndent ? 'Raise an indent for it, or keep stock aside when it comes.' : 'Buy it in first (the order’s Materials tab), then send it.'}
                 </div>
               ))}
           </>

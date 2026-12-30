@@ -5750,7 +5750,7 @@ async function traceRoll(tx: Prisma.TransactionClient, packageId: string) {
  * (first-in-first-out stopped it), or waiting for approval. Each is on that
  * challan: it cannot go out on another.
  */
-async function rollsOnChallans(db: Prisma.TransactionClient, pkgs: Array<{ id: string; warehouseId: string }>) {
+export async function rollsOnChallans(db: Prisma.TransactionClient, pkgs: Array<{ id: string; warehouseId: string }>) {
   if (!pkgs.length) return new Map<string, string>()
   const rows = await db.jobWorkChallanRoll.findMany({
     where: { packageId: { in: pkgs.map((p) => p.id) }, line: { challan: { status: { not: 'CANCELLED' } } } },

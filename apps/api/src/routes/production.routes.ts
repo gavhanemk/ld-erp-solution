@@ -25,6 +25,7 @@ import { breakupOf, cancelCutting, createCutting, cuttingPrep, cuttingSchema, cu
 import { applyRouting, routingProblem, stylesOfMo } from '../services/route.service'
 import { applyMakePlan, assertHowMadeOpen, assertJobWorkers, bomJobWorkPlan, howMadeBlock, moJobWorkPlan, setOutsideProcesses } from '../services/moHowMade.service'
 import { moJobWork } from '../services/moJobWork.service'
+import { checkSendSticker, checkSendStickerSchema, checkSendStickersInOrder, checkSendStickersSchema, jobWorkOutPlan, jobWorkOutSent, outsideKey, outsideMaterials, outsideSent, previewJobWorkOut, sendJobWorkOut, sendJobWorkOutSchema, sentKey } from '../services/moJobWorkOut.service'
 import { bomLabourPerPiece, routeForBom, routeForMo, type RoutePreview } from '../services/moRoutePreview.service'
 import floorRoutes from './productionFloor.routes'
 import washLotRoutes from './washLots.routes'
@@ -37,7 +38,7 @@ import { assertNoRollsOnFloor } from '../services/sticker/custody.service'
 import { assertNoMaterialPending } from '../services/materialReady.service'
 import { changeMaterialProcess, changeProcessSchema, processChangePreview } from '../services/materialProcess.service'
 import { markNotNeeded, notNeededSchema, undoNotNeeded } from '../services/materialNotNeeded.service'
-import { guessProcess, type ProcessOption } from '../services/processGuess.service'
+import { guessProcess, processesForMo, type ProcessOption } from '../services/processGuess.service'
 import { binMo, binnedMos, deleteMoForGood, restoreMo, undoCancelMo } from '../services/moBin.service'
 import { applyTagRule, ownBrandOrder } from '../services/garment.service'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
@@ -877,6 +878,89 @@ router.get('/orders/:id/job-work', requirePermission(MODULE, 'view'), async (req
     ? data
     : { ...data, labour: null, rows: data.rows.map((r) => ({ ...r, rate: null })), route: data.route.map((s) => ({ ...s, rate: null })) }
   res.json({ success: true, data: { ...shown, seesCosts: maySeeCosts(req.user) } })
+})
+
+/*
+ * The order's Job Work Out (job work design Part 3, 31 Dec 2026): the materials of its outside processes go to the
+ * job worker on the existing Job Work Out challan, picked in the requisition issue window itself. What can go out and
+ * each one's lines; each sticker checked as it is scanned; and Confirm, which makes the order's job work order (the
+ * first time) and one challan per store. The store sends it, so sending needs Inventory's create.
+ */
+router.get('/orders/:id/job-work-out', requireAnyPermission([[MODULE, 'view'], ['inventory', 'view']]), async (req: AuthRequest, res) => {
+  const target = typeof req.query.target === 'string' && req.query.target ? req.query.target : null
+  await attachLateBoms(prisma, req.params.id)
+  const [plan, jobWorkers, mo] = await Promise.all([
+    jobWorkOutPlan(prisma, req.params.id, target),
+    prisma.supplier.findMany({ where: { isJobWorker: true, isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    prisma.manufacturingOrder.findUnique({ where: { id: req.params.id }, select: { id: true, moNumber: true, status: true, totalPlannedQty: true, so: { select: { soNumber: true, customer: { select: { name: true } } } } } }),
+  ])
+  const seesCosts = maySeeCosts(req.user)
+  res.json({
+    success: true,
+    data: {
+      mo,
+      mode: plan.mode,
+      targets: plan.targets.map((t) => ({ ...t, rate: seesCosts ? t.rate : null })),
+      target: plan.target ? { ...plan.target, rate: seesCosts ? plan.target.rate : null } : null,
+      lines: plan.view?.lines ?? [],
+      fulfil: plan.view?.data ?? null,
+      jobWorkers,
+      maySend: userCan(req.user, 'inventory', 'create'),
+    },
+  })
+})
+
+router.post('/orders/:id/job-work-out/check-sticker', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await checkSendSticker(req.params.id, checkSendStickerSchema.parse(req.body), req.user) })
+})
+
+router.post('/orders/:id/job-work-out/check-stickers', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await checkSendStickersInOrder(req.params.id, checkSendStickersSchema.parse(req.body), req.user) })
+})
+
+// Check challan: the send run and rolled back, to show what each challan will carry. Nothing is saved.
+router.post('/orders/:id/job-work-out/preview', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await previewJobWorkOut(req.params.id, sendJobWorkOutSchema.parse(req.body), req.user!) })
+})
+
+router.post('/orders/:id/job-work-out', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
+  const body = sendJobWorkOutSchema.parse(req.body)
+  const loadSent = async (orderId: string) => {
+    const o = await prisma.jobWorkOrder.findUniqueOrThrow({
+      where: { id: orderId },
+      select: { id: true, orderNumber: true, vendor: { select: { name: true } }, challans: { where: { status: { not: 'CANCELLED' } }, orderBy: { createdAt: 'desc' }, select: { id: true, challanNumber: true, status: true, fromWarehouse: { select: { name: true } }, _count: { select: { lines: true } } } } },
+    })
+    return { id: o.id, order: { id: o.id, orderNumber: o.orderNumber, vendor: o.vendor }, target: { key: body.target, process: '' }, challans: o.challans.map((c) => ({ id: c.id, challanNumber: c.challanNumber, status: c.status, from: c.fromWarehouse?.name ?? null, lines: c._count.lines })) }
+  }
+  const { doc, repeat } = await createOnce({
+    requestId: requestIdOf(req.body),
+    kind: 'MO_JOB_WORK_OUT',
+    userId: req.user!.id,
+    make: (tx) => sendJobWorkOut(tx, req.params.id, body, req.user!),
+    load: loadSent,
+    timeout: 120_000,
+  })
+  if (!repeat) {
+    for (const c of doc.challans) {
+      await writeAuditLog(req, { module: 'inventory', action: 'CREATE', entityType: 'JobWorkChallan', entityId: c.id, after: { ...c, orderId: doc.order.id, moId: req.params.id } })
+    }
+  }
+  const waiting = doc.challans.filter((c) => c.status === 'PENDING_APPROVAL')
+  const sent = doc.challans.filter((c) => c.status !== 'PENDING_APPROVAL')
+  const list = (cs: typeof doc.challans) => cs.map((c) => c.challanNumber).join(', ')
+  res.status(repeat ? 200 : 201).json({
+    success: true,
+    message:
+      [
+        sent.length ? `${list(sent)} ${sent.length === 1 ? 'is' : 'are'} out to ${doc.order.vendor.name} on ${doc.order.orderNumber}: the stock is at their store now, still ours.` : null,
+        waiting.length ? `${list(waiting)} ${waiting.length === 1 ? 'waits' : 'wait'} for a manager to approve ${waiting.length === 1 ? 'it' : 'them'}; nothing on ${waiting.length === 1 ? 'it' : 'them'} has left yet.` : null,
+        repeat ? '(That was the same request again: nothing more was saved.)' : null,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    data: doc,
+    repeat,
+  })
 })
 
 router.get('/orders/:id/cost-sheet', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
@@ -2008,18 +2092,27 @@ router.get('/orders/:id/materials', requirePermission(MODULE, 'view'), async (re
   const swap = new Set(String(req.query.swap ?? '').split(',').filter(Boolean))
   await attachLateBoms(prisma, req.params.id)
   const plan = await materialPlan(prisma, req.params.id, { swap })
-  const [departments, processes] = await Promise.all([
+  const [departments, processes, outside, sentOut] = await Promise.all([
     prisma.department.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     processesFor(req.params.id),
+    outsideMaterials(prisma, req.params.id, plan),
+    jobWorkOutSent(prisma, req.params.id),
   ])
+  const sentEach = await outsideSent(prisma, req.params.id, [...outside.values()])
   res.json({
     success: true,
     data: {
       ...plan,
       departments,
       processes,
-      // The process chosen for it on this order first (26 Dec 2026), else the guess from the BOM.
-      rows: plan.rows.map((r) => ({ ...r, defaultProcessId: r.processId ?? guessProcess(r, processes) })),
+      // Something has gone to a job worker on the order's Job Work Out (Part 3): its materials are out, as an issue is.
+      jobWorkOutSent: sentOut,
+      // The process chosen for it on this order first (26 Dec 2026), else the guess from the BOM. A material of an
+      // outside process goes to the job worker on a Job Work Out challan, not on a requisition (Part 3).
+      rows: plan.rows.map((r) => {
+        const t = outside.get(outsideKey(r))
+        return { ...r, defaultProcessId: r.processId ?? guessProcess(r, processes), outside: t ? { key: t.key, process: t.process, jobWorker: t.jobWorker, sent: sentEach.get(sentKey(t.key, r)) ?? 0 } : null }
+      }),
     },
   })
 })
@@ -2079,28 +2172,7 @@ router.post('/orders/:id/materials/process', requirePermission(MODULE, 'create')
  * floor works them. Checks are left out: nothing is issued to a check.
  */
 async function processesFor(moId: string): Promise<ProcessOption[]> {
-  const sel = { id: true, name: true, kind: true, department: { select: { id: true, name: true } } } as const
-  const mo = await prisma.manufacturingOrder.findUnique({
-    where: { id: moId },
-    select: {
-      routingId: true,
-      steps: { orderBy: { sequence: 'asc' }, select: { operation: { select: sel } } },
-      lines: { select: { styleId: true } },
-    },
-  })
-  const workSteps = (ops: Array<{ id: string; name: string; kind: string; department: { id: string; name: string } }>) =>
-    [...new Map(ops.filter((o) => o.kind !== 'QC').map((o) => [o.id, o])).values()]
-  if (mo?.steps.length) return workSteps(mo.steps.map((s) => s.operation))
-  const styleIds = [...new Set((mo?.lines ?? []).map((l) => l.styleId).filter((x): x is string => !!x))]
-  const routing = await prisma.routing.findFirst({
-    where: { isActive: true, OR: [...(mo?.routingId ? [{ id: mo.routingId }] : []), ...(styleIds.length ? [{ styleId: { in: styleIds } }] : [])] },
-    orderBy: { version: 'desc' },
-    select: { steps: { orderBy: { sequence: 'asc' }, select: { operation: { select: sel } } } },
-  })
-  const all = await prisma.operation.findMany({ where: { isActive: true }, select: sel, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] })
-  // The routing's steps first, then any other process, should a material be for one off the route.
-  const first = workSteps((routing?.steps ?? []).map((s) => s.operation))
-  return workSteps([...first, ...all])
+  return processesForMo(prisma, moId)
 }
 
 export const raiseSchema = z.object({
@@ -2168,6 +2240,19 @@ export async function raiseRequisitions(tx: Prisma.TransactionClient, moId: stri
     }
   }
   const plan = swap.size ? await materialPlan(tx, mo.id, { swap }) : first
+  // A material of an outside process goes to its job worker on a Job Work Out challan, never on a requisition (Part 3).
+  const outside = await outsideMaterials(tx, mo.id, plan)
+  for (const l of data.lines) {
+    const rows = plan.rows.filter((r) => r.item.id === l.itemId && r.ownership === (l.ownership ?? 'OWNED') && !r.notNeeded)
+    const t = rows.length && rows.every((r) => outside.has(outsideKey(r))) ? outside.get(outsideKey(rows[0])) : null
+    if (t) {
+      throw new AppError(
+        `${rows[0].item.name.trim()} is for ${t.process}, done outside: it goes to ${t.jobWorker?.name ?? 'the job worker'} on a Job Work Out challan from the order's Job Work tab, not on a requisition.`,
+        409,
+        'GOES_ON_JOB_WORK',
+      )
+    }
+  }
   const asking = new Map<string, number>()
   for (const l of data.lines) {
     const k = `${l.itemId}|${l.ownership ?? 'OWNED'}`

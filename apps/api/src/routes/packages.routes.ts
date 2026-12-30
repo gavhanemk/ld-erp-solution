@@ -470,6 +470,8 @@ const pickSchema = z.object({
   ownerCustomerId: z.string().optional().nullable(),
   /** Picking for this requisition: only the rolls it may take (its MO's brand and central), as the issue itself checks. */
   mrId: z.string().optional(),
+  /** Picking for an order's Job Work Out (job work design Part 3): the same rule, by the order's brand. */
+  moId: z.string().optional(),
 })
 
 /**
@@ -498,12 +500,16 @@ router.get('/pick', requirePermission(MODULE, 'view'), async (req, res) => {
     }),
     positionOf(prisma, spot),
     prisma.company.findFirst({ select: { stickerLinkAddress: true } }),
-    q.mrId ? prisma.materialRequisition.findUnique({ where: { id: q.mrId }, select: { mo: { select: { brandId: true } } } }) : null,
+    q.mrId
+      ? prisma.materialRequisition.findUnique({ where: { id: q.mrId }, select: { mo: { select: { brandId: true } } } })
+      : q.moId
+        ? prisma.manufacturingOrder.findUnique({ where: { id: q.moId }, select: { brandId: true } }).then((mo) => (mo ? { mo } : null))
+        : null,
   ])
   // For a requisition, the shares its issue may take — the same rule as POST /:id/issue: an MO's own
   // brand's rolls and central ones for our stock, central alone otherwise. Another brand's earmarked
   // roll is neither offered nor counted first, so "use first" is always one that can actually go.
-  const shares: Array<string | null> | null = q.mrId ? (spot.ownership === 'OWNED' && forMr?.mo?.brandId ? [forMr.mo.brandId, null] : [null]) : null
+  const shares: Array<string | null> | null = q.mrId || q.moId ? (spot.ownership === 'OWNED' && forMr?.mo?.brandId ? [forMr.mo.brandId, null] : [null]) : null
   // Rejected (R) and waiting for inspection (Q) are held: never offered to take.
   const usable = rows.filter((r) => r.grade !== 'R' && r.grade !== 'Q' && (!shares || shares.includes(r.brandId ?? null)))
   const held = rows.filter((r) => r.grade === 'R' || r.grade === 'Q')

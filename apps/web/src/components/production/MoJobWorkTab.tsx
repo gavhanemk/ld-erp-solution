@@ -2,18 +2,20 @@
 
 import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
-import { AlertCircle, ArrowRight, ClipboardList, Loader2, Lock, RefreshCw, Route, Truck } from 'lucide-react'
+import { AlertCircle, ArrowRight, ClipboardList, Loader2, Lock, RefreshCw, Route, Send, Truck } from 'lucide-react'
 import { MAKE_MODE_LABEL, type MakeMode } from '@ld-erp/shared'
 import { api, ApiError } from '@/lib/api'
 import { formatDate, formatRupees } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
 import { RouteSummary, RouteTable, routeTotals, type RouteRow } from '@/components/production/JobWorkRoute'
+import { MoJobWorkOutDialog } from '@/components/production/MoJobWorkOutDialog'
 
 /**
  * A manufacturing order's job work, one row per process sent out (or one for a complete outsource),
  * split per job worker: what went, what came back, what QC passed, and what is still out
- * (job work design Part 2). Read from GET /production/orders/:id/job-work. Sending, receiving and
- * settling stay on Job Work Out; each order here opens there.
+ * (job work design Part 2). Read from GET /production/orders/:id/job-work. Its materials go out from here on
+ * the Job Work Out challan (Part 3, Send material); receiving, QC and settling stay on Job Work Out, where each
+ * order here opens.
  */
 interface Qty {
   unit: string
@@ -98,6 +100,9 @@ export function MoJobWorkTab({
   const [data, setData] = useState<MoJobWork | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  /** Send material open: the order's Job Work Out window. */
+  const [sending, setSending] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -148,6 +153,11 @@ export function MoJobWorkTab({
             <button type="button" className="btn-ghost text-muted-foreground p-1.5" onClick={() => void load()} disabled={loading} aria-label="Read again" title="Read again">
               {loading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
             </button>
+            {rows.length > 0 && mode !== 'IN_HOUSE' && (
+              <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => (setNotice(null), setSending(true))} data-send-material>
+                <Send size={13} /> Send material
+              </button>
+            )}
             {hub}
           </span>
         }
@@ -181,6 +191,11 @@ export function MoJobWorkTab({
           </div>
         </div>
 
+        {notice && (
+          <p className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-foreground" role="status" data-send-notice>
+            {notice}
+          </p>
+        )}
         {error && (
           <p className="text-destructive mt-3 flex items-start gap-1.5 text-sm" role="alert">
             <AlertCircle size={14} className="mt-0.5 shrink-0" />
@@ -303,8 +318,21 @@ export function MoJobWorkTab({
         </Section>
       )}
       <p className="text-muted-foreground text-xs">
-        Sending, receiving back, QC and settling are done on Inventory → Job Work Out: each job work order above opens there.
+        Send material sends this order&apos;s materials to the job worker on a Job Work Out challan — no requisition for outside work. Receiving back, QC and settling are done on Inventory → Job Work Out: each job work order above opens there.
       </p>
+      {sending && (
+        <MoJobWorkOutDialog
+          moId={moId}
+          onClose={() => {
+            setSending(false)
+            void load()
+          }}
+          onDone={(message) => {
+            setNotice(message)
+            void load()
+          }}
+        />
+      )}
     </div>
   )
 }

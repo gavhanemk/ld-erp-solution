@@ -35,6 +35,7 @@ import { itemShade, type ShadeFields } from '@/lib/items'
 import { FLOOR_NOTE, LIVE_MO, moStage } from './status'
 import { directFor } from '@/components/production/moCustomer'
 import { MoJobWorkTab } from './MoJobWorkTab'
+import { MoJobWorkOutDialog } from './MoJobWorkOutDialog'
 import type { MakeMode } from '@ld-erp/shared'
 
 interface MoDetail {
@@ -183,6 +184,11 @@ interface PlanRow {
   /** Of what is asked, still waiting for approval; and what was refused (not counted as asked). */
   waitingApproval?: number
   refused?: number
+  /**
+   * For a process done outside, or the complete outsource (job work Part 3): it goes to the job worker on the
+   * order's Job Work Out challan, never on a requisition.
+   */
+  outside?: { key: string; process: string; jobWorker: { id: string; name: string } | null; sent?: number } | null
 }
 
 interface MaterialPlan {
@@ -193,6 +199,8 @@ interface MaterialPlan {
     owner?: { id: string; name: string } | null
   }
   rows: PlanRow[]
+  /** Something has gone out on the order's Job Work Out: its materials count as gone, for Set up stages. */
+  jobWorkOutSent?: boolean
   missing: Array<{ style: string; color: string; pieces: number }>
   warehouses: Array<{ id: string; name: string }>
   departments: Array<{ id: string; name: string }>
@@ -261,6 +269,8 @@ export function ManufacturingOrderDetailDialog({
   const [processChange, setProcessChange] = useState<{ itemId: string; bomDepartmentId: string; operationId: string } | null>(null)
   /** A material being marked not needed on this order (29 Dec 2026, the owner). */
   const [notNeeded, setNotNeeded] = useState<PlanRow | null>(null)
+  /** Material that goes to a job worker on this order (Part 3): which outside part the window opens on. */
+  const [sendOut, setSendOut] = useState<string | null>(null)
   // Work allowed ahead of its material (26 Dec 2026): the header says "Material pending"; read again as the order is.
   const material = useMaterial(mo?.steps?.length ? mo.id : null, mo)
   const [plan, setPlan] = useState<MaterialPlan | null>(null)
@@ -349,7 +359,7 @@ export function ManufacturingOrderDetailDialog({
         Object.fromEntries(
           res.data.rows.map((r) => [
             r.key,
-            { on: r.toRequest > 0, qty: r.toRequest > 0 ? String(r.toRequest) : '', processId: r.defaultProcessId ?? '', warehouseId: r.defaultStoreId ?? '' },
+            { on: r.toRequest > 0 && !r.outside, qty: r.toRequest > 0 && !r.outside ? String(r.toRequest) : '', processId: r.defaultProcessId ?? '', warehouseId: r.defaultStoreId ?? '' },
           ])
         )
       )
@@ -613,7 +623,7 @@ export function ManufacturingOrderDetailDialog({
   // Tick all, of one style's rows at a time (each group's header checkbox) — raise one style's
   // materials now and leave another's for later, rather than always all or nothing.
   const tickAll = (rows: PlanRow[], on: boolean) => {
-    const askable = rows.filter((r) => r.toRequest > 0)
+    const askable = rows.filter((r) => r.toRequest > 0 && !r.outside)
     setAsk((a) => ({ ...a, ...Object.fromEntries(askable.map((r) => [r.key, { ...a[r.key], ...tickPatch(r, on, a[r.key]) }])) }))
   }
   // "Materials from the BOM" grouped by style (17 Dec 2026, the owner: style-wise, not one flat list
@@ -661,7 +671,7 @@ export function ManufacturingOrderDetailDialog({
         hasSalesOrder: !!mo.so,
         status: mo.status,
         requisitionsRaised: raised,
-        materialsIssued: mo.materialRequisitions.some((m) => !!m.issuedAt) || !!plan?.rows.some((r) => r.issued > 0),
+        materialsIssued: mo.materialRequisitions.some((m) => !!m.issuedAt) || !!plan?.rows.some((r) => r.issued > 0) || !!plan?.jobWorkOutSent,
         materialItems: plan?.rows.filter((r) => r.required > 0).length ?? 0,
         materialItemsIssued: plan?.rows.filter((r) => r.required > 0 && r.issued >= r.required - 0.0005).length ?? 0,
         stagesSetUp: !!mo.steps?.length,
@@ -1178,11 +1188,11 @@ export function ManufacturingOrderDetailDialog({
                                                     <input
                                                       type="checkbox"
                                                       className="accent-primary"
-                                                      checked={!!a?.on}
-                                                      disabled={r.toRequest <= 0}
+                                                      checked={!!a?.on && !r.outside}
+                                                      disabled={r.toRequest <= 0 || !!r.outside}
                                                       onChange={(e) => tick(r, e.target.checked)}
                                                       aria-label={`Ask for ${r.item.code}`}
-                                                      title={r.toRequest <= 0 ? 'Already asked for in full' : undefined}
+                                                      title={r.outside ? `Goes to the job worker on the Job Work Out, not on a requisition` : r.toRequest <= 0 ? 'Already asked for in full' : undefined}
                                                     />
                                                   </td>
                                                 )}
@@ -1297,7 +1307,24 @@ export function ManufacturingOrderDetailDialog({
                                                 {live && mayRaise && (
                                                   <>
                                                     <td className="w-32 text-right">
-                                                      {r.toRequest > 0 ? (
+                                                      {r.outside ? (
+                                                        // An outside process's material (Part 3): no requisition; the order's Job Work Out sends it.
+                                                        <div className="flex flex-col items-end gap-1" data-goes-outside={r.item.code}>
+                                                          <span className="badge badge-info whitespace-nowrap" title={r.outside.jobWorker ? `To ${r.outside.jobWorker.name}` : undefined}>
+                                                            Job Work Out · {r.outside.process}
+                                                          </span>
+                                                          {(r.outside.sent ?? 0) > 0 && (
+                                                            <span className="text-muted-foreground text-[10px] tabular-nums" data-sent-outside={r.item.code}>
+                                                              {qty(r.outside.sent!)} sent
+                                                            </span>
+                                                          )}
+                                                          {can('inventory', 'create') && (
+                                                            <button type="button" className="text-primary text-[11px] font-medium hover:underline" onClick={() => setSendOut(r.outside!.key)} data-send-outside={r.item.code}>
+                                                              Send material
+                                                            </button>
+                                                          )}
+                                                        </div>
+                                                      ) : r.toRequest > 0 ? (
                                                         <StepInput
                                                           data-ask-row={i}
                                                           decimals
@@ -1312,13 +1339,13 @@ export function ManufacturingOrderDetailDialog({
                                                           aria-invalid={!!askProblem(r, a?.qty)}
                                                         />
                                                       ) : null}
-                                                      {r.toRequest > 0 && <QtyProblem className="w-28 text-left" text={askProblem(r, a?.qty)} />}
-                                                      {r.toRequest > 0 && (r.refused ?? 0) > 0 && (
+                                                      {r.toRequest > 0 && !r.outside && <QtyProblem className="w-28 text-left" text={askProblem(r, a?.qty)} />}
+                                                      {r.toRequest > 0 && !r.outside && (r.refused ?? 0) > 0 && (
                                                         <p className="mt-0.5 w-28 text-left text-[10px] font-medium text-red-500" data-refused-note>
                                                           {qty(r.refused!)} refused earlier — ask again
                                                         </p>
                                                       )}
-                                                      {r.toRequest > 0 ? null : r.notNeeded ? (
+                                                      {r.toRequest > 0 || r.outside ? null : r.notNeeded ? (
                                                         <span className="text-muted-foreground text-xs">Not needed</span>
                                                       ) : (
                                                         // All asked: where the store stands with it (26 Dec 2026) — green only when all of it is issued.
@@ -1326,17 +1353,22 @@ export function ManufacturingOrderDetailDialog({
                                                       )}
                                                     </td>
                                                     <td>
-                                                      <SmartSelect className="form-input h-8 w-44 py-0 text-xs" value={a?.warehouseId ?? ''} onChange={(e) => setRow(r.key, { warehouseId: e.target.value })}>
-                                                        <option value="">Store…</option>
-                                                        {plan.warehouses.map((w) => {
-                                                          const held = r.stores.find((x) => x.id === w.id)
-                                                          return (
-                                                            <option key={w.id} value={w.id} data-sub={held ? `${qty(held.qty)} in stock` : 'none in stock'}>
-                                                              {w.name}
-                                                            </option>
-                                                          )
-                                                        })}
-                                                      </SmartSelect>
+                                                      {/* An outside process's material: the store is picked as it is sent, in the Job Work Out window. */}
+                                                      {r.outside ? (
+                                                        <span className="text-muted-foreground text-xs">Picked when sent</span>
+                                                      ) : (
+                                                        <SmartSelect className="form-input h-8 w-44 py-0 text-xs" value={a?.warehouseId ?? ''} onChange={(e) => setRow(r.key, { warehouseId: e.target.value })}>
+                                                          <option value="">Store…</option>
+                                                          {plan.warehouses.map((w) => {
+                                                            const held = r.stores.find((x) => x.id === w.id)
+                                                            return (
+                                                              <option key={w.id} value={w.id} data-sub={held ? `${qty(held.qty)} in stock` : 'none in stock'}>
+                                                                {w.name}
+                                                              </option>
+                                                            )
+                                                          })}
+                                                        </SmartSelect>
+                                                      )}
                                                     </td>
                                                   </>
                                                 )}
@@ -1389,7 +1421,7 @@ export function ManufacturingOrderDetailDialog({
                   <MoProductionPanel
                     mo={{ id: mo.id, moNumber: mo.moNumber, status: mo.status, heldAt: mo.heldAt, progress: mo.progress, steps: mo.steps ?? [] }}
                     flow={flow}
-                    materialsIssued={mo.materialRequisitions.some((m) => !!m.issuedAt) || !!plan?.rows.some((r) => r.issued > 0)}
+                    materialsIssued={mo.materialRequisitions.some((m) => !!m.issuedAt) || !!plan?.rows.some((r) => r.issued > 0) || !!plan?.jobWorkOutSent}
                     requisitionsRaised={raised}
                     cutWithoutStages={cutWithoutStages}
                     packed={mo.totalPackedQty}
@@ -1505,6 +1537,14 @@ export function ManufacturingOrderDetailDialog({
             setNotNeeded(null)
             void refresh(msg)
           }}
+        />
+      )}
+      {sendOut && mo && (
+        <MoJobWorkOutDialog
+          moId={mo.id}
+          startTarget={sendOut}
+          onClose={() => setSendOut(null)}
+          onDone={(msg) => void refresh(msg)}
         />
       )}
       {processChange && mo && (

@@ -55,6 +55,9 @@ const total = (list: Qty[]) => list.reduce((t, q) => t + q.qty, 0)
 /** One stage of the order's route, where it is done and at what cost: the Job Work tab's route. */
 export interface MoRouteStage {
   sequence: number
+  /** The process, and the department it is worked in (whose materials it uses: the Job Work Out, Part 3). */
+  operationId: string
+  departmentId: string | null
   name: string
   kind: string
   isQc: boolean
@@ -240,6 +243,17 @@ const emptyRow = (key: string, process: string, jobWorker: { id: string; name: s
   status: 'NOT_SENT',
 })
 
+/** An order's route as planned now — where each stage is done, by whom, at what rate — for its Job Work Out (Part 3). */
+export async function plannedRoute(db: Db, moId: string) {
+  const mo = await db.manufacturingOrder.findUnique({
+    where: { id: moId },
+    select: { makeMode: true, outsourceRate: true, outsourceJobWorker: { select: { id: true, name: true } }, steps: { select: { sequence: true, kind: true, isQcStep: true, name: true, execution: true, jobWorkerId: true } } },
+  })
+  if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
+  const mode: MakeMode = (mo.makeMode as MakeMode | null) ?? makeModeOf(mo.steps, null)
+  return { mode, outsourceRate: mo.outsourceRate == null ? null : Number(mo.outsourceRate), outsourceJobWorker: mo.outsourceJobWorker, ...(await routeOf(db, moId, mode, mo)) }
+}
+
 /**
  * The order's route as the tab shows it: its own stages once loaded; before, the routing Set up stages will offer,
  * planned by How it's made — so the clerk sees what goes out and what stays on our floor from the day it is made.
@@ -273,6 +287,8 @@ async function routeOf(
     const complete = mode === 'COMPLETE_OUTSOURCE' && out && coverSet.has(s.sequence)
     return {
       sequence: s.sequence,
+      operationId: s.operationId,
+      departmentId: s.departmentId,
       name: s.name,
       kind: s.kind,
       isQc: s.isQcStep,

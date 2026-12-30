@@ -66,7 +66,20 @@ export interface IssueAllBody {
 const fmt = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 const num = (v: string) => (v.trim() === '' ? 0 : Number(v))
 
-export function useIssueCart(mrId: string) {
+/**
+ * Where the list's stickers are checked: a requisition's own (the default), or another window's that picks the same way
+ * — an order's Job Work Out (Part 3) — with what else its check needs sent beside each scan.
+ */
+export interface CartChecks {
+  one: string
+  many: string
+  extra?: () => Record<string, unknown>
+}
+
+export function useIssueCart(mrId: string, checks?: CartChecks) {
+  // Read at the time of a scan: the window's lines as they are then.
+  const via = useRef<CartChecks>({ one: `/inventory/requisitions/${mrId}/check-sticker`, many: `/inventory/requisitions/${mrId}/check-stickers` })
+  via.current = checks ?? { one: `/inventory/requisitions/${mrId}/check-sticker`, many: `/inventory/requisitions/${mrId}/check-stickers` }
   const [picks, setPicks] = useState<Pick[]>([])
   const [typed, setTypedAll] = useState<Record<string, string>>({})
   /** "To whom" for a line's rolls kept tracked on the floor: a contractor, or empty for the department. */
@@ -110,7 +123,7 @@ export function useIssueCart(mrId: string) {
       setBusy(true)
       try {
         const picked = latest.current.map((p) => ({ packageId: p.packageId, lineId: p.lineId, qty: num(p.qty) }))
-        const res = await api.post<{ data: StickerCheck }>(`/inventory/requisitions/${mrId}/check-sticker`, { code: raw, picked, fifoReason: reason ?? null })
+        const res = await api.post<{ data: StickerCheck }>(via.current.one, { ...via.current.extra?.(), code: raw, picked, fifoReason: reason ?? null })
         const c = res.data
         if (c.ok) {
           // Added without scanning for a set quantity: never more of this sticker than that.
@@ -147,7 +160,7 @@ export function useIssueCart(mrId: string) {
         setBusy(false)
       }
     },
-    [mrId],
+    [],
   )
 
   /**
@@ -164,7 +177,7 @@ export function useIssueCart(mrId: string) {
     setBusy(true)
     try {
       const picked = latest.current.map((p) => ({ packageId: p.packageId, lineId: p.lineId, qty: num(p.qty) }))
-      const res = await api.post<{ data: StickerCheck[] }>(`/inventory/requisitions/${mrId}/check-stickers`, { lineId, qty, candidates, picked })
+      const res = await api.post<{ data: StickerCheck[] }>(via.current.many, { ...via.current.extra?.(), lineId, qty, candidates, picked })
       const ok = res.data.filter((c): c is Extract<StickerCheck, { ok: true }> => c.ok)
       const problem = res.data.find((c) => !c.ok) ?? null
       const adds: Pick[] = ok.map((c) => ({

@@ -399,13 +399,17 @@ async function shapeLines(tx: Tx, data: OrderInput, mode: 'SAME_ITEM' | 'CONVERT
   return out
 }
 
-/** Everything an order's header and lines need, worked out from what was sent. */
-async function prepare(tx: Tx, data: OrderInput) {
+/**
+ * Everything an order's header and lines need, worked out from what was sent. `fromMoPlan`: made by the MO's own Job
+ * Work Out (job work design Part 3), which sends the materials of its outside processes from the store — the BOM's
+ * fabric and trims, never pieces — so the floor's own sending of pieces is no reason to refuse it.
+ */
+async function prepare(tx: Tx, data: OrderInput, opts: { fromMoPlan?: boolean } = {}) {
   await jobWorkerOf(tx, data.jobWorkerId)
   const target = await orderFor(tx, data)
   // Pieces of an MO whose route sends this process out from the Production Floor go from there, or
   // the same work would be counted twice (two pending rows, two ITC-04 rows). Its fabric may still go from a store.
-  if (target.moId) {
+  if (target.moId && !opts.fromMoPlan) {
     const stage = await tx.mOStep.findFirst({ where: { moId: target.moId, operationId: data.operationId, execution: 'OUTSOURCED', skippedAt: null }, select: { name: true, mo: { select: { moNumber: true } } } })
     if (stage) {
       const items = await tx.item.findMany({ where: { id: { in: data.lines.map((l) => l.inputItemId) } }, select: { name: true, category: { select: { name: true, parent: { select: { name: true } } } } } })
@@ -466,8 +470,8 @@ async function storeOrder(tx: Tx, orderId: string, opts: { floorToo?: boolean } 
 // ── The actions ──────────────────────────────────────────────────────────────
 
 /** Save draft, or Save and release. */
-export async function createOrder(tx: Tx, data: z.infer<typeof createJobWorkOrderSchema>, userId: string) {
-  const { on, header, lines } = await prepare(tx, data)
+export async function createOrder(tx: Tx, data: z.infer<typeof createJobWorkOrderSchema>, userId: string, opts: { fromMoPlan?: boolean } = {}) {
+  const { on, header, lines } = await prepare(tx, data, opts)
   const release = data.release === true
   const order = await tx.jobWorkOrder.create({
     data: {

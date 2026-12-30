@@ -6169,6 +6169,13 @@ enum JobWorkMode {
   CONVERTS
 }
 
+/// What an order's own job work order covers (job work design Part 3, 31 Dec 2026): one outside process of the MO,
+/// or its complete outsource. Empty on every other order (the hub's own, the floor's).
+enum MoJobWorkScope {
+  PROCESS
+  COMPLETE
+}
+
 /// How a job worker's charge is counted.
 enum RateBasis {
   PER_PIECE
@@ -6738,6 +6745,9 @@ model JobWorkOrder {
   inspectionRequired Boolean       @default(false)
   /// Made for goods already out when Job Work Out went live (docs/15 §5.3).
   isLegacy           Boolean       @default(false)
+  /// Made by the MO's Job Work Out (job work design Part 3): one outside process of the order, or its complete
+  /// outsource. Its receipts are always held for QC (Part 4). Empty on the hub's own orders and the floor's.
+  moScope            MoJobWorkScope?
   releasedAt         DateTime?
   releasedById       String?
   releasedBy         User?         @relation("JobWorkOrderReleasedBy", fields: [releasedById], references: [id])

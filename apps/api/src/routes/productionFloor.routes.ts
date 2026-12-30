@@ -73,6 +73,7 @@ import { stickerAddress } from '../services/sticker/site'
 import { CARD_CONTRACTORS } from '../services/sticker/floorCapture'
 import type { NextFunction, Response } from 'express'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
+import { jobWorkOutSent } from '../services/moJobWorkOut.service'
 
 /**
  * The floor: an order's stages, its job cards and their department sheets
@@ -160,8 +161,9 @@ router.post('/orders/:id/routing', requirePermission(MODULE, 'edit'), async (req
     // Production starts once the materials are with the floor: the stages
     // are loaded after the store has issued them.
     if (mo.status !== 'DRAFT') {
-      const issued = await tx.materialRequisitionLine.count({ where: { mr: { moId: req.params.id }, issuedQty: { gt: 0 } } })
-      if (!issued) throw new AppError(`${mo.moNumber}'s materials have not been issued yet. Raise its requisition and have the store issue it, then load the stages.`, 409, 'MATERIALS_NOT_ISSUED')
+      // Material sent to a job worker on the order's Job Work Out counts as issued for its outside processes (Part 3).
+      const issued = (await tx.materialRequisitionLine.count({ where: { mr: { moId: req.params.id }, issuedQty: { gt: 0 } } })) || (await jobWorkOutSent(tx, req.params.id))
+      if (!issued) throw new AppError(`${mo.moNumber}'s materials have not been issued yet. Raise its requisition and have the store issue it (or send its outside work's materials on its Job Work Out), then load the stages.`, 409, 'MATERIALS_NOT_ISSUED')
     }
     const routing = await applyRouting(tx, req.params.id, routingId)
     // Settings changed for this order before loading — never which stages, nor their order: those are the routing's.

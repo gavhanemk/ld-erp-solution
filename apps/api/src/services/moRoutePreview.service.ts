@@ -19,6 +19,8 @@ export interface PreviewStage {
   kind: string
   isQcStep: boolean
   department: string | null
+  /** The department it is worked in: whose materials it uses (job work design Part 3). */
+  departmentId: string | null
   /** Where the routing (or, once loaded, the order) does it. */
   execution: 'IN_HOUSE' | 'OUTSOURCED'
   jobWorkerId: string | null
@@ -45,7 +47,8 @@ type RoutingStepRow = {
   execution: 'IN_HOUSE' | 'OUTSOURCED'
   ratePerPiece: Prisma.Decimal | null
   operation: { name: string; kind: string; jobWorkRate: Prisma.Decimal | null }
-  department: { name: string } | null
+  departmentId?: string | null
+  department: { id?: string; name: string } | null
 }
 
 const fromRoutingSteps = (steps: RoutingStepRow[]): PreviewStage[] =>
@@ -56,6 +59,7 @@ const fromRoutingSteps = (steps: RoutingStepRow[]): PreviewStage[] =>
     kind: s.operation.kind,
     isQcStep: s.isQcStep || s.operation.kind === 'QC',
     department: s.department?.name ?? null,
+    departmentId: s.departmentId ?? s.department?.id ?? null,
     execution: s.execution,
     jobWorkerId: null,
     jobWorkerName: null,
@@ -95,7 +99,7 @@ export async function routeForMo(db: Db, moId: string): Promise<RoutePreview> {
           execution: true,
           ratePerPiece: true,
           jobWorker: { select: { id: true, name: true } },
-          department: { select: { name: true } },
+          department: { select: { id: true, name: true } },
           operation: { select: { jobWorkRate: true } },
         },
       },
@@ -113,6 +117,7 @@ export async function routeForMo(db: Db, moId: string): Promise<RoutePreview> {
         kind: s.kind,
         isQcStep: s.isQcStep,
         department: s.department?.name ?? null,
+        departmentId: s.department?.id ?? null,
         execution: s.execution,
         jobWorkerId: s.execution === 'OUTSOURCED' ? (s.jobWorker?.id ?? null) : null,
         jobWorkerName: s.execution === 'OUTSOURCED' ? (s.jobWorker?.name ?? null) : null,
@@ -132,7 +137,7 @@ export async function routeForMo(db: Db, moId: string): Promise<RoutePreview> {
         execution: true,
         ratePerPiece: true,
         operation: { select: { name: true, kind: true, jobWorkRate: true } },
-        department: { select: { name: true } },
+        department: { select: { id: true, name: true } },
       },
     })
     return { routing: { id: mo.routing.id, code: mo.routing.code, name: mo.routing.name }, from: 'ROUTING', stages: fromRoutingSteps(steps) }
