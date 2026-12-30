@@ -115,16 +115,19 @@ Both choices can be true at once: the customer's fabric sent to an outside stitc
   match, and the server's `priceBomLines`. The box starts empty, placeholder "₹ / m" (the item's unit). Under it a
   small link **Use from Item** fills `Item.standardRate`; if the item has none the link reads "No rate on the item".
   The "last bought ₹X/unit" hint stays as information (it fills nothing).
-  A line with no rate costs nothing and is flagged; save and Approve warn "N materials have no rate" (warn, not
-  block — my call).
+  A line with no rate costs nothing and is flagged. Save warns and names those materials, as today. **Approve stays
+  refused** until every material has a rate, as today (`BOM_NO_RATE`); its message now points to the rate box and
+  Use from Item. A rate of 0 counts as no rate, as the approval already counts it. (Corrected 30 Dec 2026 while
+  planning Part 1: my first draft said "warn, not block", which would have undone the existing approval rule.)
   Copying a BOM keeps the rates someone typed on the source (copying is a deliberate act — my call).
   The sampling handover no longer fills a blank rate from the item; rates typed in sampling carry (tell Aditya).
   Saved BOMs keep their rates.
 - **Per piece.** The rate stays ₹ per the item's unit; "Cost / pc" = qty per piece × (1 + waste %) × rate, as now.
   Labels say the unit: "Rate ₹/m", "Cost / pc".
 - **Process.** Never filled by itself on any path (category, sub-category, item, variant, new item, the suggested
-  fabric line). A material line needs a process before the BOM can be **approved**; a draft may be saved without.
-  Choosing the stage within the process after the user has picked it stays as now. Old BOMs keep their processes and
+  fabric line). The process **stays optional**, as the owner set on 26 Dec 2026 ("Remove hard validations for
+  Department and Process. Both should remain optional."); the approve review still mentions lines with none.
+  (Corrected 30 Dec 2026 while planning Part 1: my first draft made it required to approve.) Choosing the stage within the process after the user has picked it stays as now. Old BOMs keep their processes and
   the downstream guess (`guessProcess`) stays for them.
 - **Job work in costing.** A Job Work row is a **process** (from Masters → Processes, not free text) and a **job
   worker** (only suppliers marked Job worker who do that process; "show all job workers" when none match), and ₹ per
@@ -135,7 +138,8 @@ Both choices can be true at once: the customer's fabric sent to an outside stitc
   The materials of those stages (Finishing's tags and collar stays included) are the ones that go on the challan;
   Final QC's and Packing's stay with us. Final QC is the route's last QC stage after all production stages; a route
   with none gets a warning on the button ("This route has no Final QC stage").
-  The BOM records its plan: none / these processes / complete — the MO's default (Part 2). "Fill from routing" and
+  The BOM records its plan: none / these processes / complete — the MO's default (Part 2). The plan is read off the
+  Job Work rows themselves (no rows / process rows / the complete row), so it can never disagree with them (my call). "Fill from routing" and
   the routing form's marking of outsourced steps follow the same rows.
 
 ## Part 2 — How it's made, starting from an SO or an MO, and the Job Work tab
