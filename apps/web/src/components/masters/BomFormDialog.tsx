@@ -1527,8 +1527,6 @@ function BomFormWindow({
     }
     return [...m.values()].sort((a, b) => a.code.localeCompare(b.code))
   }
-  /** The last purchase rate of a stock code, as the rate a line starts with (7); blank uses its standard rate. */
-  const rateFrom = (id: string) => (canCost && guide[id]?.lastRate != null ? String(guide[id].lastRate) : '')
   /**
    * Another colour on a line on purpose (3: the user can change the match): a trim of another colour is marked a
    * contrast by itself. A fabric is not: another colour's fabric is still asked about.
@@ -1539,8 +1537,9 @@ function BomFormWindow({
     return !!v && !isFabricItem(v) && !!c && l.colors.length > 0 && cs.length > 0 && !cs.every((x) => colourKey(x) === colourKey(c))
   }
   /**
-   * A line put on a family's variant in a colour and a size: its exact stock code, rate from the last purchase,
-   * process with it; a colour not made in that size keeps the line, waiting (4, 5), with what it wants.
+   * A line put on a family's variant in a colour and a size: its exact stock code; a colour not made in that size
+   * keeps the line, waiting (4, 5), with what it wants. Another item starts with no rate (30 Dec 2026, the owner:
+   * no rate is filled by itself; Use from Item fills one).
    */
   const toVariant = (l: EditLine, fam: { id: string; code: string }, size: string, colour: string): EditLine => {
     const v = variantOf(fam.id, colour, size)
@@ -1551,7 +1550,7 @@ function BomFormWindow({
       ...l,
       ...withProcess(l, { componentItemId: v.id, ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}) }),
       componentItemId: v.id,
-      unitCost: v.id === l.componentItemId ? l.unitCost : rateFrom(v.id),
+      unitCost: v.id === l.componentItemId ? l.unitCost : '',
       carried: v.id === l.componentItemId ? l.carried : kept,
       contrast: contrastFor(l, v),
       pending: undefined,
@@ -1964,7 +1963,7 @@ function BomFormWindow({
         rowKey: nextRowKey++,
         componentItemId: assignItem,
         ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
-        unitCost: assignItem === base.componentItemId ? base.unitCost : rateFrom(assignItem),
+        unitCost: assignItem === base.componentItemId ? base.unitCost : '',
         carried: assignItem === base.componentItemId ? base.carried : nothingCarried,
         colors: cs,
         pending: undefined,
@@ -2129,8 +2128,9 @@ function BomFormWindow({
 
   /**
    * Mirrors the server's costing so the number is on screen before saving: a
-   * blank rate falls back to the item's standard rate, and a wastage carried
-   * over from an older line still inflates the consumed quantity.
+   * blank rate costs nothing (30 Dec 2026, the owner: no rate is filled by
+   * itself), and a wastage carried over from an older line still inflates the
+   * consumed quantity. The item's standard rate is only what Use from Item offers.
    */
   const priceOf = (line: EditLine) => {
     const item = itemsById.get(line.componentItemId)
@@ -2140,7 +2140,7 @@ function BomFormWindow({
     const standardRate = item?.standardRate != null ? Number(item.standardRate) : null
     const qty = Number(line.qtyPerUnit) || 0
     const wastage = line.carried.wastagePercent
-    const rate = typedRate ? Number(line.unitCost) : (standardRate ?? 0)
+    const rate = typedRate ? Number(line.unitCost) || 0 : 0
     const effective = round(qty * (1 + wastage / 100), 4)
     return {
       // No item yet, no cost: the row says "—", and the panel, the average and the total leave it out too.
@@ -2153,7 +2153,8 @@ function BomFormWindow({
       // What a line still needs. Shown as an amber outline on the box itself, so
       // the row keeps its height instead of growing a line of text beneath it.
       needsQty: hasItem && !hasQty,
-      needsRate: hasItem && !typedRate && standardRate === null,
+      // Blank or 0: no rate, as the approval counts it.
+      needsRate: hasItem && (!typedRate || Number(line.unitCost) === 0),
       needsProcess: hasItem && !line.departmentId,
     }
   }
@@ -2230,7 +2231,7 @@ function BomFormWindow({
       else if (wrong.length && !l.contrast)
         issues.push({ group: g, text: `${label}: ${it?.code} is ${itemColour(it)} — pick ${wrong.join(' and ')}'s own ${isFabricItem(it) ? 'fabric' : 'item'}, or tick Contrast if it is on purpose`, stops: isFabricItem(it) })
       else if (!p.hasQty) issues.push({ group: g, text: `${label}: no ${sampleBom ? 'average' : 'quantity'} per piece`, stops: true })
-      else if (p.needsRate) issues.push({ group: g, text: `${label}: no rate, and the item has no standard rate`, stops: false })
+      else if (p.needsRate) issues.push({ group: g, text: `${label}: no rate yet — type one, or use Use from Item`, stops: false })
       // A colour the BOM is not for (a Blue check on Lavender): worth a look, but it saves.
       const other = otherColourOf(l)
       if (other && !l.contrast) issues.push({ group: g, text: `${label}: ${it?.code} is ${other}, which this BOM is not for — check it is right for ${coversOf(l).join(' and ')}, or tick Contrast`, stops: false })
@@ -2468,9 +2469,9 @@ function BomFormWindow({
       if (left.length) notes.push({ tone: 'drop', text: `${name}: ${left.join(', ')} left out — ${style?.code ?? 'this style'} has no ${left.join(' or ')}` })
     }
     if (common) notes.unshift({ tone: 'ok', text: `${common} ${common === 1 ? 'material' : 'materials'} for all colours, as on it` })
-    // Today's rates: an item's standard rate; the copied rate only where the item has none.
-    const priced = out.map((l) => (itemOf(l.componentItemId)?.standardRate != null ? { ...l, unitCost: '' } : l))
-    notes.push({ tone: 'info', text: "Rates: each item's standard rate today (the copied rate only where an item has none)" })
+    // The rates as typed on it (30 Dec 2026: copying is a deliberate act, and no rate is filled from the item).
+    const priced = out
+    notes.push({ tone: 'info', text: 'Rates: as on it; a material with no rate there has none here either' })
     const costs = source.costLines ?? []
     if (costs.length) notes.push({ tone: 'info', text: `Labour, job work and overheads: ${costs.length} ${costs.length === 1 ? 'row' : 'rows'} as on it` })
     notes.push({
@@ -3114,32 +3115,50 @@ function BomFormWindow({
     </div>
   )
 
-  const rateBox = (l: EditLine, label: string, p: ReturnType<typeof priceOf>) => (
-    <div className="relative">
-      <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-muted-foreground">₹</span>
-      <StepInput
-        decimals
-        className={cn(field, 'pl-7 text-right tabular-nums', unitOf(l, p) && 'pr-12', p.needsRate && 'border-accent')}
-        value={l.unitCost}
-        disabled={frozen}
-        // "std 178", never a bare "178": a figure that looks typed is how an empty box got mistaken for a filled one.
-        placeholder={p.standardRate !== null ? `std ${p.standardRate}` : ''}
-        aria-label={`${label} rate${p.unit ? ` per ${p.unit}` : ''}`}
-        title={
-          p.needsRate
-            ? 'This item has no standard rate. Type one.'
-            : p.standardRate !== null
-              ? `Blank uses the standard rate, ${formatRupees(p.standardRate)}${p.unit ? ` per ${p.unit}` : ''}`
-              : undefined
-        }
-        onValueChange={(v) => setLine(l.rowKey, { unitCost: v })}
-      />
-      {/* What the rate is per (owner's review, 22 Dec 2026): ₹100 a metre, not a piece. */}
-      {unitOf(l, p) && (
-        <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">/{unitOf(l, p)}</span>
-      )}
-    </div>
-  )
+  /**
+   * The rate box starts empty and nothing fills it by itself (30 Dec 2026, the owner). Under it, a small Use from
+   * Item puts in the Item Master's rate; an item with none says so. The rate is per the item's unit (₹ a metre);
+   * Cost / pc beside it is for one piece.
+   */
+  const rateBox = (l: EditLine, label: string, p: ReturnType<typeof priceOf>) => {
+    const filled = l.unitCost.trim() !== '' && p.standardRate !== null && Number(l.unitCost) === p.standardRate
+    return (
+      <div>
+        <div className="relative">
+          <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-muted-foreground">₹</span>
+          <StepInput
+            decimals
+            className={cn(field, 'pl-7 text-right tabular-nums', unitOf(l, p) && 'pr-12', p.needsRate && 'border-accent')}
+            value={l.unitCost}
+            disabled={frozen}
+            aria-label={`${label} rate${p.unit ? ` per ${p.unit}` : ''}`}
+            title={p.needsRate ? 'No rate yet. Type one, or use Use from Item.' : undefined}
+            onValueChange={(v) => setLine(l.rowKey, { unitCost: v })}
+          />
+          {/* What the rate is per (owner's review, 22 Dec 2026): ₹100 a metre, not a piece. */}
+          {unitOf(l, p) && (
+            <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">/{unitOf(l, p)}</span>
+          )}
+        </div>
+        {!frozen && p.hasItem && !filled && (
+          <div className="mt-0.5 text-right text-[11px] leading-4">
+            {p.standardRate !== null ? (
+              <button
+                type="button"
+                className="font-medium text-primary hover:underline"
+                title={`The Item Master's rate: ${formatRupees(p.standardRate)}${p.unit ? ` per ${p.unit}` : ''}`}
+                onClick={() => setLine(l.rowKey, { unitCost: String(p.standardRate) })}
+              >
+                Use from Item
+              </button>
+            ) : (
+              <span className="text-muted-foreground">No rate on the item</span>
+            )}
+          </div>
+        )}
+      </div>
+    )
+  }
 
   /** A line's quantity by size, where a size uses more or less than the base size. */
   const sizesPanel = (l: EditLine, label: string, p: ReturnType<typeof priceOf>) => {
@@ -5481,7 +5500,7 @@ function BomFormWindow({
         processLabels={Object.fromEntries(departments.map(d => [d.id, d.name]))}
         lines={lines.filter(l => l.componentItemId).map(l => ({ componentItemId: l.componentItemId, departmentId: l.departmentId || null,
           component: l.carried.component, qtyPerUnit: Number(l.qtyPerUnit) || 0, wastagePercent: l.carried.wastagePercent,
-          unitCost: l.unitCost.trim() !== '' ? Number(l.unitCost) : itemsById.get(l.componentItemId)?.standardRate == null ? null : Number(itemsById.get(l.componentItemId)?.standardRate), sizes: l.carried.sizes }))} />}
+          unitCost: l.unitCost.trim() !== '' ? Number(l.unitCost) : null, sizes: l.carried.sizes }))} />}
       {step === 1 && materialsStep}
       {step === 2 && costingStep}
       {step === 3 && pricingStep}
