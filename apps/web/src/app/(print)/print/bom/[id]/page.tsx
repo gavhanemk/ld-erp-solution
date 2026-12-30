@@ -54,7 +54,7 @@ interface Bom {
     }
     sizes: Array<{ effectiveQty: string | number; size: { code: string; label: string; sequence: number } }>
   }>
-  costLines?: Array<{ id: string; kind: 'LABOUR' | 'JOB_WORK' | 'OVERHEAD'; name: string; basis: 'PER_PIECE' | 'PERCENT'; value: string | number; amount: string | number; department?: { name: string } | null }>
+  costLines?: Array<{ id: string; kind: 'LABOUR' | 'JOB_WORK' | 'OVERHEAD'; name: string; basis: 'PER_PIECE' | 'PERCENT'; value: string | number; amount: string | number; department?: { name: string } | null; supplier?: { name: string } | null; completeOutsource?: boolean }>
 }
 
 const STATUS_WORD = { APPROVED: 'Approved', DRAFT: 'Draft', OBSOLETE: 'Obsolete' } as const
@@ -149,7 +149,7 @@ export default function PrintBom() {
           item: (
             <>
               <div style={{ fontWeight: 700 }}>{c.name}</div>
-              <SubLine>{c.kind === 'LABOUR' ? 'Labour' : c.kind === 'JOB_WORK' ? 'Job work' : 'Overhead'}{c.basis === 'PERCENT' ? ` · ${Number(c.value)}% of material, labour and job work` : ''}</SubLine>
+              <SubLine>{c.kind === 'LABOUR' ? 'Labour' : c.kind === 'JOB_WORK' ? 'Job work' : 'Overhead'}{c.kind === 'JOB_WORK' && c.supplier ? ` · ${c.supplier.name}` : ''}{c.basis === 'PERCENT' ? ` · ${Number(c.value)}% of material, labour and job work` : ''}</SubLine>
             </>
           ),
           process: c.department?.name ?? '—',
