@@ -2142,6 +2142,9 @@ model Supplier {
   jobWorkReturns   JobWorkReturn[]   @relation("JobWorkReturnsFrom")
   jobWorkRates     JobWorkRate[]     @relation("JobWorkRates")
   bomCostLines     BOMCostLine[]     @relation("BomCostLineJobWorker")
+  /// Orders sent out whole to this job worker (Complete outsource), and the order stages it does.
+  moOutsourced     ManufacturingOrder[] @relation("MOOutsourceJobWorker")
+  moSteps          MOStep[]          @relation("MOStepJobWorker")
   ledger           Ledger?
   sampleStages     SampleStage[]     @relation("SampleStageVendor")
   sampleJobWorks   SampleJobWork[]   @relation("SampleJobWorkVendor")
@@ -5611,6 +5614,16 @@ model ManufacturingOrder {
   /// MO-side rule reads: requisitions, cutting, extra material, finished
   /// goods in, garment tags, the material plan, ITC-04.
   isJobWork        Boolean     @default(false)
+  /// How it's made (30 Dec 2026, the owner; job work design Part 2): in our factory, some processes outside, or a
+  /// complete outsource (every production stage outside; our Final QC and Packing stay ours). Separate from
+  /// isJobWork, which is whose material it is. Empty on orders made before it, and by paths that do not ask
+  /// (opening stock): those read it from their stages and keep their routing's own outside stages.
+  makeMode         MOMakeMode?
+  /// Complete outsource: the job worker it goes to and the agreed ₹ per piece (from the BOM's Complete outsource
+  /// row, or typed). Per-stage job workers and rates are on the stages.
+  outsourceJobWorkerId String?
+  outsourceJobWorker   Supplier? @relation("MOOutsourceJobWorker", fields: [outsourceJobWorkerId], references: [id], onDelete: SetNull)
+  outsourceRate        Decimal?  @db.Decimal(10, 2)
   plannedStartDate DateTime?
   plannedEndDate   DateTime?
   actualStartDate  DateTime?
@@ -6020,6 +6033,13 @@ enum ProcessKind {
   OTHER
 }
 
+/// How an order is made (job work design Part 2, 30 Dec 2026).
+enum MOMakeMode {
+  IN_HOUSE
+  SOME_OUTSIDE
+  COMPLETE_OUTSOURCE
+}
+
 /// Done on our own floor, or given to an outside unit.
 enum StepExecution {
   IN_HOUSE
@@ -6200,6 +6220,10 @@ model MOStep {
   departmentId  String
   department    Department         @relation(fields: [departmentId], references: [id])
   execution     StepExecution      @default(IN_HOUSE)
+  /// Done outside: the job worker it normally goes to (a supplier marked Job worker), from the BOM or picked in Set
+  /// up stages. A default for Job Work Out, which may send to another (a split). Empty when done here.
+  jobWorkerId   String?
+  jobWorker     Supplier?          @relation("MOStepJobWorker", fields: [jobWorkerId], references: [id], onDelete: SetNull)
   /// The unit it normally goes to: one of our lines, or an outside unit.
   workstationId String?
   workstation   Workstation?       @relation("MOStepUnit", fields: [workstationId], references: [id])

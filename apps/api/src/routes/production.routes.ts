@@ -23,6 +23,8 @@ import { attachLateBoms, findBom, findDraftBom, materialPlan, MO_STAGES, moStage
 import { garmentTemplate } from '../services/openingStock.service'
 import { breakupOf, cancelCutting, createCutting, cuttingPrep, cuttingSchema, cutterIssueDetailsSchema, piecesBeingSaved, stillWithCutter, updateCutterIssue } from '../services/cutting.service'
 import { applyRouting, routingProblem, stylesOfMo } from '../services/route.service'
+import { applyMakePlan, assertHowMadeOpen, assertJobWorkers, bomJobWorkPlan, howMadeBlock, moJobWorkPlan } from '../services/moHowMade.service'
+import { moJobWork } from '../services/moJobWork.service'
 import floorRoutes from './productionFloor.routes'
 import washLotRoutes from './washLots.routes'
 import paperCardRoutes from './paperCards.routes'
@@ -112,7 +114,24 @@ const moFields = {
   routingId: z.string().optional().nullable(),
   /** A customer's brand the garments are made under (Masters → Outside Brands); none clears it, left out keeps it. */
   outsideBrandId: z.string().min(1).optional().nullable(),
+  /**
+   * How it's made (job work design Part 2, 30 Dec 2026): our factory, some processes outside, or a complete
+   * outsource. Left out keeps what the order has (an order made before it has none: read from its stages).
+   */
+  makeMode: z.enum(['IN_HOUSE', 'SOME_OUTSIDE', 'COMPLETE_OUTSOURCE']).optional(),
+  /** Complete outsource: the job worker it goes to, and the ₹ per piece agreed for the whole garment. */
+  outsourceJobWorkerId: z.string().min(1).optional().nullable(),
+  outsourceRate: z.number().min(0).max(100_000).optional().nullable(),
   lines: z.array(moLineSchema).min(1, 'Put at least one line on it'),
+}
+
+/** How it's made, as it is written on the order; nothing when it was left out. */
+async function howMadeData(tx: Prisma.TransactionClient, data: { makeMode?: 'IN_HOUSE' | 'SOME_OUTSIDE' | 'COMPLETE_OUTSOURCE'; outsourceJobWorkerId?: string | null; outsourceRate?: number | null }) {
+  if (!data.makeMode) return {}
+  const complete = data.makeMode === 'COMPLETE_OUTSOURCE'
+  const outsourceJobWorkerId = complete ? (data.outsourceJobWorkerId ?? null) : null
+  await assertJobWorkers(tx, [outsourceJobWorkerId])
+  return { makeMode: data.makeMode, outsourceJobWorkerId, outsourceRate: complete ? (data.outsourceRate ?? null) : null }
 }
 
 type MoLineInput = z.infer<typeof moLineSchema>
@@ -434,9 +453,23 @@ export const moInclude = {
     orderBy: { createdAt: 'asc' },
   },
   routing: { select: { id: true, code: true, name: true, version: true } },
+  // Complete outsource: who it goes to (job work design Part 2).
+  outsourceJobWorker: { select: { id: true, code: true, name: true } },
   steps: {
     orderBy: { sequence: 'asc' },
-    select: { id: true, sequence: true, name: true, kind: true, execution: true, isQcStep: true, skippedAt: true, department: { select: { name: true } } },
+    select: {
+      id: true,
+      sequence: true,
+      name: true,
+      kind: true,
+      operationId: true,
+      execution: true,
+      isQcStep: true,
+      skippedAt: true,
+      ratePerPiece: true,
+      jobWorker: { select: { id: true, name: true } },
+      department: { select: { name: true } },
+    },
   },
   heldBy: { select: { name: true } },
   createdBy: { select: { id: true, name: true } },
@@ -769,6 +802,30 @@ router.post('/orders/:id/undo-cancel', requirePermission(MODULE, 'edit'), async 
  * GET /orders/:id/cost-sheet — the MO's BOM against what it actually cost, by
  * heading (docs/15 §8.1 decision 1). Money: for those who may see purchase costs.
  */
+/**
+ * GET /api/production/orders/job-work-plan?bomId= — what a BOM's costing says about job work, for the New MO form's
+ * How it's made (job work design Part 2): its Complete outsource row, its process rows, or none.
+ */
+router.get('/orders/job-work-plan', requirePermission(MODULE, 'view'), async (req, res) => {
+  const bomId = z.string().min(1, 'Say which BOM').parse(req.query.bomId)
+  res.json({ success: true, data: await bomJobWorkPlan(prisma, bomId) })
+})
+
+/** GET /api/production/orders/:id/job-work-plan — the order's choice with its BOM's job work rows, for Set up stages. */
+router.get('/orders/:id/job-work-plan', requirePermission(MODULE, 'view'), async (req, res) => {
+  const found = await prisma.manufacturingOrder.count({ where: { id: req.params.id } })
+  if (!found) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
+  res.json({ success: true, data: await moJobWorkPlan(prisma, req.params.id) })
+})
+
+/**
+ * GET /api/production/orders/:id/job-work — the order's job work, one row per outside process and job worker
+ * (job work design Part 2, the MO's Job Work tab): its orders, challans and figures. Reads only.
+ */
+router.get('/orders/:id/job-work', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ success: true, data: await moJobWork(prisma, req.params.id) })
+})
+
 router.get('/orders/:id/cost-sheet', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   if (!userCan(req.user, 'purchase', 'view')) throw new AppError('The cost sheet shows what material and job work cost: it needs access to purchase.', 403, 'NO_MONEY')
   res.json({ success: true, data: await moCostSheet(prisma, req.params.id) })
@@ -779,7 +836,7 @@ router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req, res) =>
   await attachLateBoms(prisma, req.params.id)
   const order = await prisma.manufacturingOrder.findUnique({ where: { id: req.params.id }, include: moInclude })
   if (!order) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
-  const [editBlock, detailsBlock, stages, lines] = await Promise.all([
+  const [editBlock, detailsBlock, stages, lines, howMadeFixed, jobWorkOrderCount] = await Promise.all([
     moEditBlock(prisma, order),
     moDetailsBlock(prisma, order),
     moStages(prisma, [{ ...order, soStatus: order.so?.status ?? null }]),
@@ -795,8 +852,11 @@ router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req, res) =>
         item: l.soLine?.item ?? (l.soLineId ? null : await directFinishedItem(prisma, l.style.id, l.color)),
       })),
     ),
+    // Something has gone out to a job worker: how it is made stays as it is (job work design Part 2).
+    howMadeBlock(prisma, order.id),
+    prisma.jobWorkOrder.count({ where: { moId: order.id, status: { not: 'CANCELLED' } } }),
   ])
-  res.json({ success: true, data: { ...order, lines, editBlock, detailsBlock, stage: stages.get(order.id)?.stage ?? order.status } })
+  res.json({ success: true, data: { ...order, lines, editBlock, detailsBlock, howMadeFixed, jobWorkOrderCount, stage: stages.get(order.id)?.stage ?? order.status } })
 })
 
 /**
@@ -854,6 +914,7 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
     : data.outsideBrandId === undefined && so
       ? ((await tx.salesOrder.findUnique({ where: { id: so.id }, select: { outsideBrandId: true } }))?.outsideBrandId ?? null)
       : null
+  const howMade = await howMadeData(tx, data)
   // Every check first: a refused order takes no number.
   // The brand's prefix on the one MO count (lib/brandNumber).
   const moNumber = await nextBrandDocumentNumber(tx, 'MO', brandId, new Date())
@@ -866,6 +927,7 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
       purpose,
       customerId,
       isJobWork,
+      ...howMade,
       // Our piece tags on for an own-brand order; a customer-brand or job-work order carries the customer's stickers.
       tagGarments: ownBrandOrder({ isJobWork, outsideBrandId }),
       plannedStartDate: data.plannedStartDate ?? null,
@@ -1095,10 +1157,19 @@ export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.i
     }
     Object.assign(direct, { isJobWork })
   }
+  // How it's made: fixed once anything has gone out to a job worker on the order.
+  const howMade = await howMadeData(tx, data)
+  const howMadeChanged =
+    'makeMode' in howMade &&
+    (howMade.makeMode !== before.makeMode ||
+      howMade.outsourceJobWorkerId !== before.outsourceJobWorkerId ||
+      (howMade.outsourceRate ?? null) !== (before.outsourceRate == null ? null : Number(before.outsourceRate)))
+  if (howMadeChanged && howMade.makeMode !== before.makeMode) await assertHowMadeOpen(tx, before.id)
   await tx.mOLine.deleteMany({ where: { moId: before.id } })
   await tx.manufacturingOrder.update({
     where: { id: before.id },
     data: {
+      ...howMade,
       plannedStartDate: data.plannedStartDate ?? null,
       plannedEndDate: data.plannedEndDate ?? null,
       notes: data.notes ?? null,
@@ -1125,6 +1196,8 @@ export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.i
     const routing = await tx.routing.findUniqueOrThrow({ where: { id: before.routingId }, select: { code: true, styleId: true, category: true, style: { select: { code: true } } } })
     const problem = routingProblem(routing, await stylesOfMo(tx, before.id))
     if (problem) throw new AppError(`${routing.code} no longer suits these lines. ${problem}`, 400, 'ROUTING_DOES_NOT_FIT')
+    // Its stages follow a new choice (or a new job worker for the complete outsource).
+    if (howMadeChanged) await applyMakePlan(tx, before.id)
   }
   const after = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: before.id }, include: moInclude })
   return { before, after }

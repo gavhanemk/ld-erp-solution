@@ -52,3 +52,84 @@ export function completeOutsourceCover<T extends RouteStage>(
     production,
   }
 }
+
+/**
+ * How an order is made (job work design Part 2, 30 Dec 2026): in our factory, some processes outside, or a complete
+ * outsource. Read the same way by the API (when an order's stages are loaded) and the Set up stages window (what it
+ * shows before they are), so what the clerk sees is what is saved.
+ */
+export type MakeMode = 'IN_HOUSE' | 'SOME_OUTSIDE' | 'COMPLETE_OUTSOURCE'
+
+/** An order's choice, with the BOM's job work rows: who does each outside process, at what ₹ per piece. */
+export interface JobWorkPlan {
+  /** Empty: not chosen (an order made before the choice existed): its stages stay as the routing has them. */
+  mode: MakeMode | null
+  /** Complete outsource: the one job worker, and the ₹ per piece for the whole garment. */
+  jobWorkerId: string | null
+  rate: number | null
+  /** Some processes outside: the BOM's job work rows, one per process. */
+  rows: Array<{ operationId: string; jobWorkerId: string | null; rate: number | null }>
+}
+
+export interface PlannedStage {
+  execution: 'IN_HOUSE' | 'OUTSOURCED'
+  jobWorkerId: string | null
+  ratePerPiece: number | null
+}
+
+type PlanStep = RouteStage & {
+  operationId: string
+  execution: 'IN_HOUSE' | 'OUTSOURCED'
+  jobWorkerId?: string | null
+  ratePerPiece?: number | null
+}
+
+/**
+ * Where each stage is done, and by whom, under an order's choice. In the stages' own order.
+ * - Not chosen: each stage as given.
+ * - Our factory: every stage here.
+ * - Complete outsource: the stages `completeOutsourceCover` sends out go to the one job worker; the rest are ours.
+ * - Some processes outside: a stage whose process has a BOM job work row goes out with that row's job worker and
+ *   rate (its own rate kept when the row has none); a stage already sent out (the routing's) stays out with its own
+ *   job worker; the rest are ours.
+ */
+export function planStages<T extends PlanStep>(steps: T[], plan: JobWorkPlan): PlannedStage[] {
+  const own = (s: T): PlannedStage => ({ execution: s.execution, jobWorkerId: s.execution === 'OUTSOURCED' ? (s.jobWorkerId ?? null) : null, ratePerPiece: s.ratePerPiece ?? null })
+  const here = (s: T): PlannedStage => ({ execution: 'IN_HOUSE', jobWorkerId: null, ratePerPiece: s.ratePerPiece ?? null })
+  if (!plan.mode) return steps.map(own)
+  if (plan.mode === 'IN_HOUSE') return steps.map(here)
+  if (plan.mode === 'COMPLETE_OUTSOURCE') {
+    const out = new Set(completeOutsourceCover(steps).outside)
+    return steps.map((s) => (out.has(s) ? { execution: 'OUTSOURCED', jobWorkerId: plan.jobWorkerId, ratePerPiece: s.ratePerPiece ?? null } : here(s)))
+  }
+  const rowOf = new Map(plan.rows.map((r) => [r.operationId, r]))
+  return steps.map((s) => {
+    const row = rowOf.get(s.operationId)
+    if (row) return { execution: 'OUTSOURCED', jobWorkerId: row.jobWorkerId ?? s.jobWorkerId ?? null, ratePerPiece: row.rate ?? s.ratePerPiece ?? null }
+    return s.execution === 'OUTSOURCED' ? own(s) : here(s)
+  })
+}
+
+/**
+ * The choice an order's stages now show. Complete outsource stays only while the stages out are exactly the
+ * complete outsource's, all with one job worker; it is never taken up by itself. Otherwise some processes outside,
+ * or our factory when none is.
+ */
+export function makeModeOf(steps: Array<RouteStage & { execution: string; jobWorkerId?: string | null }>, current: MakeMode | null): MakeMode {
+  const out = steps.filter((s) => s.execution === 'OUTSOURCED')
+  if (!out.length) return 'IN_HOUSE'
+  if (current === 'COMPLETE_OUTSOURCE') {
+    const cover = completeOutsourceCover(steps).outside
+    const same = cover.length === out.length && cover.every((s) => s.execution === 'OUTSOURCED')
+    const workers = new Set(out.map((s) => s.jobWorkerId ?? null))
+    if (same && workers.size === 1) return 'COMPLETE_OUTSOURCE'
+  }
+  return 'SOME_OUTSIDE'
+}
+
+/** How it's made, in the words the screens use. */
+export const MAKE_MODE_LABEL: Record<MakeMode, string> = {
+  IN_HOUSE: 'Our factory',
+  SOME_OUTSIDE: 'Some processes outside',
+  COMPLETE_OUTSOURCE: 'Complete outsource',
+}
