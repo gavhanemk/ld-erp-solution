@@ -78,6 +78,7 @@ const pick = async (where, search, option = search) => {
   await page.waitForTimeout(400)
 }
 let bomId = null
+let newWorker = null
 
 try {
   // ── New BOM: materials ──
@@ -89,6 +90,18 @@ try {
   const chip = d.locator('#bom-colour').getByRole('button', { name: COLOUR })
   await chip.waitFor({ timeout: 30_000 })
   if ((await chip.getAttribute('aria-pressed')) !== 'true') await chip.click()
+  // The style's own routing, opened over the BOM to change, and closed again with the BOM as it was (30 Dec 2026).
+  const editRouting = d.getByRole('button', { name: 'Edit routing' })
+  check('the style’s own routing can be edited from the BOM', await visible(editRouting))
+  await editRouting.click()
+  const routingTitle = page.getByRole('heading', { name: /^Edit Denim shirt/ })
+  check('…it opens over the BOM', await visible(routingTitle))
+  await page.waitForTimeout(1200)
+  const routingName = await page.locator('#routing-name').inputValue().catch(() => '')
+  check('…keeping the routing’s own name', routingName === 'Denim shirt — washed after stitching', routingName)
+  await shot('bom0-edit-routing')
+  await page.getByRole('dialog').filter({ has: routingTitle }).getByRole('button', { name: 'Cancel', exact: true }).last().click()
+  check('…and closes back to the BOM, still open', (await visible(d.locator('#bom-style'))) && !(await routingTitle.count()))
   // Line 1, the snap button: its rate and process start empty; Use from Item gives the rate.
   await pick(d.locator('[aria-label="New material item"]'), SNAP)
   const snapName = (await q(`SELECT name FROM items WHERE code = $1`, [SNAP]))[0].name
@@ -136,6 +149,27 @@ try {
   check('…leaving one Complete outsource row', (await c.locator('[aria-label="Job work process"]').count()) === 0 && (await visible(c.getByText('Complete outsource', { exact: true }))))
   const kept = await (await onScreen(c.locator('[aria-label="Job worker for Complete outsource"]'))).evaluate((el) => ('value' in el ? `${el.value} ${el.innerText ?? ''}` : el.innerText)).catch(() => '')
   check('…keeping the one job worker the rows named', kept.includes(worker.id) || kept.includes(worker.name), kept)
+  // A new job worker, added from the row without leaving the BOM (30 Dec 2026, the owner).
+  const newName = `ZZTEST Job Worker ${Date.now().toString(36).toUpperCase()}`
+  const completeWorker = await onScreen(c.locator('[aria-label="Job worker for Complete outsource"]'))
+  await completeWorker.click()
+  await page.keyboard.type(newName)
+  await page.getByRole('button', { name: /as a new job worker/ }).first().click({ timeout: 10_000 })
+  const supplierForm = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /Job worker/i }) }).last()
+  check('Add a job worker opens the supplier form over the BOM', await visible(supplierForm.getByRole('button', { name: /^Save/ })))
+  check('…with Job worker ticked', await supplierForm.getByRole('checkbox', { name: /Job Worker/i }).first().isChecked().catch(() => false))
+  await shot('bom3b-add-job-worker')
+  await supplierForm.getByRole('button', { name: /^Save/ }).last().click()
+  let added = null
+  for (let i = 0; i < 30 && !added; i++) {
+    added = (await q(`SELECT id, name, "isJobWorker", "isActive" FROM suppliers WHERE name = $1`, [newName]))[0] ?? null
+    if (!added) await page.waitForTimeout(500)
+  }
+  check('…saved as an active job worker', !!added && added.isJobWorker && added.isActive, JSON.stringify(added))
+  if (added) newWorker = added
+  await page.waitForTimeout(800)
+  const nowPicked = await completeWorker.evaluate((el) => ('value' in el ? `${el.value} ${el.innerText ?? ''}` : el.innerText)).catch(() => '')
+  check('…and picked on the row, the BOM still open', !!added && (nowPicked.includes(added.id) || nowPicked.includes(newName)), nowPicked)
   const cover = (await c.getByText('Goes out:').first().locator('..').innerText().catch(() => '')) + ' | ' + (await c.getByText('Stays with us:').first().locator('..').innerText().catch(() => ''))
   check('the section shows what goes out: cutting to finishing', /Goes out:.*Cutting.*Stitching.*Washing.*Kaj Button.*Finishing/.test(cover), cover)
   check('…and what stays with us: Final QC and Packing', /Stays with us:\s*Final QC, Packing/.test(cover), cover)
@@ -145,7 +179,7 @@ try {
   await page.waitForTimeout(2000)
   const rows = bomId ? await q(`SELECT name, kind::text, "supplierId", "operationId", "completeOutsource" c, value::float v FROM bom_cost_lines WHERE "bomId" = $1`, [bomId]) : []
   const jw = rows.filter((r) => r.kind === 'JOB_WORK')
-  check('the costing saves one Complete outsource row with its job worker and rate', jw.length === 1 && jw[0].c && jw[0].supplierId === worker.id && jw[0].v === 95 && jw[0].operationId === null, JSON.stringify(rows))
+  check('the costing saves one Complete outsource row with its job worker and rate', jw.length === 1 && jw[0].c && jw[0].supplierId === (newWorker ?? worker).id && jw[0].v === 95 && jw[0].operationId === null, JSON.stringify(rows))
 
   // ── Detail and print ──
   await page.keyboard.press('Escape').catch(() => {})
@@ -153,7 +187,7 @@ try {
   const printed = await page.locator('body').innerText({ timeout: 60_000 }).catch(() => '')
   await page.waitForTimeout(2500)
   const printText = await page.locator('body').innerText()
-  check('the print shows the Complete outsource row and its job worker', /Complete outsource/.test(printText) && printText.includes(`Job work · ${worker.name}`), printText.slice(0, 300) || printed.slice(0, 300))
+  check('the print shows the Complete outsource row and its job worker', /Complete outsource/.test(printText) && printText.includes(`Job work · ${(newWorker ?? worker).name}`), printText.slice(0, 300) || printed.slice(0, 300))
   await shot('bom5-print')
 
   await page.goto(`${WEB}/masters/bom`)
@@ -164,7 +198,7 @@ try {
   const detail = page.getByText('Labour, Job Work and Overheads', { exact: false }).first()
   check('the BOM’s detail opens', await visible(detail))
   const detailText = await page.locator('main').innerText()
-  check('…its job work row reads “Complete outsource · <job worker>”', detailText.includes(`Complete outsource · ${worker.name}`), '')
+  check('…its job work row reads “Complete outsource · <job worker>”', detailText.includes(`Complete outsource · ${(newWorker ?? worker).name}`), '')
   await shot('bom6-detail')
 
   // ── Approve refused while a material has no rate ──
@@ -190,6 +224,13 @@ try {
     if (del.status >= 300) console.log(`(could not delete the draft BOM ${bomId}: ${del.status})`)
   }
   await q(`UPDATE suppliers SET "isJobWorker" = $2 WHERE id = $1`, [worker.id, worker.isJobWorker])
+  // The job worker this run added: removed, or switched off if something now points at it.
+  // Saving a job worker also makes its store (Masters → Warehouses); that goes first.
+  if (newWorker) {
+    await q(`DELETE FROM warehouses WHERE "jobWorkerId" = $1`, [newWorker.id])
+      .then(() => q(`DELETE FROM suppliers WHERE id = $1`, [newWorker.id]))
+      .catch(() => q(`UPDATE suppliers SET "isActive" = false WHERE id = $1`, [newWorker.id]))
+  }
   await db.end()
 }
 console.log(`DONE: ${pass} passed, ${fail} failed`)

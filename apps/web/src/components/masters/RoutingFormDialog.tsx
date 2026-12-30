@@ -354,9 +354,13 @@ export function RoutingFormDialog({
   const [error, setError] = useState<string | null>(null)
   /** Save was pressed with something missing: each missing box is marked from then on. */
   const [tried, setTried] = useState(false)
+  // A routing being changed keeps its own name when it opens. Without this, the name line below still saw the
+  // last window's "follow the suggestion" in that same first render and wrote the suggestion over it (30 Dec 2026).
+  const keepOwnName = useRef(false)
 
   useEffect(() => {
     if (!open) return
+    keepOwnName.current = !!record
     setTried(false)
     setCreatingCopy(false)
     setSource(record ? null : preset?.from ?? null)
@@ -628,7 +632,7 @@ export function RoutingFormDialog({
   }, [applies, styles, styleId, draft, category, others, takenNames, isEdit, record])
   // Kept in step with Used for, the style and the garment type: emptied while there is nothing to name it by.
   useEffect(() => {
-    if (open && autoName) setName(suggestedName)
+    if (open && autoName && !keepOwnName.current) setName(suggestedName)
   }, [open, autoName, suggestedName])
 
   // Every hook above the early return below: a window kept mounted while shut (Routing
@@ -880,6 +884,7 @@ export function RoutingFormDialog({
     setSource(from)
     // A copy is a new routing: it takes the suggested name, for the style it is now for. Not emptied first: a
     // suggestion the copy leaves the same would never fill an empty box again.
+    keepOwnName.current = false
     setAutoName(true)
     if (takesTarget) {
       setApplies(from.styleId ? 'STYLE' : from.category ? 'CATEGORY' : 'ANY')
@@ -1268,7 +1273,10 @@ export function RoutingFormDialog({
             ) : !autoName && suggestedName && suggestedName !== name.trim() ? (
               <p className="text-muted-foreground mt-1 text-xs">
                 Suggested: <span className="text-foreground font-medium">{suggestedName}</span>{' '}
-                <button type="button" className="text-primary font-medium hover:underline" onClick={() => setAutoName(true)}>
+                <button type="button" className="text-primary font-medium hover:underline" onClick={() => {
+                    keepOwnName.current = false
+                    setAutoName(true)
+                  }}>
                   Use it
                 </button>
               </p>

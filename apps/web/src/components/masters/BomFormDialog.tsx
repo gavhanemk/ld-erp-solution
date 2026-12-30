@@ -2,6 +2,7 @@
 import { lockBodyScroll } from '@/lib/scrollLock'
 import { BomReusePanel, type BomReuseHandle } from './BomReusePanel'
 import type { BomCopyPlan, CopyNote } from './BomCopyDialog'
+import type { Routing } from './RoutingFormDialog'
 // Loaded when first opened: a new routing for this style, made over this form.
 const RoutingFormDialog = dynamic(() => import('./RoutingFormDialog').then((m) => m.RoutingFormDialog), { ssr: false })
 // Loaded when first opened: an item's own Variants window, to add a colour Split by colour did not find.
@@ -39,6 +40,7 @@ import {
   MoreHorizontal,
   AlertTriangle,
   Pencil,
+  Copy,
   Search,
   Info,
   Split,
@@ -53,6 +55,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
+import { supplierFormFields } from '@/components/masters/supplierFormFields'
 import { BomStyleEdit } from '@/components/masters/BomStyleEdit'
 import { BomColourChooser } from '@/components/masters/BomColourChooser'
 import { BomSeparateDialog } from '@/components/masters/BomSeparateDialog'
@@ -286,6 +289,8 @@ interface RoutingOption {
   id: string
   code: string
   name: string
+  /** The style it is made for; none for a routing shared by a garment type or every style. */
+  styleId?: string | null
   steps?: Array<{
     sequence: number
     ratePerPiece: number | string | null
@@ -829,6 +834,14 @@ function BomFormWindow({
   const routingTouched = useRef(false)
   const [routingReload, setRoutingReload] = useState(0)
   const [makingRouting, setMakingRouting] = useState(false)
+  /**
+   * The picked routing opened over the BOM (30 Dec 2026, the owner): the style's own is edited; a shared one is
+   * customised — a copy for this style, as the Style form does — so the other styles keep theirs.
+   */
+  const [routingOpen, setRoutingOpen] = useState<{ record: Routing | null; preset: { styleId: string; from: Routing } | null } | null>(null)
+  const [openingRouting, setOpeningRouting] = useState(false)
+  /** A job worker added from a job work row without leaving the BOM (30 Dec 2026, the owner). */
+  const [addingWorker, setAddingWorker] = useState<{ rowKey: number; typed: string } | null>(null)
   /** The lines whose size-wise quantities are open, by row key. */
   const [sizesOpen, setSizesOpen] = useState<Set<number>>(new Set())
   const [gstRate, setGstRate] = useState<number | null>(null)
@@ -847,6 +860,9 @@ function BomFormWindow({
   }, [step])
 
   const [styleId, setStyleId] = useState('')
+  /** The routing picked on the BOM, and whether it is this style's own (edited in place) or shared (customised). */
+  const pickedRouting = routingId ? styleRoutings.find((r) => r.id === routingId) : undefined
+  const pickedOwn = !!pickedRouting && !!styleId && pickedRouting.styleId === styleId
   /*
    * Every colour of the style this BOM is for, ticked (8 Dec 2026, the owner:
    * one BOM for all of them, not a BOM per colour). The first is its colour,
@@ -1028,6 +1044,8 @@ function BomFormWindow({
     routingTouched.current = false
     setSizesOpen(new Set())
     setMakingRouting(false)
+    setRoutingOpen(null)
+    setAddingWorker(null)
     setBaseline({
       materials: materialsKey(startLines, record?.baseSizeId ?? '', record?.routingId ?? '', startColours),
       costing: costingKey(startRows),
@@ -4621,11 +4639,29 @@ function BomFormWindow({
               <label className="form-label" htmlFor="bom-routing">
                 Routing <span className="font-normal text-muted-foreground">(optional)</span>
               </label>
-              {!frozen && styleId && !forSample && can('masters', 'create') && (
-                <button type="button" className="text-primary mb-1 inline-flex items-center gap-1 text-xs font-medium hover:underline" onClick={() => setMakingRouting(true)}>
-                  <Plus size={12} /> New routing
-                </button>
-              )}
+              <div className="mb-1 flex items-center gap-3">
+                {!frozen && styleId && !forSample && pickedRouting && (pickedOwn ? can('masters', 'edit') : can('masters', 'create')) && (
+                  <button
+                    type="button"
+                    className="text-primary inline-flex items-center gap-1 text-xs font-medium hover:underline disabled:opacity-60"
+                    disabled={openingRouting}
+                    title={
+                      pickedOwn
+                        ? `Change ${pickedRouting.code}'s steps, without leaving this BOM`
+                        : `${pickedRouting.code} is shared with other styles: make a copy for this style to change, without leaving this BOM`
+                    }
+                    onClick={() => void openPickedRouting()}
+                  >
+                    {openingRouting ? <Loader2 size={12} className="animate-spin" /> : pickedOwn ? <Pencil size={12} /> : <Copy size={12} />}
+                    {pickedOwn ? 'Edit routing' : 'Customise for this style'}
+                  </button>
+                )}
+                {!frozen && styleId && !forSample && can('masters', 'create') && (
+                  <button type="button" className="text-primary inline-flex items-center gap-1 text-xs font-medium hover:underline" onClick={() => setMakingRouting(true)}>
+                    <Plus size={12} /> New routing
+                  </button>
+                )}
+              </div>
             </div>
             <SmartSelect
               id="bom-routing"
@@ -4707,31 +4743,66 @@ function BomFormWindow({
     </div>
   )
 
-  // A new routing for this style, made over the BOM; saved, it is picked here.
-  const routingWindow = makingRouting ? (
-    <RoutingFormDialog
-      open
-      layer="z-[60]"
-      preset={{ styleId }}
-      onClose={() => setMakingRouting(false)}
-      onSaved={() => {
-        setMakingRouting(false)
-        const before = new Set(styleRoutings.map((r) => r.id))
-        void api
-          .get<StyleRoutings>(`/masters/routings?forStyle=${styleId}&active=true`)
-          .then((r) => {
-            setStyleRoutings(r.data)
-            setFollows(r.follows ?? null)
-            const made = r.data.find((x) => !before.has(x.id))
-            if (made) {
-              routingTouched.current = true
-              setRoutingId(made.id)
-            }
-          })
-          .catch(() => setRoutingReload((n) => n + 1))
-      }}
-    />
-  ) : null
+  /** The style's routings again after one is made or changed over the BOM; a new one (made, copied, or a new version) is picked. */
+  const reloadRoutings = () => {
+    const before = new Set(styleRoutings.map((r) => r.id))
+    void api
+      .get<StyleRoutings>(`/masters/routings?forStyle=${styleId}&active=true`)
+      .then((r) => {
+        setStyleRoutings(r.data)
+        setFollows(r.follows ?? null)
+        const made = r.data.find((x) => !before.has(x.id))
+        if (made) {
+          routingTouched.current = true
+          setRoutingId(made.id)
+        }
+      })
+      .catch(() => setRoutingReload((n) => n + 1))
+  }
+  const openPickedRouting = async () => {
+    if (!pickedRouting) return
+    setOpeningRouting(true)
+    try {
+      const res = await api.get<{ data: Routing }>(`/masters/routings/${pickedRouting.id}`)
+      setRoutingOpen(pickedOwn ? { record: res.data, preset: null } : { record: null, preset: { styleId, from: res.data } })
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : `${pickedRouting.code} could not be opened.`)
+    } finally {
+      setOpeningRouting(false)
+    }
+  }
+
+  // A new routing for this style, made over the BOM; saved, it is picked here. The picked one, edited or customised, too.
+  const routingWindow = (
+    <>
+      {makingRouting && (
+        <RoutingFormDialog
+          open
+          layer="z-[60]"
+          preset={{ styleId }}
+          onClose={() => setMakingRouting(false)}
+          onSaved={() => {
+            setMakingRouting(false)
+            reloadRoutings()
+          }}
+        />
+      )}
+      {routingOpen && (
+        <RoutingFormDialog
+          open
+          layer="z-[60]"
+          record={routingOpen.record}
+          preset={routingOpen.preset}
+          onClose={() => setRoutingOpen(null)}
+          onSaved={(message) => {
+            setRoutingOpen(null)
+            flash(message)
+            reloadRoutings()
+          }}
+        />
+      )}
+    </>
+  )
 
   // ── Step 2: costing ────────────────────────────────────────
 
@@ -5105,6 +5176,8 @@ function BomFormWindow({
                     disabled={frozen}
                     autoFocus={row.completeOutsource && row.rowKey === addedKey}
                     aria-label={`Job worker for ${what}`}
+                    createNoun="job worker"
+                    onCreate={!frozen && can('masters', 'create') ? (typed) => setAddingWorker({ rowKey: row.rowKey, typed }) : undefined}
                     onChange={(e) => {
                       if (e.target.value === '__all') setAllWorkersFor((keys) => new Set(keys).add(row.rowKey))
                       else setCostRow(row.rowKey, { supplierId: e.target.value, supplierName: undefined })
@@ -5120,7 +5193,16 @@ function BomFormWindow({
                     {narrowed && <option value="__all">Show all job workers…</option>}
                   </SmartSelect>
                   {!frozen && jobWorkers.length === 0 ? (
-                    <p className="mt-0.5 text-[11px] leading-4 text-accent">No supplier is marked Job worker yet (Masters → Suppliers).</p>
+                    <p className="mt-0.5 text-[11px] leading-4 text-accent">
+                      No supplier is marked Job worker yet.{' '}
+                      {can('masters', 'create') ? (
+                        <button type="button" className="font-medium text-primary hover:underline" onClick={() => setAddingWorker({ rowKey: row.rowKey, typed: '' })}>
+                          Add a job worker
+                        </button>
+                      ) : (
+                        'Tick Job worker on a supplier in Masters → Suppliers.'
+                      )}
+                    </p>
                   ) : (
                     !frozen &&
                     !row.completeOutsource &&
@@ -5962,6 +6044,31 @@ function BomFormWindow({
           initialValues={{ ...(addingOverhead.typed.trim() ? { label: addingOverhead.typed.trim() } : {}), list: OVERHEAD_LIST, isActive: true }}
           title="Overhead"
           columns={3}
+        />
+      )}
+      {/* A job worker added from a job work row (30 Dec 2026, the owner): the supplier form of Masters → Suppliers,
+          over the BOM, with Job worker ticked. Saved, it joins the list and is picked on that row. */}
+      {addingWorker && (
+        <MasterFormDialog<JobWorkerOption & { isJobWorker?: boolean } & Record<string, unknown>>
+          open
+          stacked
+          onClose={() => setAddingWorker(null)}
+          onSaved={() => {}}
+          onCreated={(row) => {
+            if (!row.isJobWorker) {
+              flash(`${row.name} was added as a supplier, not a job worker. Tick Job worker on it to pick it here.`)
+              return
+            }
+            setJobWorkers((list) => [...list.filter((w) => w.id !== row.id), { id: row.id, code: row.code, name: row.name }].sort((a, b) => a.name.localeCompare(b.name)))
+            setCostRow(addingWorker.rowKey, { supplierId: row.id, supplierName: row.name })
+            setAllWorkersFor((keys) => new Set(keys).add(addingWorker.rowKey))
+          }}
+          resource="suppliers"
+          fields={supplierFormFields}
+          initialValues={{ ...(addingWorker.typed.trim() ? { name: addingWorker.typed.trim() } : {}), isJobWorker: true, category: 'SERVICE', isActive: true }}
+          title="Job worker"
+          columns={4}
+          wide
         />
       )}
       {addingProcess && (
