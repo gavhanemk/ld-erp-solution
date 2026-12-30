@@ -141,6 +141,10 @@ Both choices can be true at once: the customer's fabric sent to an outside stitc
   The BOM records its plan: none / these processes / complete — the MO's default (Part 2). The plan is read off the
   Job Work rows themselves (no rows / process rows / the complete row), so it can never disagree with them (my call). "Fill from routing" and
   the routing form's marking of outsourced steps follow the same rows.
+- **Without leaving the BOM** (owner, 30 Dec 2026, after seeing Part 1). Beside *New routing*: *Edit routing* when the
+  picked routing is the style's own, *Customise for this style* when it is shared (saved as a copy for the style). The
+  job worker box offers *Add as a new job worker*: the supplier form opens over the BOM with Job worker ticked, and the
+  saved job worker is picked on the row.
 
 ## Part 2 — How it's made, starting from an SO or an MO, and the Job Work tab
 
@@ -246,6 +250,28 @@ Both choices can be true at once: the customer's fabric sent to an outside stitc
 - Cutting outside with our stitching next: accepted cut pieces come onto the floor through the existing Receive cut
   window as bundles (bundle labels for pieces, not material labels).
 - This part sits on harshalilinkd's newest floor work (bundles, #235, #247); build it last, with them.
+
+## Additions (owner, 30 Dec 2026, after the production team's feedback)
+
+The production team reported that issue, garment receipt and leftover return for the customer's fabric and trims at job
+workers are not connected. The owner approved these on top of Parts 2–5, with my calls below:
+
+- **Kit.** One Job Work Out challan carries the fabric and the trims together; one receipt of garments counts against
+  every material on that challan (each material's Used = pieces × its own consumption per piece). Parts 3–5.
+- **Into finished goods.** Garments that pass Incoming QC go to our Final QC stage and Packing. Packing books them into
+  finished-goods stock and the MO's packed count, as for garments made on our floor. Incoming QC passes pieces on; it
+  never books garments into finished goods itself, so nothing is counted twice. Part 4.
+- **Customer's material reconciliation** per MO as well as per SO: issued (to our floor and to job workers), used,
+  returned to the customer, and the job worker's short with its reason. A direct MO (no SO) gets it too. Part 5.
+- **The customer return is linked**: returning leftover customer material records the MO and, when it came back from a
+  job worker, the challan. Part 5.
+- **Track & Trace** finds Job Work Out challans and receipts, by number and by sticker. Parts 3–4.
+- **Leftover and short in transit**: at receipt the clerk can record leftover material coming back and a quantity
+  short in transit, each with a reason from the list. Part 4.
+- Calls (mine, approved): on the customer's material the job worker's debit note is at the customer's declared value
+  (the challan line's declared value, as today); the customer sees the short and its reason on their reconciliation,
+  with no automatic note to the customer. Incoming QC and Final QC stay two checks. Part 6 stays last, with harshalilinkd.
+- Setup on live before Part 5 is used: Settings → the GST % for job work debit notes, and the recovery ledger.
 
 ## Rules that hold everywhere
 
