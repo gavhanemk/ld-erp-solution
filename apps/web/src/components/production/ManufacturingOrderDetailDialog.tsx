@@ -34,6 +34,8 @@ import { NotNeededDialog } from './NotNeededDialog'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { FLOOR_NOTE, LIVE_MO, moStage } from './status'
 import { directFor } from '@/components/production/moCustomer'
+import { MoJobWorkTab } from './MoJobWorkTab'
+import type { MakeMode } from '@ld-erp/shared'
 
 interface MoDetail {
   id: string
@@ -102,6 +104,13 @@ interface MoDetail {
   heldAt: string | null
   /** Made from the customer's own material: from its sales order, or a direct job-work MO. */
   isJobWork?: boolean
+  /** How it's made (job work design Part 2): empty while not chosen. */
+  makeMode?: MakeMode | null
+  outsourceJobWorker?: { id: string; code: string; name: string } | null
+  /** Work has gone out to a job worker: how it's made is fixed. */
+  howMadeFixed?: boolean
+  /** Job work orders raised for it, cancelled ones left out. */
+  jobWorkOrderCount?: number
   /** Why it is on hold: a floor hold, or its sales order's cancellation waiting for approval. */
   holdReason?: string | null
   totalStitchedQty?: number
@@ -234,6 +243,7 @@ export function ManufacturingOrderDetailDialog({
   onEdit,
   onChanged,
   notice = null,
+  openOn = null,
 }: {
   moId: string | null
   onClose: () => void
@@ -241,6 +251,8 @@ export function ManufacturingOrderDetailDialog({
   onChanged: (message: string) => void
   /** A save just made in the order's form: confirmed at the top as the window opens. */
   notice?: string | null
+  /** The tab to open on, e.g. Job work from a sales order's Job Work Out; else the step the order has reached. */
+  openOn?: MoTab | null
 }) {
   const [mounted, setMounted] = useState(false)
   useEffect(() => setMounted(true), [])
@@ -659,9 +671,12 @@ export function ManufacturingOrderDetailDialog({
         packed: mo.totalPackedQty,
         orderClosed: mo.stage === 'ORDER_CLOSED',
         moNumber: mo.moNumber,
+        jobWork: (!!mo.makeMode && mo.makeMode !== 'IN_HOUSE') || !!mo.steps?.some((x) => x.execution === 'OUTSOURCED') || (mo.jobWorkOrderCount ?? 0) > 0,
       }
     : null
-  const tab: MoTab = mo && tabPick?.moId === mo.id ? tabPick.tab : facts ? currentMoTab(facts) : 'order'
+  const picked = mo && tabPick?.moId === mo.id ? tabPick.tab : (openOn ?? null)
+  // Job work asked for, on an order with nothing going out, opens where the order has reached.
+  const tab: MoTab = picked && (picked !== 'jobwork' || facts?.jobWork) ? picked : facts ? currentMoTab(facts) : 'order'
   /** Its sales order is over (short-closed, cancelled or completed) while this order is still open: when, and why. */
   const soOver =
     mo?.so && (mo.so.status === 'COMPLETED' || mo.so.status === 'CANCELLED') && mo.status !== 'CLOSED' && mo.status !== 'COMPLETED'
@@ -701,7 +716,11 @@ export function ManufacturingOrderDetailDialog({
                     Material pending
                   </span>
                 )}
-                {(mo?.isJobWork || mo?.so?.isJobWork) && <span className="badge-purple">Job work</span>}
+                {(mo?.isJobWork || mo?.so?.isJobWork) && (
+                  <span className="badge-purple" title="Made from the customer's own fabric and trims">
+                    Customer&apos;s material
+                  </span>
+                )}
               </div>
               {mo && (
                 <p className="text-muted-foreground mt-0.5 truncate text-[13px]">
@@ -1412,6 +1431,9 @@ export function ManufacturingOrderDetailDialog({
                     </Section>
                   )}
                 </div>
+              )}
+              {tab === 'jobwork' && (
+                <MoJobWorkTab moId={mo.id} makeMode={mo.makeMode ?? null} fixed={!!mo.howMadeFixed} outsourceJobWorker={mo.outsourceJobWorker ?? null} />
               )}
               {tab === 'packed' && (
                 <div role="tabpanel" aria-label="Packed and dispatch" className="space-y-3">

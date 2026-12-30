@@ -242,7 +242,7 @@ export function SalesOrderDocument({ data }: { data: SalesOrderPrint }) {
           ],
           !!order.reference && ['Reference', order.reference],
           ['Brand', order.brand.name],
-          order.isJobWork && ['Type', 'Job work (your fabric)'],
+          order.isJobWork && ['Type', 'Made from your material'],
           !!order.salesperson && ['Salesperson', order.salesperson],
         ],
       }}

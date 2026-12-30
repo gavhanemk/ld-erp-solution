@@ -30,9 +30,11 @@ export interface MoFlowFacts {
   orderClosed?: boolean
   /** Its number: Production Floor opens on it. */
   moNumber?: string
+  /** Something on it goes to a job worker: the Job Work tab shows (job work design Part 2). */
+  jobWork?: boolean
 }
 
-export type MoTab = 'order' | 'materials' | 'stages' | 'packed'
+export type MoTab = 'order' | 'materials' | 'stages' | 'jobwork' | 'packed'
 
 const isFinished = (f: MoFlowFacts) =>
   f.status === 'COMPLETED' || f.status === 'CLOSED' || (f.planned > 0 && f.packed >= f.planned)
@@ -81,6 +83,8 @@ function stepsOf(
       hint: 'Routing → cutting → stitching → QC',
       done: finished,
     },
+    // Beside the stages, never the step the order opens on: what went to job workers and what came back.
+    ...(f.jobWork ? [{ id: 'jobwork' as const, label: 'Job work', hint: 'Sent · back · QC · settled', done: finished, passed: true }] : []),
     { id: 'packed', label: 'Packed & dispatch', hint: 'Finished goods · challan', done: finished },
   ]
 }
@@ -184,7 +188,7 @@ export function MoFlowStrip({
       data-mo-flow
     >
       <div
-        className="grid grid-cols-2 gap-1.5 lg:grid-cols-4"
+        className={`grid grid-cols-2 gap-1.5 ${steps.length > 4 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}
         role="tablist"
         aria-label="Steps of this order"
         onKeyDown={onKey}

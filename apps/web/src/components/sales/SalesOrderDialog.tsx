@@ -2458,7 +2458,7 @@ export function SalesOrderDialog({
                       }}
                     >
                       <option value="own">Own order</option>
-                      <option value="job">Job work</option>
+                      <option value="job" data-sub="Made from the customer's own fabric and trims">Customer&apos;s material (job work)</option>
                     </SmartSelect>
                   </Field>
                   {isJobWork && (

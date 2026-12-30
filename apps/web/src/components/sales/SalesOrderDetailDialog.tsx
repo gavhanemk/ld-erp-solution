@@ -16,6 +16,8 @@ import {
   Printer,
   Ruler,
   Scissors,
+  Send,
+  ChevronDown,
   Factory,
   ShoppingBag,
   Truck,
@@ -170,6 +172,8 @@ export function SalesOrderDetailDialog({
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  /** Job Work Out on an order with several manufacturing orders: which one's job work to open. */
+  const [jwPick, setJwPick] = useState(false)
   const [asking, setAsking] = useState<ReasonAction | null>(null)
   /** A close or cancel refused for the customer's material, waiting on a manager's exception. */
   const [exception, setException] = useState<{ action: 'short-close' | 'cancel'; reason: string } | null>(null)
@@ -478,7 +482,11 @@ export function SalesOrderDetailDialog({
                   </h2>
                   {look && <span className={look.cls}>{look.label}</span>}
                   {late && <span className="badge-danger">Overdue</span>}
-                  {o?.isJobWork && <span className="badge-purple">Job work</span>}
+                  {o?.isJobWork && (
+                    <span className="badge-purple" title="Made from the customer's own fabric and trims">
+                      Customer&apos;s material
+                    </span>
+                  )}
                   {o?.isJobWork && (
                     <span className="badge-neutral" title="Our own trims and thread used on it">
                       {o.ownMaterialBilling === 'BILLED' ? 'Our trims billed separately' : 'Our trims in the job charge'}
@@ -519,6 +527,43 @@ export function SalesOrderDetailDialog({
                   <Factory size={15} /> Plan production
                 </a>
               )}
+              {/*
+               * Job Work Out from the order (job work design Part 2): all job work is tracked on its MO. One MO opens
+               * its Job work tab; several ask which; none makes the MO first, How it's made asked, then opens it.
+               */}
+              {o && !pending && OPEN_ORDER_STATUSES.includes(o.status) && (() => {
+                const live = o.manufacturingOrders.filter((m) => m.status !== 'CLOSED')
+                const hrefOf = (id: string) => `/production/orders?open=${id}&tab=jobwork`
+                if (!live.length)
+                  return can('production', 'create') ? (
+                    <a className="btn-secondary" href={`/production/orders?make=${o.id}&jobWork=1`} title="Make the manufacturing order, with how it's made asked, then send work to job workers from it">
+                      <Send size={15} /> Job Work Out
+                    </a>
+                  ) : null
+                if (!can('production', 'view')) return null
+                if (live.length === 1)
+                  return (
+                    <a className="btn-secondary" href={hrefOf(live[0].id)} title={`${live[0].moNumber}: what went to job workers and what came back`}>
+                      <Send size={15} /> Job Work Out
+                    </a>
+                  )
+                return (
+                  <span className="relative">
+                    <button type="button" className="btn-secondary" onClick={() => setJwPick((v) => !v)} aria-expanded={jwPick} aria-haspopup="menu">
+                      <Send size={15} /> Job Work Out <ChevronDown size={13} />
+                    </button>
+                    {jwPick && (
+                      <span role="menu" aria-label="Which manufacturing order" className="border-border bg-card absolute right-0 top-full z-20 mt-1 block min-w-[13rem] rounded-lg border p-1 shadow-lg">
+                        {live.map((m) => (
+                          <a key={m.id} role="menuitem" href={hrefOf(m.id)} className="hover:bg-secondary text-foreground block rounded-md px-3 py-1.5 text-sm" onClick={() => setJwPick(false)}>
+                            <span className="font-mono">{m.moNumber}</span>
+                          </a>
+                        ))}
+                      </span>
+                    )}
+                  </span>
+                )
+              })()}
               {o && !pending && orderCan.dispatch(o) && dispatched < pieces && (
                 <a className="btn-primary" href={dispatchHref(o.id)} title="Raise a delivery challan for what is still to send">
                   <Truck size={15} /> Dispatch

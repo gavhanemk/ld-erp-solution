@@ -95,7 +95,7 @@ export function MoSummaryCard({ data }: { data: MoSummary }) {
               {mo.brand.name}
               {mo.outsideBrand ? ` · for ${mo.outsideBrand.name}` : ''}
             </span>
-            {mo.isJobWork && <span className="badge-neutral">Job work</span>}
+            {mo.isJobWork && <span className="badge-neutral">Customer&apos;s material</span>}
           </div>
         </div>
         <span

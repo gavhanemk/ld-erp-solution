@@ -537,7 +537,7 @@ export default function SalesOrdersPage() {
     { header: 'Customer', value: (o) => o.customer.name },
     { header: 'Town', value: (o) => town(o) },
     { header: 'Brand', value: (o) => o.brand.name },
-    { header: 'Type', value: (o) => (o.isJobWork ? 'Job work' : 'Own order') },
+    { header: 'Type', value: (o) => (o.isJobWork ? "Customer's material" : 'Own order') },
     { header: 'Buyer PO', value: (o) => o.customerPORef ?? '' },
     { header: 'Salesperson', value: (o) => o.salesperson ?? '' },
     { header: 'Delivery Date', value: (o) => asDate(o.deliveryDate) },
@@ -762,7 +762,7 @@ export default function SalesOrdersPage() {
             >
               <option value="">All types</option>
               <option value="own">Own order</option>
-              <option value="job-work">Job work</option>
+              <option value="job-work">Customer&apos;s material</option>
             </SmartSelect>
             <SmartSelect
               className="form-input h-8 min-w-0 px-1.5 py-0 text-[11px] sm:w-36 sm:px-3 sm:text-xs"
@@ -851,7 +851,7 @@ export default function SalesOrdersPage() {
                             {o.soNumber}
                           </button>
                           <span className={s.cls}>{s.label}</span>
-                          {o.isJobWork && <span className="badge-purple">Job work</span>}
+                          {o.isJobWork && <span className="badge-purple">Customer&apos;s material</span>}
                         </div>
                         <p className="text-foreground mt-1 font-medium leading-snug">{o.customer.name}</p>
                         {town(o) && <p className="text-muted-foreground text-[11px]">{town(o)}</p>}
@@ -974,7 +974,7 @@ export default function SalesOrdersPage() {
                           </td>
                           <td className="col-wide">
                             {o.isJobWork ? (
-                              <span className="badge-purple">Job work</span>
+                              <span className="badge-purple">Customer&apos;s material</span>
                             ) : (
                               <span className="text-muted-foreground text-xs">Own order</span>
                             )}

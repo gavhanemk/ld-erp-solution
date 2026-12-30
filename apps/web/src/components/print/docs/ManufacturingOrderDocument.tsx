@@ -103,7 +103,7 @@ export function ManufacturingOrderDocument({ header, data }: { header: PrintHead
             <PartyLine label="Sales order" value={mo.so?.soNumber ?? null} mono />
             <PartyLine label="Brand" value={mo.brand.name} />
             <PartyLine label="Customer's brand" value={mo.outsideBrand?.name ?? null} />
-            <PartyLine label="Work" value={mo.isJobWork ? "Job work, on the customer's fabric" : 'Own production'} />
+            <PartyLine label="Work" value={mo.isJobWork ? "Made from the customer's material" : 'Own production'} />
           </>
         ),
         meta: [
