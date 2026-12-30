@@ -2,6 +2,8 @@
 
 30 Dec 2026. Owner's spec ("correct and redesign the Job Work Order flow as per standard garment manufacturing
 practice"), my proposal, owner's answers ("Yes, that's correct", with six changes, 30 Dec 2026).
+**Approved** by the owner on 30 Dec 2026, with one correction: Final QC stays an internal process and is never part of
+Complete outsource; Incoming QC and our Final QC are separate checkpoints before Packing.
 
 ## Why
 
@@ -10,14 +12,17 @@ the BOM, cannot send out fabric and get garments back (complete outsourcing), ne
 the floor can send anything out, and counts work done by an outside unit as one of our own finished stages. The owner
 wants job work to start from the order, send exactly what the BOM says for the outsourced processes, come back against
 the same challan through QC, and settle every metre: used, returned or short, with a debit note when the job worker
-owes us. It must work for one process outside, several, or everything except packing.
+owes us. It must work for one process outside, several, or every production process (everything except our Final QC
+and Packing).
 
 ## Words used here
 
 - **Whose material** — ours, or the customer's own. This is the MO's existing tick box "The customer's own material
   (job work)" (`ManufacturingOrder.isJobWork`, Job Work In). Its meaning does not change.
-- **How it's made** — new on the MO: *Our factory* · *Some processes outside* · *Complete outsource* (every stage
-  except Packing outside). This is what "job work" means everywhere in this design.
+- **How it's made** — new on the MO: *Our factory* · *Some processes outside* · *Complete outsource* (every
+  production stage outside; Final QC and Packing stay ours). This is what "job work" means everywhere in this design.
+- **Incoming QC** — our check on what a job worker sends back (Part 4). **Final QC** — our own floor stage before
+  Packing. Two separate checkpoints; one never stands in for the other.
 - **Outside process** — an MO stage done by a job worker (`MOStep.execution = OUTSOURCED`).
 - **Job Work Out challan** — the existing `JobWorkChallan`, now raised from the order.
 - **QC** — the existing inspection hold ("To inspect", grade Q) and inspection.
@@ -30,9 +35,10 @@ Both choices can be true at once: the customer's fabric sent to an outside stitc
    Master rate. Rates are ₹ per the item's unit (₹/m); the BOM shows cost per piece (owner agreed this reading).
 2. BOM: the Process on a material line is never filled by itself; it is picked by hand.
 3. BOM costing: a Job Work row shows a list of job workers. Processes can be outsourced one by one, or all at once
-   with **Complete outsource**: every stage except Packing (owner, twice: "only packing will be done at our unit",
-   "complete outsourcing (everything except packing)"). Finishing, Washing and Final QC on the route go out too; our
-   QC at receipt is our check.
+   with **Complete outsource**: every production stage — cutting, stitching, embroidery, washing, finishing, ironing
+   and the in-process QC stages between them — goes out. **Final QC stays an internal process and is never part of
+   Complete outsource**; Packing stays ours. Incoming QC (at receipt) and our Final QC are separate checkpoints before
+   Packing (owner, approving the design, 30 Dec 2026).
 4. MO: *How it's made* sits beside *Whose material*; the two stay separate (owner: "Yes, that's correct").
 5. Job work can start from a **Sales Order** or directly from an **MO** — not from the MO only.
 6. No internal Material Requisition for outsourced processes: a **Job Work Out challan** is raised for the materials
@@ -101,7 +107,7 @@ Both choices can be true at once: the customer's fabric sent to an outside stitc
 - **Several processes outside** (say Embroidery at A, Washing at B): each is an outside process with its own job
   worker; goods may go straight from A to B on the existing onward challan.
 - **Complete outsource**: fabric and trims go out on one challan to one job worker; garments come back against it,
-  pass QC and become the MO's finished pieces for packing at our unit.
+  pass Incoming QC, then go through our own Final QC stage and on to Packing at our unit.
 
 ## Part 1 — BOM
 
@@ -124,9 +130,11 @@ Both choices can be true at once: the customer's fabric sent to an outside stitc
   worker** (only suppliers marked Job worker who do that process; "show all job workers" when none match), and ₹ per
   piece. The rate starts empty; when the job worker's rate card has one, a link "Use rate card ₹X" (my call, same
   rule as materials).
-  **Complete outsource** button: one row covering every stage on the BOM's routing except Packing, one job worker,
-  one ₹ per piece. It replaces the process rows (asks first if there are any). The materials of those stages
-  (Finishing's tags and collar stays included) are the ones that go on the challan; Packing's stay with us.
+  **Complete outsource** button: one row covering every production stage on the BOM's routing — everything except
+  Final QC and Packing — one job worker, one ₹ per piece. It replaces the process rows (asks first if there are any).
+  The materials of those stages (Finishing's tags and collar stays included) are the ones that go on the challan;
+  Final QC's and Packing's stay with us. Final QC is the route's last QC stage after all production stages; a route
+  with none gets a warning on the button ("This route has no Final QC stage").
   The BOM records its plan: none / these processes / complete — the MO's default (Part 2). "Fill from routing" and
   the routing form's marking of outsourced steps follow the same rows.
 
@@ -159,7 +167,7 @@ Both choices can be true at once: the customer's fabric sent to an outside stitc
   Raise requisitions leaves out the materials of outside processes. Requisitions already raised stay as they are.
 - **The window.** Pick the outside process (or the complete outsource) and the job worker (default: the one set on
   the MO; another may be picked, see Splits). Lines come from the MO's
-  material plan: the BOM materials whose process is outside (complete outsource: all but Packing's), with required for
+  material plan: the BOM materials whose process is outside (complete outsource: all but Final QC's and Packing's), with required for
   this MO, already sent, still to send, and free stock store by store. The user enters quantities.
 - **Scanning.** The requisition issue window itself, pointed at the challan: the same ways per item category
   (Quantity / Scan sticker / Multiple scan / Add oldest first), the same scan-time checks (wrong item, already gone,
@@ -191,9 +199,9 @@ Both choices can be true at once: the customer's fabric sent to an outside stitc
 - **QC.** Every receipt of an order's job work is held for QC, whatever the process's own setting: it comes into our
   store as "To inspect" — seen, never usable, movable or saleable. QC (passed, rework, rejected, B-grade, damaged) is
   the existing inspection; passed and B-grade become usable stock; rework goes back on a rework challan.
-- **Where accepted goods go:** garments from a complete outsource or the last outside stage → the MO's finished pieces
-  for packing, as Finished Goods In counts them; pieces for a later in-house stage → that stage (Part 6); processed
-  material → stock in our store.
+- **Where accepted goods go:** garments from a complete outsource or the last outside stage → our Final QC stage on
+  the floor, then Packing (Incoming QC never replaces Final QC); pieces for any other later in-house stage → that
+  stage (Part 6); processed material → stock in our store.
 - Sent, received, at QC, accepted, returned and pending show on the receive window and the Job Work tab.
 
 ## Part 5 — Shortage: consumed, returned, short
