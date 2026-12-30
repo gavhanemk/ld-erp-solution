@@ -9,6 +9,8 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { Section } from '@/components/purchase/Section'
 import type { Flow } from './floor/types'
+import { MAKE_MODE_LABEL, makeModeOf, planStages, type JobWorkPlan, type MakeMode } from '@ld-erp/shared'
+import { fetchEveryPage } from '@/lib/export'
 
 /**
  * The stages an order's pieces go through, set up and looked after in one
@@ -58,6 +60,8 @@ interface Unit {
   name: string
   departmentId: string
   type: 'IN_HOUSE' | 'JOB_WORK'
+  /** A job work unit's job worker. */
+  supplierId?: string | null
 }
 interface Row {
   key: string
@@ -71,11 +75,34 @@ interface Row {
   departmentId: string
   execution: 'IN_HOUSE' | 'OUTSOURCED'
   workstationId: string
+  /** Done outside: the job worker it normally goes to. */
+  jobWorkerId: string
   isQcStep: boolean
   skip: 'OPTIONAL' | 'WITH_APPROVAL' | 'NEVER'
   ratePerPiece: string
   instructions: string
   skipped: boolean
+}
+/** The order's How it's made with its BOM's job work rows (GET /production/orders/:id/job-work-plan). */
+type Plan = JobWorkPlan & { jobWorkerName: string | null }
+
+/**
+ * A routing's stages under the order's How it's made (job work design Part 2): the same shared rule the server
+ * uses when it loads them, so what this window shows is what is saved. An order with no choice keeps the routing's.
+ */
+const plannedRows = (rows: Row[], plan: Plan | null): Row[] => {
+  if (!plan?.mode) return rows
+  const out = planStages(
+    rows.map((r, i) => ({ sequence: i + 1, kind: r.kind, isQcStep: r.isQcStep, name: r.name, operationId: r.operationId, execution: r.execution, jobWorkerId: r.jobWorkerId || null, ratePerPiece: r.ratePerPiece === '' ? null : Number(r.ratePerPiece) })),
+    plan,
+  )
+  return rows.map((r, i) => ({
+    ...r,
+    execution: out[i].execution,
+    jobWorkerId: out[i].jobWorkerId ?? '',
+    ratePerPiece: out[i].ratePerPiece == null ? '' : String(out[i].ratePerPiece),
+    workstationId: out[i].execution !== r.execution ? '' : r.workstationId,
+  }))
 }
 /** What the order's stages would become if taken afresh from its routing. */
 interface FromRouting {
@@ -101,6 +128,7 @@ const rowsOfRouting = (r: RoutingOption): Row[] =>
     departmentId: s.departmentId,
     execution: s.execution,
     workstationId: s.workstationId ?? '',
+    jobWorkerId: '',
     isQcStep: s.isQcStep || s.operation.kind === 'QC',
     skip: s.operation.kind === 'CUTTING' ? 'NEVER' : s.skip,
     ratePerPiece: num(s.ratePerPiece ?? s.operation.jobWorkRate),
@@ -125,6 +153,7 @@ const rowsOfFlow = (flow: Flow): Row[] => {
     departmentId: s.departmentId,
     execution: s.execution,
     workstationId: s.workstationId ?? '',
+    jobWorkerId: s.jobWorkerId ?? '',
     isQcStep: s.isQcStep,
     skip: s.skip,
     ratePerPiece: num(s.ratePerPiece),
@@ -134,7 +163,7 @@ const rowsOfFlow = (flow: Flow): Row[] => {
 }
 
 /** What a row would save, to tell whether anything was changed. */
-const shape = (rows: Row[]) => JSON.stringify(rows.map((r) => [r.execution, r.workstationId, r.isQcStep, r.ratePerPiece, r.instructions.trim()]))
+const shape = (rows: Row[]) => JSON.stringify(rows.map((r) => [r.execution, r.workstationId, r.jobWorkerId, r.isQcStep, r.ratePerPiece, r.instructions.trim()]))
 
 /** A routing's stages as they stand, to tell whether it was changed since it was read. */
 const stepsKey = (r?: RoutingOption) =>
@@ -165,6 +194,8 @@ export function StagesDialog({
   const [start, setStart] = useState(() => (loaded && flow ? shape(rowsOfFlow(flow)) : ''))
   const [ops, setOps] = useState<Operation[]>([])
   const [units, setUnits] = useState<Unit[]>([])
+  const [workers, setWorkers] = useState<Array<{ id: string; name: string }>>([])
+  const [plan, setPlan] = useState<Plan | null>(null)
   const [more, setMore] = useState<Record<string, boolean>>({})
   const [reason, setReason] = useState('')
   const [saving, setSaving] = useState(false)
@@ -186,11 +217,18 @@ export function StagesDialog({
       masterResource<Unit>('workstations').list({ limit: 300, active: true }),
       loaded ? Promise.resolve(null) : api.get<{ data: RoutingOption[] }>(`/production/routings/for?styleIds=${encodeURIComponent(styleIds.join(','))}`),
       flowMoved ? api.get<{ data: FromRouting }>(`/production/orders/${moId}/route/from-routing`) : Promise.resolve(null),
+      // How the order is made, and the job workers to pick from (job work design Part 2).
+      api.get<{ data: Plan }>(`/production/orders/${moId}/job-work-plan`).catch(() => null),
+      fetchEveryPage<{ id: string; name: string }>((p) => `/masters/suppliers?active=true&isJobWorker=true&limit=200&page=${p}`).catch(() => ({ rows: [] as Array<{ id: string; name: string }> })),
     ])
-      .then(([o, w, r, f]) => {
+      .then(([o, w, r, f, pl, jw]) => {
         if (!alive) return
         setOps((o as Paginated<Operation>).data)
         setUnits((w as Paginated<Unit>).data)
+        setWorkers([...jw.rows].sort((a, b) => a.name.localeCompare(b.name)))
+        const thePlan = pl?.data ?? null
+        setPlan(thePlan)
+        planRef.current = thePlan
         if (f) setFresh(f.data)
         if (r) {
           setRoutings(r.data)
@@ -198,7 +236,7 @@ export function StagesDialog({
           const best = r.data.find((x) => !x.problem)
           if (best) {
             setRoutingId(best.id)
-            const fromRouting = rowsOfRouting(best)
+            const fromRouting = plannedRows(rowsOfRouting(best), thePlan)
             setRows(fromRouting)
             setStart(shape(fromRouting))
           }
@@ -210,6 +248,8 @@ export function StagesDialog({
     }
   }, [loaded, styleIds, flowMoved, moId])
 
+  // The order's plan, for a routing picked or read again after it came.
+  const planRef = useRef<Plan | null>(null)
   // The latest of what the read-again below compares, without re-binding it on every keystroke.
   const live = useRef({ routings, routingId, rows, start })
   live.current = { routings, routingId, rows, start }
@@ -242,7 +282,7 @@ export function StagesDialog({
       const bestNow = r.data.find((x) => !x.problem)
       const next = bestNow && bestNow.id !== bestBefore ? bestNow : (r.data.find((x) => x.id === before.routingId && !x.problem) ?? bestNow)
       if (!next || stepsKey(next) === stepsKey(old)) return
-      const fromRouting = rowsOfRouting(next)
+      const fromRouting = plannedRows(rowsOfRouting(next), planRef.current)
       const reset = !!old && shape(before.rows) !== before.start
       setRoutingId(next.id)
       setRows(fromRouting)
@@ -283,7 +323,7 @@ export function StagesDialog({
   const pickRouting = (id: string) => {
     setRoutingId(id)
     const r = routings?.find((x) => x.id === id)
-    const fromRouting = r ? rowsOfRouting(r) : []
+    const fromRouting = r ? plannedRows(rowsOfRouting(r), plan) : []
     setRows(fromRouting)
     setStart(shape(fromRouting))
     setMore({})
@@ -308,6 +348,7 @@ export function StagesDialog({
       departmentId: r.departmentId || opById.get(r.operationId)?.departmentId,
       execution: r.execution,
       workstationId: r.workstationId || null,
+      jobWorkerId: r.execution === 'OUTSOURCED' ? r.jobWorkerId || null : null,
       isQcStep: r.isQcStep,
       skip: r.skip,
       ratePerPiece: r.ratePerPiece === '' ? null : Number(r.ratePerPiece),
@@ -372,9 +413,13 @@ export function StagesDialog({
       : `/masters/routings?open=${routingLinkId}${back}`
   const qcCount = rows.filter((r) => r.isQcStep).length
   const outsideCount = rows.filter((r) => r.execution === 'OUTSOURCED').length
+  // How it's made once these are saved: the order's choice follows its stages (never taken up to complete by itself).
+  const howMade: MakeMode | null = rows.length && plan?.mode ? makeModeOf(rows.map((r, i) => ({ ...r, sequence: i + 1, jobWorkerId: r.jobWorkerId || null })), plan.mode) : null
   const summary = rows.length
-    ? `${rows.length} ${rows.length === 1 ? 'stage' : 'stages'} · ${qcCount} quality ${qcCount === 1 ? 'check' : 'checks'} · ${outsideCount ? `${outsideCount} done outside` : 'all in our factory'}`
+    ? `${howMade ? `${MAKE_MODE_LABEL[howMade]} · ` : ''}${rows.length} ${rows.length === 1 ? 'stage' : 'stages'} · ${qcCount} quality ${qcCount === 1 ? 'check' : 'checks'} · ${outsideCount ? `${outsideCount} done outside` : 'all in our factory'}`
     : null
+  /** The job worker a stage sent out starts with: the BOM's for its process, or the complete outsource's. */
+  const workerFor = (operationId: string) => plan?.rows.find((x) => x.operationId === operationId)?.jobWorkerId ?? (plan?.mode === 'COMPLETE_OUTSOURCE' ? plan.jobWorkerId : null) ?? ''
 
   /** What one stage's row shows, worked out once for the table and the phone cards alike. */
   const view = (r: Row) => {
@@ -392,7 +437,7 @@ export function StagesDialog({
           <button
             key={x}
             type="button"
-            onClick={() => set(r.key, { execution: x, workstationId: '' })}
+            onClick={() => set(r.key, { execution: x, workstationId: '', jobWorkerId: x === 'OUTSOURCED' ? r.jobWorkerId || workerFor(r.operationId) : '' })}
             className={`whitespace-nowrap rounded-md px-2.5 py-1 ${r.execution === x ? 'bg-card text-foreground font-semibold shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
           >
             {x === 'IN_HOUSE' ? 'Our factory' : 'Outside'}
@@ -406,11 +451,30 @@ export function StagesDialog({
     r.fixed ? (
       <span className="text-foreground text-sm">{v.unitName ?? (r.execution === 'OUTSOURCED' ? 'Picked when sent' : 'Any line')}</span>
     ) : (
-      <SmartSelect className="form-input h-9 w-full min-w-[10rem] text-sm" value={r.workstationId} onChange={(e) => set(r.key, { workstationId: e.target.value })} aria-label={`${r.execution === 'OUTSOURCED' ? 'Usual outside unit' : 'Line'} for ${r.name}`}>
+      <SmartSelect
+        className="form-input h-9 w-full min-w-[10rem] text-sm"
+        value={r.workstationId}
+        // An outside unit names its job worker: it becomes the stage's when none is picked yet.
+        onChange={(e) => {
+          const unitWorker = r.execution === 'OUTSOURCED' && !r.jobWorkerId ? units.find((u) => u.id === e.target.value)?.supplierId : null
+          set(r.key, { workstationId: e.target.value, ...(unitWorker && workers.some((w) => w.id === unitWorker) ? { jobWorkerId: unitWorker } : {}) })
+        }} aria-label={`${r.execution === 'OUTSOURCED' ? 'Usual outside unit' : 'Line'} for ${r.name}`}>
         <option value="">{r.execution === 'OUTSOURCED' ? 'Picked when sent' : 'Any line'}</option>
         {v.unitsHere.map((u) => (
           <option key={u.id} value={u.id}>
             {u.name}
+          </option>
+        ))}
+      </SmartSelect>
+    )
+  // Done outside: its job worker — a default for Job Work Out, still open after work has gone out (a split).
+  const workerBox = (r: Row) =>
+    r.execution !== 'OUTSOURCED' ? null : (
+      <SmartSelect className="form-input h-9 w-full min-w-[10rem] text-sm" value={r.jobWorkerId} onChange={(e) => set(r.key, { jobWorkerId: e.target.value })} aria-label={`Job worker for ${r.name}`}>
+        <option value="">Job worker — picked when sent</option>
+        {workers.map((w) => (
+          <option key={w.id} value={w.id}>
+            {w.name}
           </option>
         ))}
       </SmartSelect>
@@ -645,7 +709,12 @@ export function StagesDialog({
                           </td>
                           <td className="text-muted-foreground px-3 py-2">{v.department}</td>
                           <td className="px-3 py-2">{doneAt(r, v.locked)}</td>
-                          <td className="px-3 py-2">{lineBox(r, v)}</td>
+                          <td className="px-3 py-2">
+                            <div className="space-y-1.5">
+                              {lineBox(r, v)}
+                              {workerBox(r)}
+                            </div>
+                          </td>
                           <td className="px-3 py-2 text-right">{rateBox(r)}</td>
                           <td className="px-3 py-2 text-center">{qcBox(r, v.locked)}</td>
                           <td className="px-3 py-2 text-right">
@@ -706,6 +775,12 @@ export function StagesDialog({
                         <div className="text-muted-foreground mb-1 text-xs">{r.execution === 'OUTSOURCED' ? 'Usual outside unit' : 'Line'}</div>
                         {lineBox(r, v)}
                       </div>
+                      {r.execution === 'OUTSOURCED' && (
+                        <div className="col-span-2">
+                          <div className="text-muted-foreground mb-1 text-xs">Job worker</div>
+                          {workerBox(r)}
+                        </div>
+                      )}
                       <div>
                         <div className="text-muted-foreground mb-1 text-xs">Rate ₹/pc</div>
                         {rateBox(r)}

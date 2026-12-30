@@ -24,6 +24,8 @@ import { newRequestId } from '@/lib/utils'
 import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
 import type { MoSummary } from '@/components/production/MoSummaryCard'
 import { ManufacturingOrderDocument } from '@/components/print/docs/ManufacturingOrderDocument'
+import { HowMadeField, howMadeBody, noHowMade, type HowMade } from '@/components/production/HowMadeField'
+import type { MakeMode } from '@ld-erp/shared'
 
 interface Plannable {
   id: string
@@ -78,8 +80,14 @@ interface SavedMo {
   purpose: 'ORDER' | DirectPurpose
   /** A direct order made for a customer: who. */
   customerId: string | null
-  /** Made from the customer's own material (job work). */
+  /** Made from the customer's own material. */
   isJobWork: boolean
+  /** How it's made (job work design Part 2); empty on an order made before the choice. */
+  makeMode?: MakeMode | null
+  outsourceJobWorker?: { id: string; name: string } | null
+  outsourceRate?: string | number | null
+  /** Something has gone out to a job worker: how it is made stays as it is. */
+  howMadeFixed?: string | null
   routingId: string | null
   plannedStartDate: string | null
   plannedEndDate: string | null
@@ -169,12 +177,15 @@ export function ManufacturingOrderDialog({
   open,
   soId: presetOrder,
   moId,
+  jobWork,
   onClose,
   onSaved,
 }: {
   open: boolean
   /** The sales order to plan, when opened from it. */
   soId?: string | null
+  /** Opened from Job Work Out on the sales order: How it's made starts at some processes outside, or the BOM's. */
+  jobWork?: boolean
   /** A draft to change, instead of a new order. */
   moId?: string | null
   onClose: () => void
@@ -206,6 +217,8 @@ export function ManufacturingOrderDialog({
   const [customers, setCustomers] = useState<Array<{ id: string; name: string; code: string | null; billingCity: string | null }>>([])
   const [customerId, setCustomerId] = useState('')
   const [isJobWork, setIsJobWork] = useState(false)
+  // How it's made (job work design Part 2): our factory, some processes outside, or a complete outsource.
+  const [howMade, setHowMade] = useState<HowMade>(noHowMade)
   // The customer's brand it is made under (Masters → Outside Brands): follows the styles until picked.
   const [outsideBrands, setOutsideBrands] = useState<Array<{ id: string; name: string }>>([])
   const [outsideBrandId, setOutsideBrandId] = useState('')
@@ -281,6 +294,7 @@ export function ManufacturingOrderDialog({
     setPurpose('STOCK')
     setCustomerId('')
     setIsJobWork(false)
+    setHowMade(noHowMade)
     setOutsideBrandId('')
     setOutsidePicked(false)
     setQuick(null)
@@ -332,6 +346,11 @@ export function ManufacturingOrderDialog({
           setFinish(day(mo.data.plannedEndDate))
           setNotes(mo.data.notes ?? '')
           setRoutingId(mo.data.routingId ?? '')
+          setHowMade({
+            mode: mo.data.makeMode ?? null,
+            jobWorkerId: mo.data.outsourceJobWorker?.id ?? '',
+            rate: mo.data.outsourceRate != null ? String(Number(mo.data.outsourceRate)) : '',
+          })
         } else if (presetOrder) {
           setSoId(presetOrder)
         }
@@ -411,6 +430,12 @@ export function ManufacturingOrderDialog({
   }, [rows])
   const direct = mode === 'direct'
   const directTotals = directLines.map((l) => directTotal(l, infos[l.styleId]))
+  // The BOM How it's made starts from on a new order: its first line's (job work design Part 2).
+  const firstBomId = saved
+    ? undefined
+    : mode === 'direct'
+      ? (directLines.map((l) => infos[l.styleId]?.colours.find((c) => c.color === l.color)?.bom?.id).find(Boolean) ?? null)
+      : (rows.find((r) => r.make > 0 && r.l.bom)?.l.bom?.id ?? rows.find((r) => r.l.bom)?.l.bom?.id ?? null)
   const total = direct ? directTotals.reduce((t, n) => t + n, 0) : rows.reduce((t, r) => t + r.make, 0)
   const blocked = rows.find((r) => r.make > 0 && !r.l.style)
   const directIssue = direct
@@ -495,6 +520,7 @@ export function ManufacturingOrderDialog({
       notes: notes.trim() || null,
       routingId: routingId || null,
       outsideBrandId: outsideBrandId || null,
+      ...howMadeBody(howMade),
     }
     return direct
       ? {
@@ -877,10 +903,13 @@ export function ManufacturingOrderDialog({
                     <Field label="Material" htmlFor="mo-jobwork" className="sm:col-span-2">
                       <label className="form-input flex cursor-pointer items-center gap-2">
                         <input id="mo-jobwork" type="checkbox" className="accent-primary h-4 w-4" checked={isJobWork} onChange={(e) => setIsJobWork(e.target.checked)} />
-                        <span className="truncate">The customer&apos;s own material (job work)</span>
+                        <span className="truncate">The customer&apos;s own material</span>
                       </label>
                     </Field>
                   )}
+                  <Field label="How it's made" className="sm:col-span-2 lg:col-span-3 xl:col-span-4 2xl:col-span-6">
+                    <HowMadeField value={howMade} onChange={setHowMade} bomId={firstBomId} preset={jobWork ? 'SOME_OUTSIDE' : null} fixed={saved?.howMadeFixed ?? null} />
+                  </Field>
                   <Field label="Notes for the floor" htmlFor="mo-notes" className="sm:col-span-2">
                     <input id="mo-notes" className="form-input" maxLength={1000} value={notes} placeholder="Cutting priority, special checks" onChange={(e) => setNotes(e.target.value)} />
                   </Field>
@@ -890,7 +919,7 @@ export function ManufacturingOrderDialog({
                     <span className="text-foreground font-medium">{o.customer.name}</span>
                     <span className="text-muted-foreground">{o.brand.name}</span>
                     {o.deliveryDate && <span className="text-muted-foreground">Delivery due {formatDate(o.deliveryDate)}</span>}
-                    {o.isJobWork && <span className="badge-purple">Job work · the customer&apos;s fabric</span>}
+                    {o.isJobWork && <span className="badge-purple">Customer&apos;s material</span>}
                   </div>
                 )}
               </Section>

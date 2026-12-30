@@ -53,6 +53,9 @@ export interface FlowStep {
   department: { id: string; name: string }
   workstationId: string | null
   workstation: { id: string; name: string; type: string; supplier: { id: string; name: string } | null } | null
+  /** Done outside: the job worker it normally goes to (job work design Part 2). */
+  jobWorkerId?: string | null
+  jobWorker?: { id: string; name: string } | null
   /** Who normally does it, from the routing. */
   contractor?: { id: string; name: string } | null
   /** What its process records: when work is recorded, when goods come back, when sent on (docs/16 R31). */
