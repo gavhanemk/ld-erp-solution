@@ -4125,9 +4125,18 @@ async function shapeCostRows(rows: IncomingCostLine[] | undefined, keptSuppliers
   }
   const supplierIds = [...new Set(jobWork.map((r) => r.supplierId).filter((id): id is string => Boolean(id)))]
   const suppliers = supplierIds.length
-    ? await prisma.supplier.findMany({ where: { id: { in: supplierIds } }, select: { id: true, name: true, isJobWorker: true } })
+    ? await prisma.supplier.findMany({ where: { id: { in: supplierIds } }, select: { id: true, name: true, isJobWorker: true, isActive: true } })
     : []
   if (suppliers.length !== supplierIds.length) throw new AppError('One of those job workers no longer exists.', 400, 'INVALID_SUPPLIER')
+  // One already on the BOM is kept, even if since un-marked or switched off; a new pick must be an active job worker.
+  const switchedOff = suppliers.filter((x) => !x.isActive && !keptSuppliers.has(x.id))
+  if (switchedOff.length > 0) {
+    throw new AppError(
+      `${switchedOff.map((x) => x.name).join(', ')} ${switchedOff.length === 1 ? 'is' : 'are'} switched off in Masters → Suppliers. Pick another job worker.`,
+      400,
+      'BOM_JOB_WORKER_INACTIVE',
+    )
+  }
   const notJobWorkers = suppliers.filter((x) => !x.isJobWorker && !keptSuppliers.has(x.id))
   if (notJobWorkers.length > 0) {
     const named = notJobWorkers.map((x) => x.name).join(', ')
@@ -4142,7 +4151,8 @@ async function shapeCostRows(rows: IncomingCostLine[] | undefined, keptSuppliers
     if (r.kind !== 'JOB_WORK') return r
     if (r.completeOutsource) return { ...r, name: 'Complete outsource', departmentId: null, operationId: null }
     const op = r.operationId ? opById.get(r.operationId) : undefined
-    return op ? { ...r, name: op.name, departmentId: op.departmentId } : r
+    // The department sent (a routing step's, when filled from a route) is kept; else the process's own.
+    return op ? { ...r, name: op.name, departmentId: r.departmentId || op.departmentId } : r
   })
 }
 

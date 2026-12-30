@@ -795,6 +795,12 @@ function BomFormWindow({
     departments.filter((d) => d.isProcess || (Boolean(current) && d.id === current))
   /** The processes in Routing Masters, in floor order: the labour rows' Work. */
   const [processes, setProcesses] = useState<ProcessOption[]>([])
+  /** An older job work row with only a name that is a process's: the form shows it as that process, so it saves as it. */
+  const linkedToProcess = (r: EditCostRow): EditCostRow => {
+    if (r.kind !== 'JOB_WORK' || r.completeOutsource || r.operationId || !r.name.trim()) return r
+    const o = processes.find((x) => x.name.toLowerCase() === r.name.trim().toLowerCase())
+    return o ? { ...r, operationId: o.id, departmentId: r.departmentId || o.departmentId || '' } : r
+  }
   /** A new process being added from a labour row, in the Routing Masters form over this one. */
   const [addingProcess, setAddingProcess] = useState<{ rowKey: number; typed: string } | null>(null)
   const [routings, setRoutings] = useState<RoutingOption[]>([])
@@ -2685,7 +2691,7 @@ function BomFormWindow({
             notes,
             lines: payloadLines,
             ...(copySource ? { copiedFromId: copySource.id,
-              ...(canCost ? { costLines: costRows.map(costPayloadOf) } : {}),
+              ...(canCost ? { costLines: costRows.map((r) => costPayloadOf(linkedToProcess(r))) } : {}),
             } : {}),
           })
       setCurrent(res.data)
@@ -2725,7 +2731,7 @@ function BomFormWindow({
       return
     }
 
-    const payload = filled.map(costPayloadOf)
+    const payload = filled.map((r) => costPayloadOf(linkedToProcess(r)))
 
     if (revising) {
       if (costingKey(costRows) === baseline?.costing) {
@@ -3089,6 +3095,8 @@ function BomFormWindow({
       pending: undefined,
       // Another item: whether it is a contrast is asked again.
       contrast: false,
+      // A rate is the item's: another item starts with none (30 Dec 2026, the owner: no rate is filled by itself).
+      ...(id !== l.componentItemId ? { unitCost: '' } : {}),
     })
   }
 
@@ -5079,7 +5087,9 @@ function BomFormWindow({
                       }}
                     >
                       <option value="">Pick the process…</option>
-                      {!op && row.name.trim() && <option value="__typed">{row.name} (not in Routing Masters)</option>}
+                      {!op && row.name.trim() && (
+                        <option value="__typed">{row.name} ({row.operationId ? 'switched off in Routing Masters' : 'not in Routing Masters'})</option>
+                      )}
                       {processes.map((o) => (
                         <option key={o.id} value={o.id}>
                           {o.name}

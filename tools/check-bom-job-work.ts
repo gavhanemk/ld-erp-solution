@@ -63,6 +63,33 @@ function coverChecks() {
     { name: 'Packing', sequence: 2, kind: 'PACKING' },
   ])
   check('a route with no production stage sends nothing out', none.production === 0 && none.outside.length === 0, none)
+
+  // Final QC is never sent out (30 Dec 2026, the owner), wherever the route puts other stages.
+  const afterPacking = completeOutsourceCover([
+    { name: 'Cutting', sequence: 1, kind: 'CUTTING' },
+    { name: 'Stitching', sequence: 2, kind: 'STITCHING' },
+    { name: 'Final QC', sequence: 3, kind: 'QC' },
+    { name: 'Packing', sequence: 4, kind: 'PACKING' },
+    { name: 'Dispatch', sequence: 5, kind: 'OTHER' },
+  ])
+  check('a stage after Packing stays with us, and Final QC with it', names(afterPacking.outside) === 'Cutting, Stitching' && names(afterPacking.ours) === 'Final QC, Packing, Dispatch' && afterPacking.finalQc?.name === 'Final QC', names(afterPacking.ours))
+
+  const ironAfter = completeOutsourceCover([
+    { name: 'Cutting', sequence: 1, kind: 'CUTTING' },
+    { name: 'Stitching', sequence: 2, kind: 'STITCHING' },
+    { name: 'Final QC', sequence: 3, kind: 'QC' },
+    { name: 'Ironing', sequence: 4, kind: 'FINISHING' },
+    { name: 'Packing', sequence: 5, kind: 'PACKING' },
+  ])
+  check('a stage after Final QC stays with us: Final QC is never sent out', names(ironAfter.outside) === 'Cutting, Stitching' && names(ironAfter.ours) === 'Final QC, Ironing, Packing' && ironAfter.finalQc?.name === 'Final QC', names(ironAfter.ours))
+
+  const midQc = completeOutsourceCover([
+    { name: 'Cutting', sequence: 1, kind: 'CUTTING' },
+    { name: 'Cutting QC', sequence: 2, kind: 'QC' },
+    { name: 'Stitching', sequence: 3, kind: 'STITCHING' },
+    { name: 'Packing', sequence: 4, kind: 'PACKING' },
+  ])
+  check('a QC between production stages still goes out, and the route has no Final QC', names(midQc.outside) === 'Cutting, Cutting QC, Stitching' && midQc.finalQc === null, names(midQc.outside))
 }
 
 function costRowChecks() {
@@ -176,6 +203,20 @@ async function databaseChecks() {
     const notWorker = await call('PATCH', `/masters/bom/${bom.id}`, { costLines: [jobRow({ operationId: embroidery.id, supplierId: other.id })] })
     check('a supplier not marked Job worker is refused', notWorker.status === 400 && notWorker.code === 'BOM_NOT_JOB_WORKER', notWorker)
 
+    // A job worker switched off in Masters → Suppliers is not a new pick (review, 30 Dec 2026).
+    await prisma.supplier.update({ where: { id: other.id }, data: { isJobWorker: true, isActive: false } })
+    const switchedOff = await call('PATCH', `/masters/bom/${bom.id}`, { costLines: [jobRow({ operationId: embroidery.id, supplierId: other.id })] })
+    check('a job worker switched off in Masters is refused as a new pick', switchedOff.status === 400 && switchedOff.code === 'BOM_JOB_WORKER_INACTIVE', switchedOff)
+    await prisma.supplier.update({ where: { id: other.id }, data: { isJobWorker: false, isActive: true } })
+
+    // A route step's department, sent with the process (Fill from routing), is kept.
+    const stepDept = await prisma.department.findFirst({ where: { id: { not: embroidery.departmentId ?? '' } }, select: { id: true } })
+    if (stepDept) {
+      await call('PATCH', `/masters/bom/${bom.id}`, { costLines: [jobRow({ operationId: embroidery.id, supplierId: worker.id, departmentId: stepDept.id })] })
+      const srow = (await call('GET', `/masters/bom/${bom.id}`)).body.data?.costLines?.[0]
+      check('a department sent with the process (a route step’s) is kept', srow?.departmentId === stepDept.id && srow?.operationId === embroidery.id, srow)
+    }
+
     const twice = await call('PATCH', `/masters/bom/${bom.id}`, { costLines: [jobRow({ completeOutsource: true }), jobRow({ completeOutsource: true })] })
     check('two Complete outsource rows are refused by the API', twice.status === 400, twice)
 
@@ -208,7 +249,7 @@ async function databaseChecks() {
     check('… and says how to give it a rate', /Use from Item/.test(approve.message), approve.message)
   } finally {
     // Only what this run made: the throwaway BOMs and their own rows; the suppliers as they were.
-    for (const [id, was] of wasJobWorker) await prisma.supplier.update({ where: { id }, data: { isJobWorker: was } })
+    for (const [id, was] of wasJobWorker) await prisma.supplier.update({ where: { id }, data: { isJobWorker: was, isActive: true } })
     await prisma.auditLog.deleteMany({ where: { entityType: 'BOM', entityId: { in: made } } })
     await prisma.bomColourCost.deleteMany({ where: { bomId: { in: made } } })
     await prisma.bOMLine.deleteMany({ where: { bomId: { in: made } } })
