@@ -297,7 +297,6 @@ interface RoutingOption {
     operation?: { name: string; kind?: string | null } | null
     operationId?: string
     isQcStep?: boolean
-    skip?: boolean
   }>
 }
 
@@ -4946,9 +4945,7 @@ function BomFormWindow({
   const outsourceRoute = routings.find((r) => r.id === (routingId || routingPick))
   const outsourceCover = outsourceRoute?.steps?.length
     ? completeOutsourceCover(
-        outsourceRoute.steps
-          .filter((st) => !st.skip)
-          .map((st) => ({ ...st, kind: st.operation?.kind ?? null, name: st.operation?.name ?? 'Stage' })),
+        outsourceRoute.steps.map((st) => ({ ...st, kind: st.operation?.kind ?? null, name: st.operation?.name ?? 'Stage' })),
       )
     : null
   const completeRow = jobWorkRows.find((r) => r.completeOutsource)
