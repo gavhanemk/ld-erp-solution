@@ -44,7 +44,7 @@ import {
   Split,
   type LucideIcon,
 } from 'lucide-react'
-import { bomStageFor, bomStageOptions, perPieceAverage } from '@ld-erp/shared'
+import { bomStageFor, bomStageOptions, completeOutsourceCover, perPieceAverage } from '@ld-erp/shared'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { cn, formatDate, formatRupees } from '@/lib/utils'
 import { fetchEveryPage } from '@/lib/export'
@@ -117,6 +117,12 @@ export interface BomCostLine {
   value: number | string
   amount: number | string
   sortOrder?: number
+  /** Job work (30 Dec 2026): the process sent out, who does it, and whether it is the one Complete outsource row. */
+  operationId?: string | null
+  operation?: { id: string; name: string } | null
+  supplierId?: string | null
+  supplier?: { id: string; code?: string; name: string } | null
+  completeOutsource?: boolean
 }
 
 export interface RoutingStepBrief {
@@ -287,9 +293,30 @@ interface RoutingOption {
     execution?: 'IN_HOUSE' | 'OUTSOURCED'
     departmentId?: string
     department?: { id: string; name: string } | null
-    operation?: { name: string } | null
+    /** Its kind tells a production stage from QC and Packing, for Complete outsource. */
+    operation?: { name: string; kind?: string | null } | null
     operationId?: string
+    isQcStep?: boolean
+    skip?: boolean
   }>
+}
+
+/** Who does which process for us, off the rate cards (GET /inventory/job-work/orders/worker-processes). */
+interface WorkerProcess {
+  jobWorkerId: string
+  operationId: string
+  process: string
+  /** Only for those who see purchase money, and only when the card has one rate for the pair. */
+  rate: number | null
+  basis: string | null
+  varies: boolean
+}
+
+/** A supplier marked Job worker. */
+interface JobWorkerOption {
+  id: string
+  code: string
+  name: string
 }
 
 /** GET /masters/routings?forStyle=: the style's own routings and the shared one it follows, and which it follows. */
@@ -451,6 +478,12 @@ interface EditCostRow {
   departmentId: string
   basis: 'PER_PIECE' | 'PERCENT'
   value: string
+  /** Job work: the process (Masters → Processes), the job worker, and the one Complete outsource row. */
+  operationId: string
+  supplierId: string
+  completeOutsource: boolean
+  /** The saved job worker's name, shown even when they are no longer in the job worker list. */
+  supplierName?: string
 }
 
 let nextRowKey = 0
@@ -493,7 +526,40 @@ const emptyCostRow = (kind: EditCostRow['kind']): EditCostRow => ({
   departmentId: '',
   basis: 'PER_PIECE',
   value: '',
+  operationId: '',
+  supplierId: '',
+  completeOutsource: false,
 })
+
+/** A saved costing row, as the form edits it. */
+const costRowOf = (c: BomCostLine): EditCostRow => ({
+  rowKey: nextRowKey++,
+  kind: c.kind,
+  name: c.name,
+  departmentId: c.departmentId ?? '',
+  basis: c.basis,
+  value: plain(c.value),
+  operationId: c.operationId ?? '',
+  supplierId: c.supplierId ?? '',
+  completeOutsource: c.completeOutsource === true,
+  supplierName: c.supplier?.name,
+})
+
+/** A costing row as a save sends it; the process and job worker are job work's only. */
+const costPayloadOf = (r: EditCostRow) => {
+  const jobWork = r.kind === 'JOB_WORK'
+  return {
+    kind: r.kind,
+    name: r.name.trim(),
+    departmentId: r.departmentId || null,
+    basis: r.kind !== 'OVERHEAD' ? ('PER_PIECE' as const) : r.basis,
+    value: Number(r.value),
+    ...(jobWork ? { operationId: r.operationId || null, supplierId: r.supplierId || null, completeOutsource: r.completeOutsource } : {}),
+  }
+}
+
+/** The name the one Complete outsource row is saved under (the server names it so too). */
+const COMPLETE_OUTSOURCE = 'Complete outsource'
 
 const round = (n: number, dp: number) => Number(n.toFixed(dp))
 
@@ -624,7 +690,7 @@ const costingKey = (rows: EditCostRow[]) =>
   JSON.stringify(
     rows
       .filter((r) => r.name.trim() !== '' || r.value.trim() !== '')
-      .map((r) => [r.kind, r.name.trim(), r.departmentId || '', r.kind !== 'OVERHEAD' ? 'PER_PIECE' : r.basis, Number(r.value)]),
+      .map((r) => [r.kind, r.name.trim(), r.departmentId || '', r.kind !== 'OVERHEAD' ? 'PER_PIECE' : r.basis, Number(r.value), r.operationId || '', r.supplierId || '', r.completeOutsource]),
   )
 
 /**
@@ -733,6 +799,11 @@ function BomFormWindow({
   /** A new process being added from a labour row, in the Routing Masters form over this one. */
   const [addingProcess, setAddingProcess] = useState<{ rowKey: number; typed: string } | null>(null)
   const [routings, setRoutings] = useState<RoutingOption[]>([])
+  /** Job work costing (30 Dec 2026): the job workers, and who does which process off the rate cards. */
+  const [jobWorkers, setJobWorkers] = useState<JobWorkerOption[]>([])
+  const [workerProcesses, setWorkerProcesses] = useState<WorkerProcess[]>([])
+  /** Job work rows whose job worker list shows every job worker, not only those who do the process. */
+  const [allWorkersFor, setAllWorkersFor] = useState<Set<number>>(new Set())
   /**
    * Base size and routing (12 Dec 2026). Both optional. The base size is the
    * size the line quantities are for; with it, a line can have its own
@@ -944,14 +1015,7 @@ function BomFormWindow({
     setMenu(null)
     setFlashText(null)
     variantCache.current = new Map()
-    const startRows: EditCostRow[] = (record?.costLines ?? []).map((c) => ({
-      rowKey: nextRowKey++,
-      kind: c.kind,
-      name: c.name,
-      departmentId: c.departmentId ?? '',
-      basis: c.basis,
-      value: plain(c.value),
-    }))
+    const startRows: EditCostRow[] = (record?.costLines ?? []).map(costRowOf)
     setLines(startLines)
     setCostRows(startRows)
     setBaseSizeId(record?.baseSizeId ?? '')
@@ -1089,6 +1153,29 @@ function BomFormWindow({
     return b && b.id !== current?.id ? b : null
   }
   const bomWords = (b: { version: string; status: string }) => `BOM v${b.version} (${b.status === 'APPROVED' ? 'approved' : 'a draft'})`
+
+  // The job workers and their processes, fetched when costing is reached (30 Dec 2026). Failing costs only the
+  // job worker list: the rows still save with the process and the rate.
+  useEffect(() => {
+    if (!open || step !== 2 || !canCost) return
+    let cancelled = false
+    void Promise.all([
+      fetchEveryPage<JobWorkerOption>((page) => `/masters/suppliers?limit=200&active=true&isJobWorker=true&page=${page}`)
+        .then((r) => r.rows)
+        .catch(() => [] as JobWorkerOption[]),
+      api
+        .get<{ data: WorkerProcess[] }>('/inventory/job-work/orders/worker-processes')
+        .then((r) => r.data)
+        .catch(() => [] as WorkerProcess[]),
+    ]).then(([workers, pairs]) => {
+      if (cancelled) return
+      setJobWorkers([...workers].sort((a, b) => a.name.localeCompare(b.name)))
+      setWorkerProcesses(pairs)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [open, step, canCost])
 
   // The style's routings, fetched when costing is reached, for "Fill from routing".
   useEffect(() => {
@@ -2311,11 +2398,11 @@ function BomFormWindow({
     )
       return
     const filled: EditCostRow[] = rated.map((s) => ({
-      rowKey: nextRowKey++,
-      kind: s.execution === 'OUTSOURCED' ? 'JOB_WORK' : 'LABOUR',
+      ...emptyCostRow(s.execution === 'OUTSOURCED' ? 'JOB_WORK' : 'LABOUR'),
       name: s.operation?.name ?? 'Step',
       departmentId: s.department?.id ?? s.departmentId ?? '',
-      basis: 'PER_PIECE',
+      // A job work row names its process, as one picked by hand does (30 Dec 2026).
+      operationId: s.execution === 'OUTSOURCED' ? (s.operationId ?? '') : '',
       value: plain(s.ratePerPiece),
     }))
     setError(null)
@@ -2473,7 +2560,7 @@ function BomFormWindow({
         setLines(priced.length ? priced : [blankLine()])
         setOpenGroups(new Set())
         setPicked(new Set())
-        setCostRows(costs.map((c) => ({ rowKey: nextRowKey++, kind: c.kind, name: c.name, departmentId: c.departmentId ?? '', basis: c.basis, value: plain(c.value) })))
+        setCostRows(costs.map(costRowOf))
         setMargin(plain(source.marginPercent))
         setPrice('')
         setPriceSource('margin')
@@ -2506,8 +2593,7 @@ function BomFormWindow({
     setLines(copied.length ? copied : [blankLine()])
     setOpenGroups(new Set())
     setPicked(new Set())
-    setCostRows((source.costLines ?? []).map(c => ({ rowKey: nextRowKey++, kind: c.kind, name: c.name,
-      departmentId: c.departmentId ?? '', basis: c.basis, value: plain(c.value) })))
+    setCostRows((source.costLines ?? []).map(costRowOf))
     setMargin(plain(source.marginPercent)); setPrice(plain(source.sellingPrice)); setPriceSource('margin')
     setError(null)
     setNotice(
@@ -2600,7 +2686,7 @@ function BomFormWindow({
             notes,
             lines: payloadLines,
             ...(copySource ? { copiedFromId: copySource.id,
-              ...(canCost ? { costLines: costRows.map(r => ({ kind: r.kind, name: r.name, departmentId: r.departmentId || null, basis: r.basis, value: Number(r.value) })) } : {}),
+              ...(canCost ? { costLines: costRows.map(costPayloadOf) } : {}),
             } : {}),
           })
       setCurrent(res.data)
@@ -2623,7 +2709,9 @@ function BomFormWindow({
     const nameless = filled.find((r) => r.name.trim() === '')
     if (nameless) {
       setError(
-        `A ${nameless.kind === 'LABOUR' ? 'labour' : nameless.kind === 'JOB_WORK' ? 'job work' : 'overhead'} row has an amount but no name. Name it, such as Stitching, Kaj button or Transport, or remove it.`,
+        nameless.kind === 'JOB_WORK'
+          ? 'A job work row has an amount but no process. Pick its process, or remove it.'
+          : `A ${nameless.kind === 'LABOUR' ? 'labour' : 'overhead'} row has an amount but no name. Name it, such as Stitching, Kaj button or Transport, or remove it.`,
       )
       return
     }
@@ -2638,13 +2726,7 @@ function BomFormWindow({
       return
     }
 
-    const payload = filled.map((r) => ({
-      kind: r.kind,
-      name: r.name.trim(),
-      departmentId: r.departmentId || null,
-      basis: r.kind !== 'OVERHEAD' ? 'PER_PIECE' : r.basis,
-      value: Number(r.value),
-    }))
+    const payload = filled.map(costPayloadOf)
 
     if (revising) {
       if (costingKey(costRows) === baseline?.costing) {
@@ -2769,19 +2851,24 @@ function BomFormWindow({
   const hint = (text: React.ReactNode) => <p className="mb-3 text-xs text-muted-foreground">{text}</p>
 
   /** The row buttons shared by the material and costing tables. */
-  const rowButtons = (onAdd: () => void, onRemove: () => void, label: string) => (
+  /** Add below and Remove; with no add (the Complete outsource row), a blank keeps the column lined up. */
+  const rowButtons = (onAdd: (() => void) | null, onRemove: () => void, label: string) => (
     <div className="flex items-center justify-center gap-1.5">
-      <button
-        type="button"
-        className={cn('btn-secondary text-primary', rowBtn)}
-        disabled={frozen}
-        title={`Add a ${label} below this one`}
-        aria-label={`Add a ${label} below this one`}
-        data-grid-add="row"
-        onClick={onAdd}
-      >
-        <Plus size={15} />
-      </button>
+      {onAdd ? (
+        <button
+          type="button"
+          className={cn('btn-secondary text-primary', rowBtn)}
+          disabled={frozen}
+          title={`Add a ${label} below this one`}
+          aria-label={`Add a ${label} below this one`}
+          data-grid-add="row"
+          onClick={onAdd}
+        >
+          <Plus size={15} />
+        </button>
+      ) : (
+        <span className={rowBtn} aria-hidden />
+      )}
       <button
         type="button"
         className={cn('btn-danger', rowBtn)}
@@ -4855,6 +4942,237 @@ function BomFormWindow({
     )
   }
 
+  /** The route a Complete outsource is read against: the BOM's own, else the one picked to fill from. */
+  const outsourceRoute = routings.find((r) => r.id === (routingId || routingPick))
+  const outsourceCover = outsourceRoute?.steps?.length
+    ? completeOutsourceCover(
+        outsourceRoute.steps
+          .filter((st) => !st.skip)
+          .map((st) => ({ ...st, kind: st.operation?.kind ?? null, name: st.operation?.name ?? 'Stage' })),
+      )
+    : null
+  const completeRow = jobWorkRows.find((r) => r.completeOutsource)
+
+  /**
+   * Complete outsource (30 Dec 2026, the owner): one row for the whole garment, one job worker and one rate for a
+   * piece, in place of the process rows — asked first, since it replaces them.
+   */
+  const makeCompleteOutsource = () => {
+    const others = jobWorkRows.filter((r) => !r.completeOutsource)
+    if (
+      others.length > 0 &&
+      !confirm(
+        `Complete outsource covers every process. Replace the ${others.length} job work row${others.length === 1 ? '' : 's'} with one Complete outsource row?`,
+      )
+    )
+      return
+    // One job worker for the whole: kept when the rows all named the same one.
+    const workers = [...new Set(others.map((r) => r.supplierId).filter(Boolean))]
+    const kept = workers.length === 1 ? others.find((r) => r.supplierId === workers[0]) : undefined
+    const row: EditCostRow = {
+      ...emptyCostRow('JOB_WORK'),
+      name: COMPLETE_OUTSOURCE,
+      completeOutsource: true,
+      supplierId: kept?.supplierId ?? '',
+      supplierName: kept?.supplierName,
+    }
+    setAddedKey(row.rowKey)
+    setCostRows((rows) => {
+      const rest = rows.filter((r) => r.kind !== 'JOB_WORK')
+      const firstOverhead = rest.findIndex((r) => r.kind === 'OVERHEAD')
+      return firstOverhead >= 0 ? [...rest.slice(0, firstOverhead), row, ...rest.slice(firstOverhead)] : [...rest, row]
+    })
+  }
+
+  const jobWorkActions =
+    !frozen && !completeRow ? (
+      <div className="flex flex-wrap items-center gap-2">
+        {outsourceCover && !outsourceCover.finalQc && <span className="text-xs font-medium text-accent">This route has no Final QC stage</span>}
+        <button
+          type="button"
+          className="btn-secondary"
+          title="One row for every production stage: one job worker, one rate for a piece. Final QC and Packing stay with us."
+          onClick={makeCompleteOutsource}
+        >
+          Complete outsource
+        </button>
+      </div>
+    ) : undefined
+
+  /**
+   * Job Work rows (30 Dec 2026, the owner): a process from Masters → Processes, a job worker who does job work for us
+   * — those whose rate card has the process first, all of them on asking or when none has — and the rate for one
+   * piece, which starts empty: "Use rate card" puts in the card's rate. A row typed before, with only a name, still
+   * shows as it was saved.
+   */
+  const jobWorkTable = () => (
+    <div className="overflow-x-auto rounded-lg border border-border bg-card">
+      <table className="sheet-table w-full min-w-[760px] table-fixed text-sm">
+        <colgroup>
+          <col />
+          <col className="w-72" />
+          <col className="w-40" />
+          <col className="w-28" />
+        </colgroup>
+        <thead className="bg-secondary/60">
+          <tr className="border-b border-border">
+            <th className={cn(th, 'pl-3 text-left')}>Process</th>
+            <th className={cn(th, 'text-left')}>Job worker</th>
+            <th className={cn(th, 'text-right')}>Rate / pc</th>
+            <th className={cn(th, 'pr-3 text-center')}>Actions</th>
+          </tr>
+        </thead>
+        <tbody data-grid data-grid-arrows>
+          {jobWorkRows.length === 0 && (
+            <tr>
+              <td colSpan={4} className="px-3 py-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs text-muted-foreground">
+                    {frozen
+                      ? 'No job work was entered before this BOM was approved.'
+                      : 'No job work yet. Add each process sent to a job worker, at its rate for one piece — or use Complete outsource.'}
+                  </p>
+                  {!frozen && (
+                    <button type="button" className="btn-secondary" onClick={() => addCostRow('JOB_WORK')}>
+                      <Plus size={15} />
+                      Add job work
+                    </button>
+                  )}
+                </div>
+              </td>
+            </tr>
+          )}
+          {jobWorkRows.map((row) => {
+            const op = row.operationId
+              ? processes.find((o) => o.id === row.operationId)
+              : processes.find((o) => o.name.toLowerCase() === row.name.trim().toLowerCase())
+            const doers = new Set(workerProcesses.filter((w) => op && w.operationId === op.id).map((w) => w.jobWorkerId))
+            const narrowed = !row.completeOutsource && doers.size > 0 && !allWorkersFor.has(row.rowKey)
+            const offered = narrowed ? jobWorkers.filter((w) => doers.has(w.id)) : jobWorkers
+            // The saved job worker stays shown, even when no longer in the list.
+            const saved =
+              row.supplierId && !offered.some((w) => w.id === row.supplierId)
+                ? { id: row.supplierId, name: jobWorkers.find((w) => w.id === row.supplierId)?.name ?? row.supplierName ?? 'The saved job worker' }
+                : null
+            const card = op && row.supplierId ? workerProcesses.find((w) => w.operationId === op.id && w.jobWorkerId === row.supplierId) : undefined
+            const cardRate =
+              card?.rate != null && (card.basis === 'PER_PIECE' || card.basis === 'PER_DOZEN')
+                ? round(card.basis === 'PER_DOZEN' ? card.rate / 12 : card.rate, 2)
+                : null
+            const what = row.completeOutsource ? COMPLETE_OUTSOURCE : row.name || 'this job work'
+            return (
+              <tr key={row.rowKey} className="border-b border-border/50 align-top" data-grid-row>
+                <td className="py-2 pl-3 pr-2">
+                  {row.completeOutsource ? (
+                    <div className={cn(readout, 'justify-start')}>
+                      <span className="text-sm font-semibold text-foreground">{COMPLETE_OUTSOURCE}</span>
+                    </div>
+                  ) : (
+                    <SmartSelect
+                      className={field}
+                      value={op?.id ?? (row.name.trim() ? '__typed' : '')}
+                      disabled={frozen}
+                      autoFocus={row.rowKey === addedKey}
+                      aria-label="Job work process"
+                      createNoun="process"
+                      onCreate={!frozen && can('masters', 'create') ? (typed) => setAddingProcess({ rowKey: row.rowKey, typed }) : undefined}
+                      onChange={(e) => {
+                        const o = processes.find((x) => x.id === e.target.value)
+                        if (o) setCostRow(row.rowKey, { operationId: o.id, name: o.name, departmentId: o.departmentId ?? '' })
+                      }}
+                    >
+                      <option value="">Pick the process…</option>
+                      {!op && row.name.trim() && <option value="__typed">{row.name} (not in Routing Masters)</option>}
+                      {processes.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.name}
+                        </option>
+                      ))}
+                    </SmartSelect>
+                  )}
+                </td>
+                <td className="px-2 py-2">
+                  <SmartSelect
+                    className={field}
+                    value={row.supplierId}
+                    disabled={frozen}
+                    autoFocus={row.completeOutsource && row.rowKey === addedKey}
+                    aria-label={`Job worker for ${what}`}
+                    onChange={(e) => {
+                      if (e.target.value === '__all') setAllWorkersFor((keys) => new Set(keys).add(row.rowKey))
+                      else setCostRow(row.rowKey, { supplierId: e.target.value, supplierName: undefined })
+                    }}
+                  >
+                    <option value="">Not chosen yet</option>
+                    {saved && <option value={saved.id}>{saved.name}</option>}
+                    {offered.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                    {narrowed && <option value="__all">Show all job workers…</option>}
+                  </SmartSelect>
+                  {!frozen && jobWorkers.length === 0 ? (
+                    <p className="mt-0.5 text-[11px] leading-4 text-accent">No supplier is marked Job worker yet (Masters → Suppliers).</p>
+                  ) : (
+                    !frozen &&
+                    !row.completeOutsource &&
+                    op &&
+                    doers.size === 0 && (
+                      <p className="mt-0.5 text-[11px] leading-4 text-accent">No rate card names a job worker for {op.name}: all job workers shown.</p>
+                    )
+                  )}
+                </td>
+                <td className="px-2 py-2">
+                  <div className="relative">
+                    <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-muted-foreground">₹</span>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      inputMode="decimal"
+                      className={cn(field, 'pl-7 text-right tabular-nums')}
+                      value={row.value}
+                      disabled={frozen}
+                      aria-label={`${what} rate for one piece`}
+                      onChange={(e) => setCostRow(row.rowKey, { value: e.target.value })}
+                    />
+                  </div>
+                  {!frozen && cardRate !== null && Number(row.value) !== cardRate && (
+                    <div className="mt-0.5 text-right text-[11px] leading-4">
+                      <button
+                        type="button"
+                        className="font-medium text-primary hover:underline"
+                        title={card?.basis === 'PER_DOZEN' ? `The rate card says ${formatRupees(card.rate ?? 0)} a dozen` : 'The rate on the job worker’s rate card'}
+                        onClick={() => setCostRow(row.rowKey, { value: String(cardRate) })}
+                      >
+                        Use rate card {formatRupees(cardRate)}
+                      </button>
+                    </div>
+                  )}
+                </td>
+                <td className="py-2 pl-2 pr-3">
+                  {rowButtons(row.completeOutsource ? null : () => addCostRow('JOB_WORK', row.rowKey), () => removeCostRow(row.rowKey), 'job work row')}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+        {jobWorkRows.length > 0 && (
+          <tfoot>
+            <tr className="bg-primary/5">
+              <td colSpan={2} className="py-3 pl-3 pr-2 text-right text-sm font-medium text-primary">
+                Job work per piece
+              </td>
+              <td className="bom-figure whitespace-nowrap py-3 pl-2 pr-5 text-right text-base font-bold text-primary">{formatRupees(jobWorkCost)}</td>
+              <td />
+            </tr>
+          </tfoot>
+        )}
+      </table>
+    </div>
+  )
+
   const selectedRouting = routings.find((r) => r.id === routingPick)
   const fillAction =
     !frozen && routings.length > 0 ? (
@@ -4886,9 +5204,31 @@ function BomFormWindow({
         {costTable('LABOUR')}
       </Section>
 
-      <Section icon={Truck} title="Job Work">
-        {hint('Processes sent to an outside unit — kaj button, embroidery, washing — at the job worker’s rate for one piece.')}
-        {costTable('JOB_WORK')}
+      <Section icon={Truck} title="Job Work" actions={jobWorkActions}>
+        {hint(
+          'Processes sent to a job worker — kaj button, embroidery, washing — each at the job worker’s rate for one piece. Or Complete outsource: every production stage goes out; our Final QC and Packing stay with us.',
+        )}
+        {jobWorkTable()}
+        {completeRow && (
+          <div className="mt-2 space-y-0.5 rounded-lg border border-border bg-secondary/30 px-3 py-2 text-xs text-muted-foreground" data-outsource-cover>
+            {outsourceCover ? (
+              <>
+                <p>
+                  <span className="font-semibold text-foreground">Goes out:</span>{' '}
+                  {outsourceCover.outside.map((st) => st.name).join(', ') || 'no production stage on this route'}
+                </p>
+                <p>
+                  <span className="font-semibold text-foreground">Stays with us:</span> {outsourceCover.ours.map((st) => st.name).join(', ') || '—'}
+                </p>
+                {!outsourceCover.finalQc && (
+                  <p className="font-medium text-accent">This route has no Final QC stage. Add one after the last production stage, so the garments are checked at our unit before Packing.</p>
+                )}
+              </>
+            ) : (
+              <p>Pick the BOM&rsquo;s route on the first step to see which stages go out. Final QC and Packing stay with us.</p>
+            )}
+          </div>
+        )}
       </Section>
 
       <Section icon={Factory} title="Overheads">
@@ -5625,7 +5965,13 @@ function BomFormWindow({
           onSaved={() => {}}
           onCreated={(row) => {
             setProcesses((list) => [...list.filter((o) => o.id !== row.id), row])
-            setCostRow(addingProcess.rowKey, { name: row.name, ...(row.departmentId ? { departmentId: row.departmentId } : {}) })
+            const target = costRows.find((r) => r.rowKey === addingProcess.rowKey)
+            setCostRow(addingProcess.rowKey, {
+              name: row.name,
+              ...(row.departmentId ? { departmentId: row.departmentId } : {}),
+              // A job work row names its process by id (30 Dec 2026).
+              ...(target?.kind === 'JOB_WORK' ? { operationId: row.id } : {}),
+            })
           }}
           resource="operations"
           fields={processFormFields}

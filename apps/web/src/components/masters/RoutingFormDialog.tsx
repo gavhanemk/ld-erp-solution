@@ -19,7 +19,7 @@ import type { RoutingCopyPlan } from './RoutingCopyDialog'
 import type { CopyNote } from './BomCopyDialog'
 import { fetchEveryPage } from '@/lib/export'
 import { itemShade, type ShadeFields } from '@/lib/items'
-import { garmentKey } from '@ld-erp/shared'
+import { completeOutsourceCover, garmentKey } from '@ld-erp/shared'
 
 /**
  * A routing: the ordered path a garment takes through the factory.
@@ -146,21 +146,24 @@ interface BomLite {
   status: string
   isActive?: boolean
   lines?: Array<{ departmentId?: string | null }>
-  costLines?: Array<{ kind: 'LABOUR' | 'JOB_WORK' | 'OVERHEAD'; departmentId?: string | null }>
+  costLines?: Array<{ kind: 'LABOUR' | 'JOB_WORK' | 'OVERHEAD'; departmentId?: string | null; completeOutsource?: boolean }>
 }
-type BomSteps = { styleId: string; boms: number; departments: string[]; outside: string[] }
+/** `complete`: a BOM's job work is one Complete outsource row (30 Dec 2026): every production stage goes out. */
+type BomSteps = { styleId: string; boms: number; departments: string[]; outside: string[]; complete: boolean }
 /** A style's BOMs (drafts and approved): which processes they name, and which are job work. */
 async function bomStepsOf(styleId: string): Promise<BomSteps> {
   const r = await api.get<Paginated<BomLite>>(`/masters/bom?styleId=${encodeURIComponent(styleId)}&limit=50`)
   const boms = r.data.filter((b) => b.status !== 'OBSOLETE' && b.isActive !== false)
   const departments = new Set<string>()
   const outside = new Set<string>()
+  let complete = false
   for (const b of boms) {
     for (const l of b.lines ?? []) if (l.departmentId) departments.add(l.departmentId)
     // Labour is a step on our floor; job work one done outside. Overheads name no step.
     for (const c of b.costLines ?? []) if (c.departmentId && c.kind !== 'OVERHEAD') (c.kind === 'JOB_WORK' ? outside : departments).add(c.departmentId)
+    if ((b.costLines ?? []).some((c) => c.kind === 'JOB_WORK' && c.completeOutsource)) complete = true
   }
-  return { styleId, boms: boms.length, departments: [...departments], outside: [...outside] }
+  return { styleId, boms: boms.length, departments: [...departments], outside: [...outside], complete }
 }
 /** Which fabrics each style's BOMs use (draft and approved), and those fabrics' names. */
 interface BomFabrics {
@@ -416,7 +419,7 @@ export function RoutingFormDialog({
     let alive = true
     bomStepsOf(styleId)
       .then((b) => alive && setBomSteps(b))
-      .catch(() => alive && setBomSteps({ styleId, boms: 0, departments: [], outside: [] }))
+      .catch(() => alive && setBomSteps({ styleId, boms: 0, departments: [], outside: [], complete: false }))
     return () => {
       alive = false
     }
@@ -539,8 +542,15 @@ export function RoutingFormDialog({
       if (bom?.outside.includes(dept) && o.kind !== 'CUTTING') picked.set(o.id, 'OUTSOURCED')
     }
     const order = (id: string) => (opById.get(id)?.kind === 'CUTTING' ? -1 : (rank.get(id) ?? Infinity))
-    return [...picked.entries()]
-      .sort((a, b) => order(a[0]) - order(b[0]))
+    const sorted = [...picked.entries()].sort((a, b) => order(a[0]) - order(b[0]))
+    // A BOM sent out whole (Complete outsource, 30 Dec 2026): every production stage outside, cutting too; the
+    // QC after the last production stage (our Final QC) and Packing stay ours.
+    if (bom?.complete) {
+      const cover = completeOutsourceCover(sorted.map(([id], i) => ({ id, sequence: i, kind: opById.get(id)?.kind ?? null })))
+      const out = new Set(cover.outside.map((st) => st.id))
+      for (const entry of sorted) if (out.has(entry[0])) entry[1] = 'OUTSOURCED'
+    }
+    return sorted
       .map(([id, execution]) => ({ key: `n${++seq}`, ...defaultsOf(id), execution, ratePerPiece: execution === 'OUTSOURCED' ? num(opById.get(id)?.jobWorkRate) : '' }))
   }
   useEffect(() => {
