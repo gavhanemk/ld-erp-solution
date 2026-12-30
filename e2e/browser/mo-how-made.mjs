@@ -191,7 +191,7 @@ try {
   }
   const washing = (await steps(moId)).find((s) => s.name === 'Washing')
   check(`saved: Washing goes to ${w2.name}`, washing?.jobWorkerId === w2.id, washing)
-  check('…and the order is now Some processes outside, the complete outsource’s job worker cleared', after?.mode === 'SOME_OUTSIDE' && !after.worker && after.rate == null, after)
+  check('…and the order is now Some processes outside, keeping the agreed job worker and rate', after?.mode === 'SOME_OUTSIDE' && after.worker === w1.id && after.rate === 120, after)
 
   // ── The sales order with one MO: Job Work Out opens it on its Job work tab ──
   sd = await openSo(so.soNumber)

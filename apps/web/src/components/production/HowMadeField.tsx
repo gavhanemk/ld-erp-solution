@@ -26,13 +26,19 @@ export interface HowMade {
 
 export const noHowMade: HowMade = { mode: null, jobWorkerId: '', rate: '' }
 
-/** What the save sends: nothing while not chosen, so an older order keeps following its stages. */
+/** Job work rates are costs: asked and shown only to those who may see costs (Masters → costing). */
+const seesCosts = () => can('masters.costing', 'view')
+
+/**
+ * What the save sends: nothing while not chosen, so an older order keeps following its stages. The rate is left out
+ * for someone who may not see costs: the order keeps its own, or a new one takes the BOM's.
+ */
 export const howMadeBody = (h: HowMade) =>
   h.mode
     ? {
         makeMode: h.mode,
         outsourceJobWorkerId: h.mode === 'COMPLETE_OUTSOURCE' ? h.jobWorkerId || null : null,
-        outsourceRate: h.mode === 'COMPLETE_OUTSOURCE' && h.rate !== '' ? Number(h.rate) : null,
+        ...(seesCosts() ? { outsourceRate: h.mode === 'COMPLETE_OUTSOURCE' && h.rate !== '' ? Number(h.rate) : null } : {}),
       }
     : {}
 
@@ -91,7 +97,8 @@ export function HowMadeField({
     if (bomId === undefined) return
     if (!bomId) {
       setPlan(null)
-      if (!touched.current && !live.current.mode) onChange({ mode: preset ?? 'IN_HOUSE', jobWorkerId: '', rate: '' })
+      // No BOM, or one that says nothing of job work: not chosen, so the stages follow the routing as before.
+      if (!touched.current && (live.current.mode ?? null) !== (preset ?? null)) onChange({ mode: preset ?? null, jobWorkerId: '', rate: '' })
       return
     }
     let alive = true
@@ -101,7 +108,7 @@ export function HowMadeField({
         if (!alive) return
         setPlan(r.data)
         if (touched.current) return
-        const mode = r.data.mode && r.data.mode !== 'IN_HOUSE' ? r.data.mode : (preset ?? 'IN_HOUSE')
+        const mode = r.data.mode && r.data.mode !== 'IN_HOUSE' ? r.data.mode : (preset ?? null)
         onChange({ mode, jobWorkerId: mode === 'COMPLETE_OUTSOURCE' ? (r.data.jobWorkerId ?? '') : '', rate: mode === 'COMPLETE_OUTSOURCE' && r.data.rate != null ? String(r.data.rate) : '' })
       })
       .catch(() => alive && setPlan(null))
@@ -168,8 +175,14 @@ export function HowMadeField({
               </option>
             ))}
           </SmartSelect>
-          <StepInput decimals className="form-input h-9 w-28 text-right text-sm tabular-nums" value={value.rate} placeholder="₹ / pc" onValueChange={(x) => pick({ rate: x })} aria-label="Rate for one piece, complete outsource" />
-          <span className="text-muted-foreground text-xs">₹ per piece · our Final QC and Packing stay with us</span>
+          {seesCosts() ? (
+            <>
+              <StepInput decimals className="form-input h-9 w-28 text-right text-sm tabular-nums" value={value.rate} placeholder="₹ / pc" onValueChange={(x) => pick({ rate: x })} aria-label="Rate for one piece, complete outsource" />
+              <span className="text-muted-foreground text-xs">₹ per piece · our Final QC and Packing stay with us</span>
+            </>
+          ) : (
+            <span className="text-muted-foreground text-xs">The rate is the BOM&apos;s · our Final QC and Packing stay with us</span>
+          )}
         </div>
       )}
       <p className="text-muted-foreground flex items-start gap-1.5 text-xs">

@@ -9,7 +9,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { Section } from '@/components/purchase/Section'
 import type { Flow } from './floor/types'
-import { MAKE_MODE_LABEL, makeModeOf, planStages, type JobWorkPlan, type MakeMode } from '@ld-erp/shared'
+import { completeOutsourceCover, MAKE_MODE_LABEL, makeModeOf, planStages, type JobWorkPlan, type MakeMode } from '@ld-erp/shared'
 import { fetchEveryPage } from '@/lib/export'
 
 /**
@@ -90,7 +90,7 @@ type Plan = JobWorkPlan & { jobWorkerName: string | null }
  * A routing's stages under the order's How it's made (job work design Part 2): the same shared rule the server
  * uses when it loads them, so what this window shows is what is saved. An order with no choice keeps the routing's.
  */
-const plannedRows = (rows: Row[], plan: Plan | null): Row[] => {
+const plannedRows = (rows: Row[], plan: Plan | null, unitSupplier: (unitId: string) => string | null | undefined): Row[] => {
   if (!plan?.mode) return rows
   const out = planStages(
     rows.map((r, i) => ({ sequence: i + 1, kind: r.kind, isQcStep: r.isQcStep, name: r.name, operationId: r.operationId, execution: r.execution, jobWorkerId: r.jobWorkerId || null, ratePerPiece: r.ratePerPiece === '' ? null : Number(r.ratePerPiece) })),
@@ -101,8 +101,16 @@ const plannedRows = (rows: Row[], plan: Plan | null): Row[] => {
     execution: out[i].execution,
     jobWorkerId: out[i].jobWorkerId ?? '',
     ratePerPiece: out[i].ratePerPiece == null ? '' : String(out[i].ratePerPiece),
-    workstationId: out[i].execution !== r.execution ? '' : r.workstationId,
+    // The unit kept while it still fits: done where it was, and outside, a unit of the job worker it now goes to.
+    workstationId: unitFits(r.workstationId, out[i].execution === r.execution, out[i].execution, out[i].jobWorkerId, unitSupplier) ? r.workstationId : '',
   }))
+}
+/** A stage's unit against where it is done and by whom: another job worker's unit would send the work astray. */
+const unitFits = (unitId: string, sameExecution: boolean, execution: string, jobWorkerId: string | null | undefined, unitSupplier: (unitId: string) => string | null | undefined) => {
+  if (!unitId) return true
+  if (!sameExecution) return false
+  const owner = unitSupplier(unitId)
+  return !(execution === 'OUTSOURCED' && jobWorkerId && owner && owner !== jobWorkerId)
 }
 /** What the order's stages would become if taken afresh from its routing. */
 interface FromRouting {
@@ -196,6 +204,7 @@ export function StagesDialog({
   const [units, setUnits] = useState<Unit[]>([])
   const [workers, setWorkers] = useState<Array<{ id: string; name: string }>>([])
   const [plan, setPlan] = useState<Plan | null>(null)
+  const [planFailed, setPlanFailed] = useState(false)
   const [more, setMore] = useState<Record<string, boolean>>({})
   const [reason, setReason] = useState('')
   const [saving, setSaving] = useState(false)
@@ -218,15 +227,19 @@ export function StagesDialog({
       loaded ? Promise.resolve(null) : api.get<{ data: RoutingOption[] }>(`/production/routings/for?styleIds=${encodeURIComponent(styleIds.join(','))}`),
       flowMoved ? api.get<{ data: FromRouting }>(`/production/orders/${moId}/route/from-routing`) : Promise.resolve(null),
       // How the order is made, and the job workers to pick from (job work design Part 2).
-      api.get<{ data: Plan }>(`/production/orders/${moId}/job-work-plan`).catch(() => null),
+      api.get<{ data: Plan }>(`/production/orders/${moId}/job-work-plan`).catch(() => 'failed' as const),
       fetchEveryPage<{ id: string; name: string }>((p) => `/masters/suppliers?active=true&isJobWorker=true&limit=200&page=${p}`).catch(() => ({ rows: [] as Array<{ id: string; name: string }> })),
     ])
       .then(([o, w, r, f, pl, jw]) => {
         if (!alive) return
         setOps((o as Paginated<Operation>).data)
-        setUnits((w as Paginated<Unit>).data)
+        const unitList = (w as Paginated<Unit>).data
+        setUnits(unitList)
+        unitsRef.current = unitList
         setWorkers([...jw.rows].sort((a, b) => a.name.localeCompare(b.name)))
-        const thePlan = pl?.data ?? null
+        // Not read: the window would show stages other than those the save makes, so it says so and does not save.
+        if (pl === 'failed') setPlanFailed(true)
+        const thePlan = pl && pl !== 'failed' ? pl.data : null
         setPlan(thePlan)
         planRef.current = thePlan
         if (f) setFresh(f.data)
@@ -236,7 +249,7 @@ export function StagesDialog({
           const best = r.data.find((x) => !x.problem)
           if (best) {
             setRoutingId(best.id)
-            const fromRouting = plannedRows(rowsOfRouting(best), thePlan)
+            const fromRouting = plannedRows(rowsOfRouting(best), thePlan, (id) => unitList.find((u) => u.id === id)?.supplierId)
             setRows(fromRouting)
             setStart(shape(fromRouting))
           }
@@ -248,8 +261,10 @@ export function StagesDialog({
     }
   }, [loaded, styleIds, flowMoved, moId])
 
-  // The order's plan, for a routing picked or read again after it came.
+  // The order's plan and the units, for a routing picked or read again after they came.
   const planRef = useRef<Plan | null>(null)
+  const unitsRef = useRef<Unit[]>([])
+  const unitSupplier = (id: string) => unitsRef.current.find((u) => u.id === id)?.supplierId
   // The latest of what the read-again below compares, without re-binding it on every keystroke.
   const live = useRef({ routings, routingId, rows, start })
   live.current = { routings, routingId, rows, start }
@@ -282,7 +297,7 @@ export function StagesDialog({
       const bestNow = r.data.find((x) => !x.problem)
       const next = bestNow && bestNow.id !== bestBefore ? bestNow : (r.data.find((x) => x.id === before.routingId && !x.problem) ?? bestNow)
       if (!next || stepsKey(next) === stepsKey(old)) return
-      const fromRouting = plannedRows(rowsOfRouting(next), planRef.current)
+      const fromRouting = plannedRows(rowsOfRouting(next), planRef.current, (id) => unitsRef.current.find((u) => u.id === id)?.supplierId)
       const reset = !!old && shape(before.rows) !== before.start
       setRoutingId(next.id)
       setRows(fromRouting)
@@ -323,7 +338,7 @@ export function StagesDialog({
   const pickRouting = (id: string) => {
     setRoutingId(id)
     const r = routings?.find((x) => x.id === id)
-    const fromRouting = r ? plannedRows(rowsOfRouting(r), plan) : []
+    const fromRouting = r ? plannedRows(rowsOfRouting(r), plan, unitSupplier) : []
     setRows(fromRouting)
     setStart(shape(fromRouting))
     setMore({})
@@ -331,7 +346,9 @@ export function StagesDialog({
 
   const set = (key: string, patch: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)))
 
-  const blocker = !rows.length
+  const blocker = planFailed
+    ? 'Could not read how this order is made: close this window and open it again.'
+    : !rows.length
     ? loaded
       ? 'This order has no stages.'
       : 'Pick the routing first.'
@@ -418,6 +435,10 @@ export function StagesDialog({
   const summary = rows.length
     ? `${howMade ? `${MAKE_MODE_LABEL[howMade]} · ` : ''}${rows.length} ${rows.length === 1 ? 'stage' : 'stages'} · ${qcCount} quality ${qcCount === 1 ? 'check' : 'checks'} · ${outsideCount ? `${outsideCount} done outside` : 'all in our factory'}`
     : null
+  // A complete outsource on a route with no Final QC: every stage before Packing goes out, and nothing is checked here.
+  const noFinalQc = howMade === 'COMPLETE_OUTSOURCE' && !completeOutsourceCover(rows.map((r, i) => ({ ...r, sequence: i + 1 }))).finalQc
+  /** Job workers named on its stages, those since switched off included, to show what a stage holds. */
+  const namedWorkers = useMemo(() => new Map((flow?.steps ?? []).flatMap((s) => (s.jobWorker ? [[s.jobWorker.id, s.jobWorker.name] as const] : []))), [flow])
   /** The job worker a stage sent out starts with: the BOM's for its process, or the complete outsource's. */
   const workerFor = (operationId: string) => plan?.rows.find((x) => x.operationId === operationId)?.jobWorkerId ?? (plan?.mode === 'COMPLETE_OUTSOURCE' ? plan.jobWorkerId : null) ?? ''
 
@@ -470,8 +491,19 @@ export function StagesDialog({
   // Done outside: its job worker — a default for Job Work Out, still open after work has gone out (a split).
   const workerBox = (r: Row) =>
     r.execution !== 'OUTSOURCED' ? null : (
-      <SmartSelect className="form-input h-9 w-full min-w-[10rem] text-sm" value={r.jobWorkerId} onChange={(e) => set(r.key, { jobWorkerId: e.target.value })} aria-label={`Job worker for ${r.name}`}>
+      <SmartSelect
+        className="form-input h-9 w-full min-w-[10rem] text-sm"
+        value={r.jobWorkerId}
+        // Another job worker's unit goes with the change: the unit is then picked when sent.
+        onChange={(e) => set(r.key, { jobWorkerId: e.target.value, ...(unitFits(r.workstationId, true, r.execution, e.target.value, (id) => units.find((u) => u.id === id)?.supplierId) ? {} : { workstationId: '' }) })}
+        aria-label={`Job worker for ${r.name}`}
+      >
         <option value="">Job worker — picked when sent</option>
+        {r.jobWorkerId && !workers.some((w) => w.id === r.jobWorkerId) && (
+          <option value={r.jobWorkerId} disabled>
+            {namedWorkers.get(r.jobWorkerId) ?? 'A job worker'} — switched off
+          </option>
+        )}
         {workers.map((w) => (
           <option key={w.id} value={w.id}>
             {w.name}
@@ -613,6 +645,15 @@ export function StagesDialog({
               Routings{loaded ? ', then take its new stages here.' : ' — this window follows when you come back. Here you set each stage’s settings for this order.'}
             </span>
           </p>
+          {noFinalQc && (
+            <p className="warn-text mt-3 flex items-start gap-1.5 text-sm" role="note" data-no-final-qc>
+              <AlertCircle size={14} className="mt-0.5 shrink-0" />
+              <span>
+                This routing has no Final QC, so with a complete outsource every stage before Packing goes to the job worker and nothing is checked by us before packing. Add a
+                Final QC to {routingCode ?? 'the routing'} in Masters → Routings to check the garments when they come back.
+              </span>
+            </p>
+          )}
           {notice && (
             <p className="mt-3 flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-foreground" role="status">
               <RefreshCw size={14} className="mt-0.5 shrink-0 text-emerald-600" />

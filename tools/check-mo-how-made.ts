@@ -73,8 +73,13 @@ async function databaseChecks() {
     return
   }
   const { createMo, createMoSchema, editMo } = await import('../apps/api/src/routes/production.routes')
-  const { applyRouting, editRoute } = await import('../apps/api/src/services/route.service')
-  const { bomJobWorkPlan, howMadeBlock } = await import('../apps/api/src/services/moHowMade.service')
+  const { applyRouting, editRoute, routeFromRouting } = await import('../apps/api/src/services/route.service')
+  const { bomJobWorkPlan, howMadeBlock, unitStillFits } = await import('../apps/api/src/services/moHowMade.service')
+
+  // A stage's unit is kept only while it still fits.
+  check('a unit kept when the stage is done where it was', unitStillFits({ execution: 'OUTSOURCED', unitSupplierId: 'W1' }, { execution: 'OUTSOURCED', jobWorkerId: 'W1' }))
+  check('…cleared when the stage moves between ours and outside', !unitStillFits({ execution: 'IN_HOUSE', unitSupplierId: null }, { execution: 'OUTSOURCED', jobWorkerId: 'W1' }))
+  check('…cleared when it is another job worker’s unit', !unitStillFits({ execution: 'OUTSOURCED', unitSupplierId: 'W2' }, { execution: 'OUTSOURCED', jobWorkerId: 'W1' }))
   const { moJobWork } = await import('../apps/api/src/services/moJobWork.service')
 
   const style = await prisma.style.findUniqueOrThrow({ where: { code: 'LD-SH-2605' }, include: { sizeGroup: { include: { sizes: true } } } })
@@ -139,10 +144,19 @@ async function databaseChecks() {
         // Kaj Button brought in on Set up stages: the order is now Some processes outside.
         const asSent = steps1.map((s) => ({ id: s.id, operationId: s.operationId, departmentId: s.departmentId, execution: s.execution, jobWorkerId: s.jobWorkerId, workstationId: s.workstationId, isQcStep: s.isQcStep, skip: s.skip }))
         await editRoute(tx, mo1.id, { reason: 'Kaj button done here', steps: asSent.map((s) => (s.operationId === kaj.id ? { ...s, execution: 'IN_HOUSE' as const, jobWorkerId: null } : s)) })
-        const after1 = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: mo1.id }, select: { makeMode: true, outsourceJobWorkerId: true } })
-        check('one stage brought in: the order reads Some processes outside', after1.makeMode === 'SOME_OUTSIDE' && !after1.outsourceJobWorkerId, after1)
+        const after1 = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: mo1.id }, select: { makeMode: true, outsourceJobWorkerId: true, outsourceRate: true } })
+        check('one stage brought in: the order reads Some processes outside', after1.makeMode === 'SOME_OUTSIDE', after1)
+        check('…and keeps the agreed job worker and rate', after1.outsourceJobWorkerId === w1.id && Number(after1.outsourceRate) === 120, after1)
         const tab1b = await moJobWork(tx, mo1.id)
         check('…and its Job Work tab shows each outside stage', tab1b.rows.length === 6 && !tab1b.rows.some((r) => r.process === 'Kaj Button'), tab1b.rows.map((r) => r.process))
+
+        // A unit of another job worker's on a stage sent to w1 would send the work to the wrong place.
+        const washing1 = (await tx.mOStep.findFirstOrThrow({ where: { moId: mo1.id, name: 'Washing' }, select: { departmentId: true } })).departmentId
+        const w2Unit = await tx.workstation.create({ data: { code: `ZZ-WS-${stamp}`, name: `ZZ unit ${stamp}`, departmentId: washing1, type: 'JOB_WORK', supplierId: w2.id } })
+        const nowU = await tx.mOStep.findMany({ where: { moId: mo1.id }, orderBy: { sequence: 'asc' }, select: { id: true, name: true, operationId: true, departmentId: true, execution: true, jobWorkerId: true, workstationId: true, isQcStep: true, skip: true } })
+        let refusedU = ''
+        await editRoute(tx, mo1.id, { reason: 'Washing at their unit', steps: nowU.map((s) => (s.name === 'Washing' ? { ...s, workstationId: w2Unit.id } : s)) }).catch((e) => (refusedU = e.code))
+        check('another job worker’s unit on a stage going to w1 is refused', refusedU === 'STEP_UNIT_WORKER', refusedU)
 
         // A job worker newly picked on a stage must be in use.
         await tx.supplier.update({ where: { id: w2.id }, data: { isActive: false } })
@@ -176,6 +190,18 @@ async function databaseChecks() {
         const out4 = await tx.mOStep.count({ where: { moId: mo4.id, execution: 'OUTSOURCED' } })
         check('Our factory: no stage outside', out4 === 0, out4)
 
+        // A complete outsource with no rate typed (a user who cannot see costs): the BOM's rate.
+        const mo5 = await createMo(tx, createMoSchema.parse({ ...base, makeMode: 'COMPLETE_OUTSOURCE', outsourceJobWorkerId: w1.id, lines: [line(whole)] }), user.id)
+        const rate5 = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: mo5.id }, select: { outsourceRate: true } })
+        check('no rate typed: the order takes the BOM’s rate', Number(rate5.outsourceRate) === 120, rate5)
+        // Stages read again from the routing still go where How it's made sends them.
+        await applyRouting(tx, mo5.id, routing.id)
+        await routeFromRouting(tx, mo5.id, { reason: 'Read the routing again' })
+        const steps5 = await tx.mOStep.findMany({ where: { moId: mo5.id, execution: 'OUTSOURCED' }, orderBy: { sequence: 'asc' }, select: { name: true, jobWorkerId: true } })
+        const mode5 = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: mo5.id }, select: { makeMode: true } })
+        check('routing read again: cutting to finishing still go to the job worker', steps5.map((s) => s.name).join(', ') === 'Cutting, Cutting QC, Stitching, Washing, Line QC, Kaj Button, Finishing' && steps5.every((s) => s.jobWorkerId === w1.id), steps5)
+        check('…and the order is still a complete outsource', mode5.makeMode === 'COMPLETE_OUTSOURCE', mode5)
+
         // Something gone out: the choice stays.
         const fresh = await howMadeBlock(tx, mo2.id)
         check('nothing gone out: How it’s made may change', fresh === null, fresh)
@@ -185,6 +211,13 @@ async function databaseChecks() {
         check('work given to a job worker: changing How it’s made is refused', refused === 'HOW_MADE_FIXED', refused)
         const tab2 = await moJobWork(tx, mo2.id)
         const kajRow = tab2.rows.find((r) => r.process === 'Kaj Button')
+        // Once work has gone out, a stage changed one by one does not change How it's made.
+        const steps4 = await tx.mOStep.findMany({ where: { moId: mo4.id }, orderBy: { sequence: 'asc' }, select: { id: true, name: true, operationId: true, departmentId: true, execution: true, jobWorkerId: true, workstationId: true, isQcStep: true, skip: true } })
+        const kaj4 = steps4.find((s) => s.operationId === kaj.id)!
+        await tx.jobWorkOrder.create({ data: { orderNumber: `ZZ-JW4-${stamp}`, moId: mo4.id, stepId: kaj4.id, vendorId: w2.id, operationId: kaj.id, status: 'RELEASED', source: 'FLOOR', createdById: user.id } })
+        await editRoute(tx, mo4.id, { reason: 'Washing outside', steps: steps4.map((s) => (s.name === 'Washing' ? { ...s, execution: 'OUTSOURCED' as const, jobWorkerId: w1.id, workstationId: null } : s)) })
+        const mode4 = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: mo4.id }, select: { makeMode: true } })
+        check('work gone out: a stage sent out later leaves How it’s made as it was', mode4.makeMode === 'IN_HOUSE', mode4)
         check('the Job Work tab puts the floor order on its stage, with its job worker', !!kajRow && kajRow.orders.some((o) => o.id === order.id) && kajRow.jobWorker?.id === w2.id, tab2.rows)
 
         throw ROLLBACK

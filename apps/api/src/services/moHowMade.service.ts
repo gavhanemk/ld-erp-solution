@@ -66,14 +66,16 @@ async function moBomId(db: Db, moId: string) {
 export async function moJobWorkPlan(db: Db, moId: string) {
   const mo = await db.manufacturingOrder.findUniqueOrThrow({
     where: { id: moId },
-    select: { makeMode: true, outsourceRate: true, outsourceJobWorker: { select: { id: true, name: true } } },
+    select: { makeMode: true, outsourceRate: true, outsourceJobWorker: { select: { id: true, name: true, isActive: true, isJobWorker: true } } },
   })
   const bomId = await moBomId(db, moId)
   const bom = bomId ? await bomJobWorkPlan(db, bomId) : null
+  // A job worker since switched off, or no longer marked one, is not put on stages: they are picked when sent.
+  const w = mo.outsourceJobWorker && mo.outsourceJobWorker.isActive && mo.outsourceJobWorker.isJobWorker ? mo.outsourceJobWorker : null
   return {
     mode: mo.makeMode as MakeMode | null,
-    jobWorkerId: mo.outsourceJobWorker?.id ?? null,
-    jobWorkerName: mo.outsourceJobWorker?.name ?? null,
+    jobWorkerId: w?.id ?? null,
+    jobWorkerName: w?.name ?? null,
     rate: num(mo.outsourceRate),
     rows: bom?.rows ?? [],
     bomId,
@@ -87,10 +89,17 @@ async function stagesOf(db: Db, moId: string) {
   const steps = await db.mOStep.findMany({
     where: { moId },
     orderBy: { sequence: 'asc' },
-    select: { id: true, sequence: true, name: true, kind: true, isQcStep: true, operationId: true, execution: true, jobWorkerId: true, ratePerPiece: true },
+    select: { id: true, sequence: true, name: true, kind: true, isQcStep: true, operationId: true, execution: true, jobWorkerId: true, ratePerPiece: true, workstation: { select: { supplierId: true } } },
   })
   return steps.map((s) => ({ ...s, ratePerPiece: num(s.ratePerPiece) }))
 }
+
+/**
+ * A stage's unit, kept only while it still fits: done where it was, and (done outside) a unit of the job worker it
+ * now goes to. A unit of another job worker's would send the work to the wrong place.
+ */
+export const unitStillFits = (was: { execution: string; unitSupplierId: string | null | undefined }, now: { execution: string; jobWorkerId: string | null }) =>
+  now.execution === was.execution && !(now.execution === 'OUTSOURCED' && now.jobWorkerId && was.unitSupplierId && was.unitSupplierId !== now.jobWorkerId)
 
 /**
  * Puts the order's choice on its stages: which go out, and to whom. Nothing when the order has no choice stored
@@ -104,23 +113,30 @@ export async function applyMakePlan(tx: Prisma.TransactionClient, moId: string) 
   for (const [i, s] of steps.entries()) {
     const p = planned[i]
     if (p.execution === s.execution && p.jobWorkerId === s.jobWorkerId && p.ratePerPiece === s.ratePerPiece) continue
-    await tx.mOStep.update({ where: { id: s.id }, data: { execution: p.execution, jobWorkerId: p.jobWorkerId, ratePerPiece: p.ratePerPiece, ...(p.execution !== s.execution ? { workstationId: null } : {}) } })
+    const keepUnit = unitStillFits({ execution: s.execution, unitSupplierId: s.workstation?.supplierId }, p)
+    await tx.mOStep.update({ where: { id: s.id }, data: { execution: p.execution, jobWorkerId: p.jobWorkerId, ratePerPiece: p.ratePerPiece, ...(keepUnit ? {} : { workstationId: null }) } })
   }
 }
 
-/** After the stages were changed one by one: the choice follows them (never taken up to a complete outsource). */
+/**
+ * After the stages were changed one by one: the choice follows them (never taken up to a complete outsource). Not
+ * once work has gone out: how it is made is fixed then, and a stage given to another job worker is a split of the
+ * same order. The complete outsource's job worker and rate are kept, so nothing agreed is lost by the change.
+ */
 export async function syncMakeMode(tx: Prisma.TransactionClient, moId: string) {
   const mo = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: moId }, select: { makeMode: true } })
   if (!mo.makeMode) return
   const steps = await stagesOf(tx, moId)
   const now = makeModeOf(steps, mo.makeMode)
-  if (now !== mo.makeMode) await tx.manufacturingOrder.update({ where: { id: moId }, data: { makeMode: now, ...(now !== 'COMPLETE_OUTSOURCE' ? { outsourceJobWorkerId: null, outsourceRate: null } : {}) } })
+  if (now === mo.makeMode || (await howMadeBlock(tx, moId))) return
+  await tx.manufacturingOrder.update({ where: { id: moId }, data: { makeMode: now } })
 }
 
 /** What has gone out to a job worker on the order: once anything has, how it is made stays as it is. */
 export async function howMadeBlock(db: Db, moId: string) {
   const [challan, order] = await Promise.all([
-    db.jobWorkChallan.findFirst({ where: { OR: [{ moId }, { order: { moId } }], status: { not: 'CANCELLED' } }, select: { challanNumber: true } }),
+    // A challan still waiting for its value to be approved has not left yet.
+    db.jobWorkChallan.findFirst({ where: { OR: [{ moId }, { order: { moId } }], status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] } }, select: { challanNumber: true } }),
     db.jobWorkOrder.findFirst({ where: { moId, status: { notIn: ['DRAFT', 'CANCELLED'] } }, select: { orderNumber: true } }),
   ])
   if (challan) return `${challan.challanNumber} has gone out to a job worker for this order, so how it is made stays as it is.`

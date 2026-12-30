@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { assertOneBrand } from '../lib/brandRules'
-import { isAdmin, requireAnyPermission, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { isAdmin, maySeeCosts, requireAnyPermission, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { moCostSheet } from '../services/moCostSheet.service'
 import { assertNotSavedAlready, createOnce, requestIdOf } from '../lib/onceFor'
 import { dryRun } from '../lib/dryRun'
@@ -125,14 +125,36 @@ const moFields = {
   lines: z.array(moLineSchema).min(1, 'Put at least one line on it'),
 }
 
-/** How it's made, as it is written on the order; nothing when it was left out. */
-async function howMadeData(tx: Prisma.TransactionClient, data: { makeMode?: 'IN_HOUSE' | 'SOME_OUTSIDE' | 'COMPLETE_OUTSOURCE'; outsourceJobWorkerId?: string | null; outsourceRate?: number | null }) {
+/**
+ * How it's made, as it is written on the order; nothing when it was left out. The job worker is checked only when
+ * newly picked, so an order whose job worker was since switched off still saves its other changes. The rate left
+ * out (the form of someone who may not see costs) keeps the order's, or on a new order takes the BOM's (below).
+ */
+async function howMadeData(
+  tx: Prisma.TransactionClient,
+  data: { makeMode?: 'IN_HOUSE' | 'SOME_OUTSIDE' | 'COMPLETE_OUTSOURCE'; outsourceJobWorkerId?: string | null; outsourceRate?: number | null },
+  had?: { makeMode: string | null; outsourceJobWorkerId: string | null; outsourceRate: Prisma.Decimal | null },
+): Promise<{ makeMode?: 'IN_HOUSE' | 'SOME_OUTSIDE' | 'COMPLETE_OUTSOURCE'; outsourceJobWorkerId?: string | null; outsourceRate?: number | null }> {
   if (!data.makeMode) return {}
   const complete = data.makeMode === 'COMPLETE_OUTSOURCE'
   const outsourceJobWorkerId = complete ? (data.outsourceJobWorkerId ?? null) : null
-  await assertJobWorkers(tx, [outsourceJobWorkerId])
-  return { makeMode: data.makeMode, outsourceJobWorkerId, outsourceRate: complete ? (data.outsourceRate ?? null) : null }
+  if (outsourceJobWorkerId !== (had?.outsourceJobWorkerId ?? null)) await assertJobWorkers(tx, [outsourceJobWorkerId])
+  if (!complete) return { makeMode: data.makeMode, outsourceJobWorkerId, outsourceRate: null }
+  if (data.outsourceRate !== undefined) return { makeMode: data.makeMode, outsourceJobWorkerId, outsourceRate: data.outsourceRate }
+  return { makeMode: data.makeMode, outsourceJobWorkerId, ...(had?.makeMode === 'COMPLETE_OUTSOURCE' && had.outsourceRate != null ? { outsourceRate: Number(had.outsourceRate) } : {}) }
 }
+
+/** A complete outsource saved without a rate by someone who may not see it: the BOM's, when the BOM has one. */
+async function bomRateIfLeftOut(tx: Prisma.TransactionClient, moId: string, howMade: Awaited<ReturnType<typeof howMadeData>>) {
+  if (howMade.makeMode !== 'COMPLETE_OUTSOURCE' || 'outsourceRate' in howMade) return
+  const plan = await moJobWorkPlan(tx, moId)
+  const rate = plan.bom?.mode === 'COMPLETE_OUTSOURCE' ? plan.bom.rate : null
+  if (rate != null) await tx.manufacturingOrder.update({ where: { id: moId }, data: { outsourceRate: rate } })
+}
+
+/** Job work rates are costs: shown only to those who may see costs, as a BOM's costing is (masters.costing). */
+const planForViewer = <T extends { rate: number | null; rows: Array<{ rate: number | null }> }>(req: AuthRequest, plan: T): T =>
+  maySeeCosts(req.user) ? plan : { ...plan, rate: null, rows: plan.rows.map((r) => ({ ...r, rate: null })) }
 
 type MoLineInput = z.infer<typeof moLineSchema>
 
@@ -806,16 +828,18 @@ router.post('/orders/:id/undo-cancel', requirePermission(MODULE, 'edit'), async 
  * GET /api/production/orders/job-work-plan?bomId= — what a BOM's costing says about job work, for the New MO form's
  * How it's made (job work design Part 2): its Complete outsource row, its process rows, or none.
  */
-router.get('/orders/job-work-plan', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/orders/job-work-plan', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const bomId = z.string().min(1, 'Say which BOM').parse(req.query.bomId)
-  res.json({ success: true, data: await bomJobWorkPlan(prisma, bomId) })
+  if (!(await prisma.bOM.count({ where: { id: bomId } }))) throw new AppError('BOM not found', 404, 'NOT_FOUND')
+  res.json({ success: true, data: planForViewer(req, await bomJobWorkPlan(prisma, bomId)) })
 })
 
 /** GET /api/production/orders/:id/job-work-plan — the order's choice with its BOM's job work rows, for Set up stages. */
-router.get('/orders/:id/job-work-plan', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/orders/:id/job-work-plan', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const found = await prisma.manufacturingOrder.count({ where: { id: req.params.id } })
   if (!found) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
-  res.json({ success: true, data: await moJobWorkPlan(prisma, req.params.id) })
+  const plan = await moJobWorkPlan(prisma, req.params.id)
+  res.json({ success: true, data: { ...planForViewer(req, plan), bom: plan.bom ? planForViewer(req, plan.bom) : null } })
 })
 
 /**
@@ -831,7 +855,7 @@ router.get('/orders/:id/cost-sheet', requirePermission(MODULE, 'view'), async (r
   res.json({ success: true, data: await moCostSheet(prisma, req.params.id) })
 })
 
-router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   // A BOM approved after the order was made is picked up now.
   await attachLateBoms(prisma, req.params.id)
   const order = await prisma.manufacturingOrder.findUnique({ where: { id: req.params.id }, include: moInclude })
@@ -856,7 +880,9 @@ router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req, res) =>
     howMadeBlock(prisma, order.id),
     prisma.jobWorkOrder.count({ where: { moId: order.id, status: { not: 'CANCELLED' } } }),
   ])
-  res.json({ success: true, data: { ...order, lines, editBlock, detailsBlock, howMadeFixed, jobWorkOrderCount, stage: stages.get(order.id)?.stage ?? order.status } })
+  // The complete outsource's rate is a cost: for those who may see costs (the form then leaves it as it is).
+  const outsourceRate = maySeeCosts(req.user) ? order.outsourceRate : null
+  res.json({ success: true, data: { ...order, outsourceRate, lines, editBlock, detailsBlock, howMadeFixed, jobWorkOrderCount, stage: stages.get(order.id)?.stage ?? order.status } })
 })
 
 /**
@@ -938,6 +964,7 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
       lines: { create },
     },
   })
+  await bomRateIfLeftOut(tx, mo.id, howMade)
   // Its own copy of the routing's steps, checked against the styles it makes.
   if (data.routingId) await applyRouting(tx, mo.id, data.routingId)
   if (data.release) await release(tx, mo.id)
@@ -1158,12 +1185,12 @@ export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.i
     Object.assign(direct, { isJobWork })
   }
   // How it's made: fixed once anything has gone out to a job worker on the order.
-  const howMade = await howMadeData(tx, data)
+  const howMade = await howMadeData(tx, data, before)
   const howMadeChanged =
     'makeMode' in howMade &&
     (howMade.makeMode !== before.makeMode ||
       howMade.outsourceJobWorkerId !== before.outsourceJobWorkerId ||
-      (howMade.outsourceRate ?? null) !== (before.outsourceRate == null ? null : Number(before.outsourceRate)))
+      ('outsourceRate' in howMade && (howMade.outsourceRate ?? null) !== (before.outsourceRate == null ? null : Number(before.outsourceRate))))
   if (howMadeChanged && howMade.makeMode !== before.makeMode) await assertHowMadeOpen(tx, before.id)
   await tx.mOLine.deleteMany({ where: { moId: before.id } })
   await tx.manufacturingOrder.update({
@@ -1180,6 +1207,7 @@ export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.i
       lines: { create },
     },
   })
+  await bomRateIfLeftOut(tx, before.id, howMade)
   // Our tags follow: off for an order now under a customer's brand or job work (refused once its pieces carry them),
   // on for one that has become ours.
   await applyTagRule(tx, before.id, ownBrandOrder(before))

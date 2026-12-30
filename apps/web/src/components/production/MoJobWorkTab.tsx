@@ -62,7 +62,7 @@ const FIGURES: Array<{ key: keyof Pick<JobWorkRow, 'sent' | 'received' | 'toInsp
   { key: 'rejected', label: 'Rejected', hint: 'Failed QC, or damaged when checked' },
   { key: 'returned', label: 'Returned', hint: 'Sent back unworked (leftover)' },
   { key: 'pending', label: 'Pending', hint: 'Still with the job worker' },
-  { key: 'short', label: 'Short', hint: 'Written off as short when settled' },
+  { key: 'short', label: 'Short', hint: 'Their challan says more came back than we counted' },
 ]
 
 export function MoJobWorkTab({
