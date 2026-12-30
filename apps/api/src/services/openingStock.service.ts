@@ -359,6 +359,11 @@ function planPacks(
     if (input.count && input.count !== qtys.length) problems.push(`${ctx.L('packCount')} says ${input.count}, but ${qtys.length} quantities are given.`)
     const bad = qtys.find((q) => !fits(q))
     if (bad !== undefined) problems.push(`A package of ${bad} ${ctx.unit}: ${placesMessage(ctx.places)}`)
+    // A package with nothing in it is not a package (29 Dec 2026: a roll added blank and left that way
+    // would otherwise still add up — zero plus the rest is still the rest — and go through unnoticed).
+    const empty = qtys.filter((q) => !(q > 0)).length
+    if (empty > 0)
+      problems.push(`${empty} of the ${packs(qtys.length, type)} ${empty === 1 ? 'has' : 'have'} no ${ctx.unit}: fill ${empty === 1 ? 'it' : 'them'} in, or remove ${empty === 1 ? 'it' : 'them'}.`)
     return made(qtys, refsFor(qtys.length))
   }
   if (input?.each) {

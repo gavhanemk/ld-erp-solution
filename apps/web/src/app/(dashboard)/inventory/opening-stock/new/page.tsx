@@ -316,7 +316,7 @@ function AddOpeningStock() {
     const lines: EntryLine[] = []
     const refs: Array<{ key: string; label: string; style?: string; colour?: string }> = []
     let value = 0
-    const none = { zeros: [] as Array<{ code: string; location: string; date: string }>, entered: 0, total: 0 }
+    const none = { zeros: [] as Array<{ code: string; location: string; date: string }>, entered: 0, total: 0, rollProblems: [] as string[] }
     if (!draft || !options) return { lines, refs, value, pieces: 0, ...none }
     if (draft.kind === 'RM') {
       const sheetOut = sheetLines(draft.sheet ?? emptySheet(), {
@@ -326,7 +326,7 @@ function AddOpeningStock() {
         storeName: (id) => options.stores.find((x) => x.id === id)?.name ?? '',
         customer: draft.customerId ?? '',
       })
-      return { lines: sheetOut.lines as EntryLine[], refs: sheetOut.refs, value: sheetOut.value, pieces: 0, zeros: sheetOut.zeros, entered: sheetOut.entered, total: sheetOut.total }
+      return { lines: sheetOut.lines as EntryLine[], refs: sheetOut.refs, value: sheetOut.value, pieces: 0, zeros: sheetOut.zeros, entered: sheetOut.entered, total: sheetOut.total, rollProblems: sheetOut.rollProblems }
     }
     // A fixed asset may be at a department: its place is kept as "dept:<id>".
     const storeName = draft.storeId.startsWith('dept:')
@@ -408,6 +408,7 @@ function AddOpeningStock() {
   const review = async () => {
     if (!draft) return
     if (draft.kind !== 'SFG' && !draft.storeId) return setError(draft.kind === 'FA' ? 'Pick where the assets are: a store or a department.' : 'Pick the store the stock is in.')
+    if (built.rollProblems.length) return setError(built.rollProblems.join(' '))
     if (!built.lines.length && !built.zeros.length) {
       return setError(draft.kind === 'RM' ? 'Enter a count on at least one row. A blank row is not counted; type 0 for counted, none found.' : 'Enter pieces for at least one colour and size.')
     }
@@ -506,6 +507,7 @@ function AddOpeningStock() {
   const stepIndex = !kind ? 0 : step === 'enter' ? 1 : step === 'review' ? 2 : 3
   // Whose stock the entry is: a customer's name, or null for our own.
   const customerName = (draft?.kind !== 'FA' && draft?.customerId && options?.customers?.find((c) => c.id === draft.customerId)?.name) || null
+  const statusLabel = STATUSES.find((s) => s.value === draft?.status)?.label ?? draft?.status ?? ''
   const bad = (plan ?? []).filter((r) => r.problems.length).length
 
   return (
@@ -605,11 +607,26 @@ function AddOpeningStock() {
           )}
 
           {step === 'review' && plan && (
-            <ReviewPanel kind={kind} plan={plan} lines={built.lines} bad={bad} problems={problems} value={built.value} pieces={built.pieces} customer={customerName} zeros={built.zeros.length} />
+            <ReviewPanel
+              kind={kind}
+              plan={plan}
+              lines={built.lines}
+              bad={bad}
+              problems={problems}
+              value={built.value}
+              pieces={built.pieces}
+              customer={customerName}
+              zeros={built.zeros.length}
+              date={draft.date}
+              status={statusLabel}
+              notes={draft.notes}
+            />
           )}
 
-          {/* min-w-0: a fieldset is as wide as its widest table by default; this one keeps to the page, and a wide card scrolls inside. */}
-          <fieldset disabled={step === 'review' || busy} className={cn('po-form min-w-0 space-y-3', step === 'review' && 'opacity-60')}>
+          {/* min-w-0: a fieldset is as wide as its widest table by default; this one keeps to the page, and a wide card scrolls inside.
+              Review shows the preview document above instead — not this same form again, disabled. */}
+          {step === 'enter' && (
+          <fieldset disabled={busy} className="po-form min-w-0 space-y-3">
             {/* Where and when, for the whole entry: a section as the New Item form draws one (2 Dec 2026). */}
             <Section icon={ClipboardList} title="Stock details" actions={<span className="text-muted-foreground text-xs">For every line below</span>}>
               <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -712,10 +729,11 @@ function AddOpeningStock() {
               if (kind === 'FG') return <FinishedGoods {...shared} garments={draft.garments} onChange={(garments) => set({ garments })} />
               if (kind === 'SFG') return <SemiFinished {...shared} garments={draft.garments} onChange={(garments) => set({ garments })} />
               if (kind === 'RM')
-                return <CountSheet sheet={draft.sheet ?? emptySheet()} onChange={(sheet) => set({ sheet })} storeId={draft.storeId} noRates={Boolean(customerName)} problems={problems} />
+                return <CountSheet sheet={draft.sheet ?? emptySheet()} onChange={(sheet) => set({ sheet })} storeId={draft.storeId} noRates={Boolean(customerName)} problems={problems} date={draft.date} />
               return <RawMaterials {...shared} asset={kind === 'FA'} materials={draft.materials} onChange={(materials) => set({ materials })} />
             })()}
           </fieldset>
+          )}
 
           {/* The actions, always in reach. */}
           <div className="border-border bg-card/95 sticky bottom-0 z-30 -mx-4 border-t px-4 py-3 backdrop-blur">
@@ -775,7 +793,7 @@ function AddOpeningStock() {
                         </button>
                       </>
                     )}
-                    <button type="button" className="btn-primary h-9" disabled={busy || !mayAdd} onClick={() => void review()}>
+                    <button type="button" className="btn-primary h-9" disabled={busy || !mayAdd} onClick={() => void review()} data-hotkey="save">
                       {busy ? <Loader2 size={15} className="animate-spin" /> : null} Review stock <ArrowRight size={15} />
                     </button>
                   </>
@@ -866,6 +884,9 @@ function ReviewPanel({
   pieces,
   customer = null,
   zeros = 0,
+  date,
+  status,
+  notes,
 }: {
   kind: Kind
   plan: PlanRow[]
@@ -878,6 +899,10 @@ function ReviewPanel({
   customer?: string | null
   /** Stock codes counted as nought (none found): kept on the entry, no stock. */
   zeros?: number
+  /** The entry's own date, status and remarks: shown once, as a document's would be, not re-asked here. */
+  date: string
+  status: string
+  notes: string
 }) {
   if (bad) {
     return (
@@ -939,6 +964,11 @@ function ReviewPanel({
       label="Review"
       bodyClassName="space-y-4"
     >
+      <dl className="border-border bg-secondary/40 flex flex-wrap items-center gap-x-5 gap-y-1 rounded-lg border px-4 py-2.5 text-xs" aria-label="Entry details">
+        <Stat label="Date" value={new Date(date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })} />
+        <Stat label="Status" value={status} />
+        {notes && <Stat label="Remarks" value={notes} />}
+      </dl>
       <Stats label="Review figures">
         <StatTile label="Lines" value={num(plan.length + zeros)} tone="good" />
         <StatTile label={garments ? 'Pieces' : 'Places'} value={garments ? num(pieces) : num(places.length)} />

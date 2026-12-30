@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import ExcelJS from 'exceljs'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
+import { packDefaults } from './stickers.service'
 
 /*
  * Opening Stock as one count sheet (26 Dec 2026, the owner: "Make Opening Stock faster"): the raw materials of the
@@ -29,6 +30,13 @@ export interface CountItem {
   categoryId: string
   category: string
   fabric: boolean
+  /** Whether it is kept in packages at all — its category's own setting, the same rule Purchase GRN and
+      Job Work In already read (Masters → Item Categories → "Kept as labelled packages"). */
+  tracked: boolean
+  packType: string | null
+  packUnit: string | null
+  /** What one full package holds, if the item remembers one from before. */
+  perPack: number | null
   standardRate: number | null
   /** The newest purchase rate per the item's own unit, and when. */
   lastRate: number | null
@@ -79,7 +87,7 @@ export async function countItems(opts: { categoryIds?: string[]; q?: string | nu
     take: q ? 60 : 5000,
   })
   const itemIds = items.map((i) => i.id)
-  const [rates, counted] = await Promise.all([
+  const [rates, counted, packed] = await Promise.all([
     itemIds.length
       ? prisma.$queryRaw<Array<{ itemId: string; rate: number; at: Date }>>`
           SELECT DISTINCT ON (l."itemId") l."itemId", (l."unitRate" / COALESCE(NULLIF(l."uomFactor", 0), 1))::float8 AS rate, p."poDate" AS at
@@ -95,6 +103,7 @@ export async function countItems(opts: { categoryIds?: string[]; q?: string | nu
           distinct: ['itemId', 'warehouseId'],
         })
       : [],
+    itemIds.length ? packDefaults(itemIds) : new Map(),
   ])
   const rateOf = new Map(rates.map((r) => [r.itemId, r]))
   const catOf = new Map(cats.map((c) => [c.id, c]))
@@ -110,6 +119,10 @@ export async function countItems(opts: { categoryIds?: string[]; q?: string | nu
     categoryId: i.categoryId,
     category: i.category?.name ?? '',
     fabric: catOf.get(i.categoryId)?.fabric ?? false,
+    tracked: packed.get(i.id)?.tracked ?? false,
+    packType: packed.get(i.id)?.packType ?? null,
+    packUnit: packed.get(i.id)?.packUnit ?? null,
+    perPack: packed.get(i.id)?.perPack ?? null,
     standardRate: i.standardRate != null ? Number(i.standardRate) : null,
     lastRate: rateOf.has(i.id) ? Math.round(rateOf.get(i.id)!.rate * 100) / 100 : null,
     lastAt: rateOf.get(i.id)?.at ?? null,
