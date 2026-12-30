@@ -2,11 +2,12 @@
 
 import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
-import { AlertCircle, ArrowRight, Loader2, Lock, RefreshCw, Truck } from 'lucide-react'
+import { AlertCircle, ArrowRight, ClipboardList, Loader2, Lock, RefreshCw, Route, Truck } from 'lucide-react'
 import { MAKE_MODE_LABEL, type MakeMode } from '@ld-erp/shared'
 import { api, ApiError } from '@/lib/api'
-import { formatDate } from '@/lib/utils'
+import { formatDate, formatRupees } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
+import { RouteSummary, RouteTable, routeTotals, type RouteRow } from '@/components/production/JobWorkRoute'
 
 /**
  * A manufacturing order's job work, one row per process sent out (or one for a complete outsource),
@@ -24,6 +25,7 @@ interface JobWorkRow {
   process: string
   stages: string[]
   jobWorker: { id: string; name: string } | null
+  rate: number | null
   orders: Array<{ id: string; orderNumber: string; source: 'STORE' | 'FLOOR'; status: string }>
   challans: Array<{ id: string; number: string; date: string }>
   sent: Qty[]
@@ -36,9 +38,25 @@ interface JobWorkRow {
   short: Qty[]
   status: RowStatus
 }
+interface RouteStage {
+  sequence: number
+  name: string
+  kind: string
+  isQc: boolean
+  execution: 'IN_HOUSE' | 'OUTSOURCED'
+  jobWorker: { id: string; name: string } | null
+  rate: number | null
+  role: 'COMPLETE' | 'FINAL_QC' | null
+}
 interface MoJobWork {
   mode: MakeMode | null
+  pieces: number
   rows: JobWorkRow[]
+  route: RouteStage[]
+  routing: { id: string; code: string; name: string } | null
+  routeFrom: 'ORDER' | 'ROUTING' | 'SUGGESTED' | null
+  labour: number | null
+  seesCosts: boolean
 }
 
 const STATUS: Record<RowStatus, { label: string; cls: string }> = {
@@ -98,6 +116,22 @@ export function MoJobWorkTab({
 
   const mode = data?.mode ?? makeMode
   const rows = data?.rows ?? []
+  const costs = !!data?.seesCosts
+  const pieces = data?.pieces ?? 0
+  const completeRow = mode === 'COMPLETE_OUTSOURCE' ? rows.find((r) => r.key.startsWith('complete')) : undefined
+  const routeRows: RouteRow[] = (data?.route ?? []).map((s) => ({
+    key: `${s.sequence}`,
+    sequence: s.sequence,
+    name: s.name,
+    kind: s.kind,
+    isQc: s.isQc,
+    execution: s.execution,
+    role: s.role,
+    jobWorkerName: s.jobWorker?.name ?? null,
+    rate: s.rate,
+  }))
+  const totals = routeTotals(routeRows, mode, completeRow?.rate ?? null)
+  const count = (st: RowStatus[]) => rows.filter((r) => st.includes(r.status)).length
   const hub = (
     <Link href="/inventory/job-work?view=orders" className="btn-secondary h-8 px-3 text-xs">
       Job Work Out <ArrowRight size={13} />
@@ -118,20 +152,33 @@ export function MoJobWorkTab({
           </span>
         }
       >
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
-          <div>
-            <div className="text-muted-foreground text-xs">How it&apos;s made</div>
+        {/* The order's choice and where its job work stands, at a glance. */}
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="border-border bg-secondary/40 rounded-lg border px-3 py-2">
+            <div className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wide">How it&apos;s made</div>
             <div className="text-foreground mt-0.5 flex items-center gap-1.5 font-semibold" data-how-made>
               {mode ? MAKE_MODE_LABEL[mode] : 'As the routing has it'}
               {fixed && <Lock size={12} className="text-muted-foreground" aria-label="Fixed: work has gone out" />}
             </div>
+            <div className="text-muted-foreground truncate text-[11px]">{fixed ? 'Fixed: work has gone out' : 'Can change until work goes out'}</div>
           </div>
-          {mode === 'COMPLETE_OUTSOURCE' && (
-            <div>
-              <div className="text-muted-foreground text-xs">Job worker</div>
-              <div className="text-foreground mt-0.5 font-semibold">{outsourceJobWorker?.name ?? 'Picked when sent'}</div>
+          <div className="border-border bg-secondary/40 rounded-lg border px-3 py-2">
+            <div className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wide">{mode === 'COMPLETE_OUTSOURCE' ? 'Job worker' : 'Outside processes'}</div>
+            <div className="text-foreground mt-0.5 font-semibold">
+              {mode === 'COMPLETE_OUTSOURCE' ? (outsourceJobWorker?.name ?? completeRow?.jobWorker?.name ?? 'Picked when sent') : rows.length ? `${rows.length} process${rows.length === 1 ? '' : 'es'}` : 'None'}
             </div>
-          )}
+            {costs && completeRow?.rate != null && <div className="text-muted-foreground text-[11px] tabular-nums">{formatRupees(completeRow.rate)}/pc for the whole garment</div>}
+          </div>
+          <div className="border-border bg-secondary/40 rounded-lg border px-3 py-2">
+            <div className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wide">Out now</div>
+            <div className="text-foreground mt-0.5 font-semibold tabular-nums">{count(['SENT', 'PART_BACK'])}</div>
+            <div className="text-muted-foreground text-[11px]">{count(['NOT_SENT'])} not sent yet</div>
+          </div>
+          <div className="border-border bg-secondary/40 rounded-lg border px-3 py-2">
+            <div className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wide">Back</div>
+            <div className="text-foreground mt-0.5 font-semibold tabular-nums">{count(['BACK', 'SETTLED'])}</div>
+            <div className="text-muted-foreground text-[11px]">{count(['SETTLED'])} settled</div>
+          </div>
         </div>
 
         {error && (
@@ -148,13 +195,18 @@ export function MoJobWorkTab({
           </p>
         ) : data ? (
           <>
+            <h3 className="text-foreground mt-4 flex items-center gap-1.5 text-sm font-semibold">
+              <ClipboardList size={14} className="text-muted-foreground" /> Orders and challans
+            </h3>
             {/* Flush with the panel's edges, as the other tables in this window are. */}
-            <div className="-mx-4 -mb-3.5 mt-3 hidden overflow-x-auto rounded-b-xl md:block">
+            <div className="-mx-4 -mb-3.5 mt-2 hidden overflow-x-auto rounded-b-xl md:block">
               <table className="w-full text-sm" data-mo-job-work>
                 <thead className="bg-secondary text-muted-foreground text-[11px] uppercase tracking-wide">
                   <tr>
                     <th className="px-4 py-2.5 text-left font-semibold">Process</th>
                     <th className="px-3 py-2.5 text-left font-semibold">Job worker</th>
+                    {costs && <th className="px-3 py-2.5 text-right font-semibold">₹ / pc</th>}
+                    {costs && <th className="px-3 py-2.5 text-right font-semibold" title={`The rate × the order's ${pieces.toLocaleString('en-IN')} pieces`}>Cost</th>}
                     <th className="px-3 py-2.5 text-left font-semibold">Challans</th>
                     {FIGURES.map((f) => (
                       <th key={f.key} className="px-3 py-2.5 text-right font-semibold" title={f.hint}>
@@ -173,6 +225,8 @@ export function MoJobWorkTab({
                         <Orders r={r} />
                       </td>
                       <td className="px-3 py-2">{r.jobWorker?.name ?? <span className="text-muted-foreground">Picked when sent</span>}</td>
+                      {costs && <td className="px-3 py-2 text-right tabular-nums">{r.rate != null ? formatRupees(r.rate) : '—'}</td>}
+                      {costs && <td className="px-3 py-2 text-right font-medium tabular-nums">{r.rate != null && pieces ? formatRupees(r.rate * pieces) : '—'}</td>}
                       <td className="px-3 py-2">
                         <Challans r={r} />
                       </td>
@@ -186,7 +240,7 @@ export function MoJobWorkTab({
                         </td>
                       ))}
                       <td className="px-3 py-2">
-                        <span className={STATUS[r.status].cls}>{STATUS[r.status].label}</span>
+                        <span className={`${STATUS[r.status].cls} whitespace-nowrap`}>{STATUS[r.status].label}</span>
                       </td>
                     </tr>
                   ))}
@@ -195,13 +249,16 @@ export function MoJobWorkTab({
             </div>
 
             {/* On a phone: one card per process, its figures in two columns. */}
-            <ol className="mt-3 space-y-2 md:hidden">
+            <ol className="mt-2 space-y-2 md:hidden">
               {rows.map((r) => (
                 <li key={r.key} className="border-border bg-card rounded-lg border p-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="text-foreground font-semibold">{r.process}</div>
-                      <div className="text-muted-foreground text-xs">{r.jobWorker?.name ?? 'Job worker picked when sent'}</div>
+                      <div className="text-muted-foreground text-xs">
+                        {r.jobWorker?.name ?? 'Job worker picked when sent'}
+                        {costs && r.rate != null && ` · ${formatRupees(r.rate)}/pc`}
+                      </div>
                     </div>
                     <span className={`${STATUS[r.status].cls} shrink-0`}>{STATUS[r.status].label}</span>
                   </div>
@@ -223,6 +280,28 @@ export function MoJobWorkTab({
           </>
         ) : null}
       </Section>
+
+      {/* The whole route: what stays on our floor and what goes out, with pieces and costs. */}
+      {data && routeRows.length > 0 && (
+        <Section icon={Route} title="Route — our floor and job workers">
+          <div className="space-y-3" data-mo-route>
+            <p className="text-muted-foreground text-xs">
+              {data.routeFrom === 'ORDER'
+                ? `The order's own stages${data.routing ? `, from ${data.routing.code}` : ''}.`
+                : `Planned from ${data.routing?.code ?? 'the routing'}${data.routeFrom === 'SUGGESTED' ? ', the routing Set up stages will offer' : ''}: the stages are loaded once material is issued.`}
+            </p>
+            <RouteSummary totals={totals} pieces={pieces} seesCosts={costs} labour={data.labour} />
+            <RouteTable
+              rows={routeRows}
+              pieces={pieces}
+              mode={mode}
+              seesCosts={costs}
+              completeWorkerName={outsourceJobWorker?.name ?? completeRow?.jobWorker?.name ?? null}
+              completeRate={completeRow?.rate ?? null}
+            />
+          </div>
+        </Section>
+      )}
       <p className="text-muted-foreground text-xs">
         Sending, receiving back, QC and settling are done on Inventory → Job Work Out: each job work order above opens there.
       </p>

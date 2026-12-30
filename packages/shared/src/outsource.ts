@@ -67,8 +67,14 @@ export interface JobWorkPlan {
   /** Complete outsource: the one job worker, and the ₹ per piece for the whole garment. */
   jobWorkerId: string | null
   rate: number | null
-  /** Some processes outside: the BOM's job work rows, one per process. */
+  /** Some processes outside: the order's own processes (chosen on the MO form), else the BOM's job work rows. */
   rows: Array<{ operationId: string; jobWorkerId: string | null; rate: number | null }>
+  /**
+   * The rows are the order's own choice (31 Dec 2026): exactly these processes go out, and a stage the routing
+   * itself sends out is brought in when it is not among them. Without it (the BOM's rows) the routing's own outside
+   * stages stay out.
+   */
+  exact?: boolean
 }
 
 export interface PlannedStage {
@@ -89,9 +95,9 @@ type PlanStep = RouteStage & {
  * - Not chosen: each stage as given.
  * - Our factory: every stage here.
  * - Complete outsource: the stages `completeOutsourceCover` sends out go to the one job worker; the rest are ours.
- * - Some processes outside: a stage whose process has a BOM job work row goes out with that row's job worker and
- *   rate (its own rate kept when the row has none); a stage already sent out (the routing's) stays out with its own
- *   job worker; the rest are ours.
+ * - Some processes outside: a stage whose process has a row goes out with that row's job worker and rate (its own
+ *   rate kept when the row has none). With the BOM's rows, a stage already sent out (the routing's) stays out with
+ *   its own job worker; with the order's own (`exact`), only its rows go out. The rest are ours.
  */
 export function planStages<T extends PlanStep>(steps: T[], plan: JobWorkPlan): PlannedStage[] {
   const own = (s: T): PlannedStage => ({ execution: s.execution, jobWorkerId: s.execution === 'OUTSOURCED' ? (s.jobWorkerId ?? null) : null, ratePerPiece: s.ratePerPiece ?? null })
@@ -106,7 +112,7 @@ export function planStages<T extends PlanStep>(steps: T[], plan: JobWorkPlan): P
   return steps.map((s) => {
     const row = rowOf.get(s.operationId)
     if (row) return { execution: 'OUTSOURCED', jobWorkerId: row.jobWorkerId ?? s.jobWorkerId ?? null, ratePerPiece: row.rate ?? s.ratePerPiece ?? null }
-    return s.execution === 'OUTSOURCED' ? own(s) : here(s)
+    return s.execution === 'OUTSOURCED' && !plan.exact ? own(s) : here(s)
   })
 }
 

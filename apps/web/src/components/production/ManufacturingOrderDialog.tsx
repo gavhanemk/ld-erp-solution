@@ -3,7 +3,7 @@
 import { lockBodyScroll } from '@/lib/scrollLock'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertCircle, CheckCircle2, ClipboardList, Factory, FileText, Hash, Info, Loader2, Lock, Save, Tag, UserRound, Wand2, X } from 'lucide-react'
+import { AlertCircle, CheckCircle2, ClipboardList, Factory, FileText, Hash, Info, Loader2, Lock, Save, Split, Tag, UserRound, Wand2, X } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { MasterQuickDialog } from '@/components/masters/MasterQuickDialog'
 import { inHouseBrandFormFields, outsideBrandFormFields } from '@/components/masters/brandFormFields'
@@ -24,7 +24,7 @@ import { newRequestId } from '@/lib/utils'
 import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
 import type { MoSummary } from '@/components/production/MoSummaryCard'
 import { ManufacturingOrderDocument } from '@/components/print/docs/ManufacturingOrderDocument'
-import { HowMadeField, howMadeBody, noHowMade, type HowMade } from '@/components/production/HowMadeField'
+import { HowMadeField, howMadeBody, howMadeProblem, noHowMade, type HowMade } from '@/components/production/HowMadeField'
 import type { MakeMode } from '@ld-erp/shared'
 
 interface Plannable {
@@ -350,6 +350,7 @@ export function ManufacturingOrderDialog({
             mode: mo.data.makeMode ?? null,
             jobWorkerId: mo.data.outsourceJobWorker?.id ?? '',
             rate: mo.data.outsourceRate != null ? String(Number(mo.data.outsourceRate)) : '',
+            rows: null,
           })
         } else if (presetOrder) {
           setSoId(presetOrder)
@@ -486,7 +487,7 @@ export function ManufacturingOrderDialog({
 
   const setLine = (id: string, patch: Partial<Draft[string]>) => setDraft((d) => ({ ...d, [id]: { ...(d[id] ?? { sizes: {}, qty: '' }), ...patch } }))
 
-  const blocker = direct
+  const blocker = howMadeProblem(howMade) ?? (direct
     ? !brandId
       ? 'Pick the brand it is made under.'
       : purpose === 'CUSTOMER' && !customerId
@@ -508,7 +509,7 @@ export function ManufacturingOrderDialog({
           ? 'Put the pieces to make against at least one line.'
           : finish && start && finish < start
             ? 'It cannot finish before it starts.'
-            : null
+            : null)
   // The stages are loaded on the order once its materials have been issued, not here.
   const releaseBlocker = blocker
 
@@ -907,9 +908,6 @@ export function ManufacturingOrderDialog({
                       </label>
                     </Field>
                   )}
-                  <Field label="How it's made" className="sm:col-span-2 lg:col-span-3 xl:col-span-4 2xl:col-span-6">
-                    <HowMadeField value={howMade} onChange={setHowMade} bomId={firstBomId} preset={jobWork ? 'SOME_OUTSIDE' : null} fixed={saved?.howMadeFixed ?? null} />
-                  </Field>
                   <Field label="Notes for the floor" htmlFor="mo-notes" className="sm:col-span-2">
                     <input id="mo-notes" className="form-input" maxLength={1000} value={notes} placeholder="Cutting priority, special checks" onChange={(e) => setNotes(e.target.value)} />
                   </Field>
@@ -1081,6 +1079,20 @@ export function ManufacturingOrderDialog({
                     </table>
                   </div>
                 )}
+              </Section>
+
+              {/* How it's made, after what is made: its stages, job workers, rates and costs come from the style's BOM
+                  and routing (job work design Part 2, 31 Dec 2026). */}
+              <Section icon={Split} title="How it's made">
+                <HowMadeField
+                  value={howMade}
+                  onChange={setHowMade}
+                  bomId={firstBomId}
+                  moId={saved?.id ?? null}
+                  pieces={total}
+                  preset={jobWork ? 'SOME_OUTSIDE' : null}
+                  fixed={saved?.howMadeFixed ?? null}
+                />
               </Section>
 
               {bomView && (

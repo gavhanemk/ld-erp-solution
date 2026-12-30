@@ -59,6 +59,9 @@ function pureChecks() {
   check('two job workers: Some processes outside', makeModeOf(twoWorkers, 'COMPLETE_OUTSOURCE') === 'SOME_OUTSIDE')
   check('none outside: Our factory', makeModeOf(applied(ours), 'SOME_OUTSIDE') === 'IN_HOUSE')
   check('never taken up to Complete by itself', makeModeOf(applied(complete), 'SOME_OUTSIDE') === 'SOME_OUTSIDE')
+  // The order's own choice (31 Dec 2026): exactly its processes go out; the routing's own Washing comes in.
+  const exact = planStages(route, plan({ mode: 'SOME_OUTSIDE', rows: [{ operationId: 'op-Kaj Button', jobWorkerId: 'W2', rate: 5 }], exact: true }))
+  check('the order’s own processes: only Kaj Button goes out, Washing comes in', outNames(route, exact) === 'Kaj Button', outNames(route, exact))
 }
 
 const ROLLBACK = new Error('ROLLBACK')
@@ -201,6 +204,39 @@ async function databaseChecks() {
         const mode5 = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: mo5.id }, select: { makeMode: true } })
         check('routing read again: cutting to finishing still go to the job worker', steps5.map((s) => s.name).join(', ') === 'Cutting, Cutting QC, Stitching, Washing, Line QC, Kaj Button, Finishing' && steps5.every((s) => s.jobWorkerId === w1.id), steps5)
         check('…and the order is still a complete outsource', mode5.makeMode === 'COMPLETE_OUTSOURCE', mode5)
+
+        // Some processes outside, ticked on the order (31 Dec 2026): exactly those go out.
+        const mo6 = await createMo(tx, createMoSchema.parse({ ...base, makeMode: 'SOME_OUTSIDE', outsideProcesses: [{ operationId: kaj.id, jobWorkerId: w1.id, rate: 5 }], lines: [line(kajOnly)] }), user.id)
+        await applyRouting(tx, mo6.id, routing.id)
+        const steps6 = await tx.mOStep.findMany({ where: { moId: mo6.id, execution: 'OUTSOURCED' }, select: { name: true, jobWorkerId: true, ratePerPiece: true } })
+        check('ticked on the order: only Kaj Button goes out, with the job worker and rate typed', steps6.length === 1 && steps6[0].name === 'Kaj Button' && steps6[0].jobWorkerId === w1.id && Number(steps6[0].ratePerPiece) === 5, steps6)
+        // A rate left out (someone who may not see costs): the BOM's.
+        const mo7 = await createMo(tx, createMoSchema.parse({ ...base, makeMode: 'SOME_OUTSIDE', outsideProcesses: [{ operationId: kaj.id, jobWorkerId: w2.id }], lines: [line(kajOnly)] }), user.id)
+        const own7 = await tx.mOOutsideProcess.findMany({ where: { moId: mo7.id }, select: { rate: true, jobWorkerId: true } })
+        check('a process with no rate typed takes the BOM’s job work rate', own7.length === 1 && Number(own7[0].rate) === 4 && own7[0].jobWorkerId === w2.id, own7)
+        refused = ''
+        await createMo(tx, createMoSchema.parse({ ...base, makeMode: 'SOME_OUTSIDE', outsideProcesses: [], lines: [line(kajOnly)] }), user.id).catch((e) => (refused = e.code))
+        check('some processes outside with none ticked is refused', refused === 'OUTSIDE_NONE', refused)
+        // A stage changed in Set up stages: the order's own list follows.
+        const now6 = await tx.mOStep.findMany({ where: { moId: mo6.id }, orderBy: { sequence: 'asc' }, select: { id: true, name: true, operationId: true, departmentId: true, execution: true, jobWorkerId: true, workstationId: true, isQcStep: true, skip: true } })
+        await editRoute(tx, mo6.id, { reason: 'Washing out too', steps: now6.map((s) => (s.name === 'Washing' ? { ...s, execution: 'OUTSOURCED' as const, jobWorkerId: w2.id, workstationId: null } : s)) })
+        const own6 = await tx.mOOutsideProcess.findMany({ where: { moId: mo6.id }, orderBy: { sortOrder: 'asc' }, select: { operation: { select: { name: true } }, jobWorkerId: true } })
+        check('…and Washing sent out in Set up stages joins it', own6.map((r) => r.operation.name).join(', ') === 'Washing, Kaj Button' && own6[0].jobWorkerId === w2.id, own6)
+        // The edit form changing them: the stages follow.
+        await editMo(tx, mo6.id, { ...base, makeMode: 'SOME_OUTSIDE', outsideProcesses: [{ operationId: kaj.id, jobWorkerId: w2.id, rate: 6 }], lines: [line(kajOnly)] } as never)
+        const after6 = await tx.mOStep.findMany({ where: { moId: mo6.id, execution: 'OUTSOURCED' }, select: { name: true, jobWorkerId: true, ratePerPiece: true } })
+        check('the MO form changing them moves the stages', after6.length === 1 && after6[0].name === 'Kaj Button' && after6[0].jobWorkerId === w2.id && Number(after6[0].ratePerPiece) === 6, after6)
+
+        // The Job Work tab's route: before the stages are loaded, planned from the routing.
+        const mo8 = await createMo(tx, createMoSchema.parse({ ...base, makeMode: 'COMPLETE_OUTSOURCE', outsourceJobWorkerId: w1.id, outsourceRate: 120, lines: [line(whole)] }), user.id)
+        const tab8 = await moJobWork(tx, mo8.id)
+        const inBlock = tab8.route.filter((s) => s.role === 'COMPLETE').map((s) => s.name).join(', ')
+        check('the tab’s route, before stages are loaded: cutting to finishing in the job worker’s block', inBlock === 'Cutting, Cutting QC, Stitching, Washing, Line QC, Kaj Button, Finishing', tab8.route)
+        check('…Final QC ours and marked, Packing ours', tab8.route.find((s) => s.role === 'FINAL_QC')?.name === 'Final QC' && tab8.route.find((s) => s.kind === 'PACKING')?.execution === 'IN_HOUSE', tab8.route)
+        check('…the complete outsource row at ₹120 for the order’s 100 pieces', tab8.rows[0]?.rate === 120 && tab8.pieces === 100, { rate: tab8.rows[0]?.rate, pieces: tab8.pieces })
+        const mo9 = await createMo(tx, createMoSchema.parse({ ...base, makeMode: 'SOME_OUTSIDE', outsideProcesses: [{ operationId: kaj.id, jobWorkerId: w2.id, rate: 4 }], lines: [line(kajOnly)] }), user.id)
+        const tab9 = await moJobWork(tx, mo9.id)
+        check('some processes outside, before stages: the tab lists Kaj Button with its job worker and rate, the rest ours', tab9.rows.length === 1 && tab9.rows[0].process === 'Kaj Button' && tab9.rows[0].jobWorker?.id === w2.id && tab9.rows[0].rate === 4 && tab9.route.filter((s) => s.execution === 'OUTSOURCED').length === 1, { rows: tab9.rows, out: tab9.route.filter((s) => s.execution === 'OUTSOURCED') })
 
         // Something gone out: the choice stays.
         const fresh = await howMadeBlock(tx, mo2.id)

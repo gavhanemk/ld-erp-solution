@@ -169,6 +169,29 @@ Both choices can be true at once: the customer's fabric sent to an outside stitc
   received, at QC, accepted, rejected, returned, pending, short, status (Not sent · Sent · Part back · Back · Settled).
   Actions: Job Work Out, Receive, QC, Settle. It reads both the store and floor job work orders for the MO.
 
+### Part 2 additions (owner, 31 Dec 2026)
+
+- **Rates from the BOM.** The MO form fills each outside process's job worker and ₹ per piece from the BOM's job
+  work rows; with no BOM rate, the routing stage's rate, then the process's usual job work rate (Masters →
+  Processes). A complete outsource takes the BOM's one rate.
+- **Some processes outside on the MO form.** The route is shown stage by stage — our floor or outside, job worker,
+  ₹/pc, pieces, cost — with totals for each side (our floor at the routing's rates, or the BOM's labour). The clerk
+  ticks the outside stages here (Final QC and Packing stay ours). Stored on the MO (`MOOutsideProcess`, by process,
+  so it holds whichever routing the stages are later loaded from); exactly those go out. An older order with none
+  stored reads its BOM's rows as before. Changing stages in Set up stages updates the list.
+- **Complete outsource, as garment factories run full-package job work** (my recommendation, built): one block at
+  the job worker — every production stage from cutting to finishing, with the in-process checks (Cutting QC, Line
+  QC) done by the job worker as their own responsibility — costed whole at one ₹ per piece and sent and received as
+  one unit of work; then our **Incoming QC** on receipt against the challan (nothing becomes stock before it); then
+  our own **Final QC** stage on the floor, every piece, never sent out; then **Packing**, which books the garments
+  into finished goods. A routing with no Final QC is warned about. The stored stages stay one per process (so
+  reports and the floor keep working); the screens show the block as one row, and Job Work Out treats the run of
+  outside stages to one job worker as one send and one receipt.
+- **Job Work tab**: an overview (How it's made, job worker and rate, out now, back), the orders and challans with
+  ₹/pc and cost, and the whole route with the same costing as the form — planned from the routing before the stages
+  are loaded.
+- The Item Add form (Masters → Items) is unchanged.
+
 ## Part 3 — Job Work Out challan (in place of the requisition for outside processes)
 
 - **Where.** On the MO's Materials tab (where Raise requisitions is) and on the Job Work tab; from the SO as above.

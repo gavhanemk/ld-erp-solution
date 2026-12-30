@@ -1,8 +1,10 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
-import { makeModeOf, MAKE_MODE_LABEL, type MakeMode } from '@ld-erp/shared'
+import { completeOutsourceCover, makeModeOf, MAKE_MODE_LABEL, planStages, type MakeMode } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
 import { floorOrderFigures, orderLineFigures } from './jobWork/lineFigures.service'
 import type { LineFigures } from './jobWork/figures'
+import { moJobWorkPlan } from './moHowMade.service'
+import { bomLabourPerPiece, routeForMo } from './moRoutePreview.service'
 
 /**
  * An order's job work, as its Job Work tab shows it (job work design Part 2, 30 Dec 2026): one row per outside
@@ -25,6 +27,8 @@ export interface MoJobWorkRow {
   process: string
   stages: string[]
   jobWorker: { id: string; name: string } | null
+  /** ₹ per piece agreed for this work (the order's complete outsource rate, or the stage's); null when not known. */
+  rate: number | null
   orders: Array<{ id: string; orderNumber: string; source: 'STORE' | 'FLOOR'; status: string }>
   challans: Array<{ id: string; number: string; date: Date }>
   sent: Qty[]
@@ -48,15 +52,41 @@ function add(list: Qty[], unit: string, qty: number) {
 }
 const total = (list: Qty[]) => list.reduce((t, q) => t + q.qty, 0)
 
+/** One stage of the order's route, where it is done and at what cost: the Job Work tab's route. */
+export interface MoRouteStage {
+  sequence: number
+  name: string
+  kind: string
+  isQc: boolean
+  execution: 'IN_HOUSE' | 'OUTSOURCED'
+  jobWorker: { id: string; name: string } | null
+  rate: number | null
+  /** COMPLETE: part of the complete outsource · FINAL_QC: our Final QC · null otherwise. */
+  role: 'COMPLETE' | 'FINAL_QC' | null
+}
+
 export async function moJobWork(db: Db, moId: string) {
   const mo = await db.manufacturingOrder.findUnique({
     where: { id: moId },
     select: {
       makeMode: true,
+      totalPlannedQty: true,
+      outsourceRate: true,
       outsourceJobWorker: { select: { id: true, name: true } },
       steps: {
         orderBy: { sequence: 'asc' },
-        select: { id: true, sequence: true, name: true, kind: true, isQcStep: true, operationId: true, execution: true, jobWorkerId: true, jobWorker: { select: { id: true, name: true } } },
+        select: {
+          id: true,
+          sequence: true,
+          name: true,
+          kind: true,
+          isQcStep: true,
+          operationId: true,
+          execution: true,
+          jobWorkerId: true,
+          ratePerPiece: true,
+          jobWorker: { select: { id: true, name: true } },
+        },
       },
     },
   })
@@ -85,7 +115,7 @@ export async function moJobWork(db: Db, moId: string) {
   const mode: MakeMode = (mo.makeMode as MakeMode | null) ?? makeModeOf(mo.steps, null)
   const outside = mo.steps.filter((s) => s.execution === 'OUTSOURCED')
   // The groups: the complete outsource as one, else each outside stage.
-  type Group = { key: string; process: string; stages: string[]; stepIds: Set<string>; operationIds: Set<string>; jobWorker: { id: string; name: string } | null }
+  type Group = { key: string; process: string; stages: string[]; stepIds: Set<string>; operationIds: Set<string>; jobWorker: { id: string; name: string } | null; rate: number | null }
   const groups: Group[] =
     mode === 'COMPLETE_OUTSOURCE'
       ? [
@@ -96,16 +126,25 @@ export async function moJobWork(db: Db, moId: string) {
             stepIds: new Set(outside.map((s) => s.id)),
             operationIds: new Set(outside.map((s) => s.operationId)),
             jobWorker: mo.outsourceJobWorker ?? outside[0]?.jobWorker ?? null,
+            rate: mo.outsourceRate == null ? null : Number(mo.outsourceRate),
           },
         ]
-      : outside.map((s) => ({ key: s.id, process: s.name, stages: [s.name], stepIds: new Set([s.id]), operationIds: new Set([s.operationId]), jobWorker: s.jobWorker }))
+      : outside.map((s) => ({
+          key: s.id,
+          process: s.name,
+          stages: [s.name],
+          stepIds: new Set([s.id]),
+          operationIds: new Set([s.operationId]),
+          jobWorker: s.jobWorker,
+          rate: s.ratePerPiece == null ? null : Number(s.ratePerPiece),
+        }))
   const placed = new Map<Group, typeof orders>()
   for (const o of orders) {
     let g = groups.find((x) => (o.stepId ? x.stepIds.has(o.stepId) : false)) ?? groups.find((x) => !!o.operationId && x.operationIds.has(o.operationId))
     if (!g && mode === 'COMPLETE_OUTSOURCE' && o.source === 'STORE') g = groups[0]
     if (!g) {
       // Job work for this order that no outside stage names: its own row.
-      g = { key: `order-${o.id}`, process: o.operation?.name ?? 'Job work', stages: [], stepIds: new Set(), operationIds: new Set(), jobWorker: o.vendor }
+      g = { key: `order-${o.id}`, process: o.operation?.name ?? 'Job work', stages: [], stepIds: new Set(), operationIds: new Set(), jobWorker: o.vendor, rate: null }
       groups.push(g)
     }
     placed.set(g, [...(placed.get(g) ?? []), o])
@@ -123,6 +162,7 @@ export async function moJobWork(db: Db, moId: string) {
         process: g.process,
         stages: g.stages,
         jobWorker: v ?? null,
+        rate: g.rate,
         orders: its.map((o) => ({ id: o.id, orderNumber: o.orderNumber, source: o.source, status: o.status })),
         challans: its.flatMap((o) => o.challans.map((c) => ({ id: c.id, number: c.challanNumber, date: c.challanDate }))),
         sent: [],
@@ -170,5 +210,78 @@ export async function moJobWork(db: Db, moId: string) {
       rows.push(row)
     }
   }
-  return { mode, rows }
+  const { route, routing, from, labour } = await routeOf(db, moId, mode, mo)
+  // Before the stages are loaded, the plan's outside processes are the rows still to send.
+  if (!mo.steps.length && mode === 'SOME_OUTSIDE') {
+    for (const st of route.filter((x) => x.execution === 'OUTSOURCED')) {
+      if (rows.some((r) => r.process === st.name)) continue
+      rows.push({ ...emptyRow(`plan-${st.sequence}`, st.name, st.jobWorker), rate: st.rate })
+    }
+  }
+  return { mode, pieces: mo.totalPlannedQty ?? 0, rows, route, routing, routeFrom: from, labour }
+}
+
+const emptyRow = (key: string, process: string, jobWorker: { id: string; name: string } | null): MoJobWorkRow => ({
+  key,
+  process,
+  stages: [process],
+  jobWorker,
+  rate: null,
+  orders: [],
+  challans: [],
+  sent: [],
+  received: [],
+  toInspect: [],
+  accepted: [],
+  rejected: [],
+  returned: [],
+  pending: [],
+  short: [],
+  status: 'NOT_SENT',
+})
+
+/**
+ * The order's route as the tab shows it: its own stages once loaded; before, the routing Set up stages will offer,
+ * planned by How it's made — so the clerk sees what goes out and what stays on our floor from the day it is made.
+ */
+async function routeOf(
+  db: Db,
+  moId: string,
+  mode: MakeMode,
+  mo: { outsourceRate: Prisma.Decimal | null; outsourceJobWorker: { id: string; name: string } | null },
+): Promise<{ route: MoRouteStage[]; routing: { id: string; code: string; name: string } | null; from: string | null; labour: number | null }> {
+  const [preview, plan] = await Promise.all([routeForMo(db, moId), moJobWorkPlan(db, moId)])
+  const labour = await bomLabourPerPiece(db, plan.bomId)
+  const stages = preview.stages
+  const planned =
+    preview.from === 'ORDER'
+      ? stages.map((s) => ({ execution: s.execution, jobWorkerId: s.jobWorkerId, ratePerPiece: s.ratePerPiece }))
+      : planStages(
+          stages.map((s) => ({ ...s, ratePerPiece: s.execution === 'OUTSOURCED' ? (s.ratePerPiece ?? s.jobWorkRate) : s.ratePerPiece })),
+          { ...plan, mode: plan.mode ?? null },
+        )
+  const names = new Map<string, string>()
+  for (const s of stages) if (s.jobWorkerId && s.jobWorkerName) names.set(s.jobWorkerId, s.jobWorkerName)
+  for (const r of plan.rows) if (r.jobWorkerId && 'jobWorkerName' in r && r.jobWorkerName) names.set(r.jobWorkerId, r.jobWorkerName as string)
+  if (plan.jobWorkerId && plan.jobWorkerName) names.set(plan.jobWorkerId, plan.jobWorkerName)
+  if (mo.outsourceJobWorker) names.set(mo.outsourceJobWorker.id, mo.outsourceJobWorker.name)
+  const cover = completeOutsourceCover(stages)
+  const coverSet = new Set(cover.outside.map((s) => s.sequence))
+  const route = stages.map((s, i): MoRouteStage => {
+    const p = planned[i]
+    const out = p.execution === 'OUTSOURCED'
+    const complete = mode === 'COMPLETE_OUTSOURCE' && out && coverSet.has(s.sequence)
+    return {
+      sequence: s.sequence,
+      name: s.name,
+      kind: s.kind,
+      isQc: s.isQcStep,
+      execution: p.execution,
+      jobWorker: out && p.jobWorkerId ? { id: p.jobWorkerId, name: names.get(p.jobWorkerId) ?? '' } : null,
+      // The complete outsource is costed whole, at the order's rate; each stage of it has none of its own.
+      rate: complete ? null : p.ratePerPiece,
+      role: complete ? 'COMPLETE' : cover.finalQc?.sequence === s.sequence ? 'FINAL_QC' : null,
+    }
+  })
+  return { route, routing: preview.routing, from: preview.from, labour }
 }

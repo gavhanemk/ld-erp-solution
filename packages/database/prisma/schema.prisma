@@ -2145,6 +2145,7 @@ model Supplier {
   /// Orders sent out whole to this job worker (Complete outsource), and the order stages it does.
   moOutsourced     ManufacturingOrder[] @relation("MOOutsourceJobWorker")
   moSteps          MOStep[]          @relation("MOStepJobWorker")
+  moOutsideProcesses MOOutsideProcess[] @relation("MOOutsideProcessJobWorker")
   ledger           Ledger?
   sampleStages     SampleStage[]     @relation("SampleStageVendor")
   sampleJobWorks   SampleJobWork[]   @relation("SampleJobWorkVendor")
@@ -2318,6 +2319,7 @@ model Operation {
   jobWorkRates      JobWorkRate[]  @relation("JobWorkRates")
   bomLinesAtStage   BOMLine[]      @relation("BomLineStage")
   bomCostLines      BOMCostLine[]  @relation("BomCostLineProcess")
+  moOutsideProcesses MOOutsideProcess[]
 
   @@map("operations")
 }
@@ -5624,6 +5626,9 @@ model ManufacturingOrder {
   outsourceJobWorkerId String?
   outsourceJobWorker   Supplier? @relation("MOOutsourceJobWorker", fields: [outsourceJobWorkerId], references: [id], onDelete: SetNull)
   outsourceRate        Decimal?  @db.Decimal(10, 2)
+  /// Some processes outside: the processes this order sends out, each with its job worker and ₹ per piece, as
+  /// chosen on the MO form (filled from the BOM's job work rows). None stored: the BOM's rows are read instead.
+  outsideProcesses     MOOutsideProcess[]
   plannedStartDate DateTime?
   plannedEndDate   DateTime?
   actualStartDate  DateTime?
@@ -10482,4 +10487,26 @@ model JobWorkScrap {
   @@index([returnLineId])
   @@index([disposal, invoiceDate])
   @@map("job_work_scrap")
+}
+
+/// A process an order sends to a job worker when only some go outside (job work design Part 2, 30 Dec 2026, the
+/// owner: "Prefill job work charges from the BOM wherever available"). Chosen on the MO form, filled from the
+/// BOM's job work rows; the order's stages follow it when they are loaded. Read by process, so it holds whichever
+/// routing the stages come from.
+model MOOutsideProcess {
+  id          String             @id @default(cuid())
+  moId        String
+  mo          ManufacturingOrder @relation(fields: [moId], references: [id], onDelete: Cascade)
+  operationId String
+  operation   Operation          @relation(fields: [operationId], references: [id])
+  /// Who does it: a supplier marked Job worker. Empty: asked when it is sent.
+  jobWorkerId String?
+  jobWorker   Supplier?          @relation("MOOutsideProcessJobWorker", fields: [jobWorkerId], references: [id], onDelete: SetNull)
+  /// ₹ per piece agreed for this process on this order (from the BOM's row, or typed).
+  rate        Decimal?           @db.Decimal(10, 2)
+  sortOrder   Int                @default(0)
+
+  @@unique([moId, operationId])
+  @@index([jobWorkerId])
+  @@map("mo_outside_processes")
 }

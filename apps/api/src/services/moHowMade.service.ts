@@ -66,22 +66,85 @@ async function moBomId(db: Db, moId: string) {
 export async function moJobWorkPlan(db: Db, moId: string) {
   const mo = await db.manufacturingOrder.findUniqueOrThrow({
     where: { id: moId },
-    select: { makeMode: true, outsourceRate: true, outsourceJobWorker: { select: { id: true, name: true, isActive: true, isJobWorker: true } } },
+    select: {
+      makeMode: true,
+      outsourceRate: true,
+      outsourceJobWorker: { select: { id: true, name: true, isActive: true, isJobWorker: true } },
+      outsideProcesses: {
+        orderBy: { sortOrder: 'asc' },
+        select: { operationId: true, rate: true, operation: { select: { name: true } }, jobWorker: { select: { id: true, name: true, isActive: true, isJobWorker: true } } },
+      },
+    },
   })
   const bomId = await moBomId(db, moId)
   const bom = bomId ? await bomJobWorkPlan(db, bomId) : null
   // A job worker since switched off, or no longer marked one, is not put on stages: they are picked when sent.
-  const w = mo.outsourceJobWorker && mo.outsourceJobWorker.isActive && mo.outsourceJobWorker.isJobWorker ? mo.outsourceJobWorker : null
+  const fit = <T extends { isActive: boolean; isJobWorker: boolean }>(x: T | null) => (x && x.isActive && x.isJobWorker ? x : null)
+  const w = fit(mo.outsourceJobWorker)
+  // Some processes outside, chosen on the order: exactly those go out. None stored (an order from before): the BOM's.
+  const own = mo.makeMode === 'SOME_OUTSIDE' && mo.outsideProcesses.length > 0
+  const ownRows = mo.outsideProcesses.map((r) => {
+    const jw = fit(r.jobWorker)
+    return { operationId: r.operationId, process: r.operation.name, jobWorkerId: jw?.id ?? null, jobWorkerName: jw?.name ?? null, rate: num(r.rate) }
+  })
   return {
     mode: mo.makeMode as MakeMode | null,
     jobWorkerId: w?.id ?? null,
     jobWorkerName: w?.name ?? null,
     rate: num(mo.outsourceRate),
-    rows: bom?.rows ?? [],
+    rows: own ? ownRows : (bom?.rows ?? []),
+    exact: own,
     bomId,
     /** What the BOM itself says, for the window to show where the preset came from. */
     bom,
   }
+}
+
+type OutsideRow = { operationId: string; jobWorkerId?: string | null; rate?: number | null }
+
+const sameRows = (a: Array<{ operationId: string; jobWorkerId: string | null; rate: number | null }>, b: typeof a) =>
+  JSON.stringify(a) === JSON.stringify(b)
+
+/**
+ * Writes the processes an order sends out when only some go outside, as the MO form sent them (31 Dec 2026). Left
+ * out (an older form), they stay as they are. Another choice than Some processes outside clears them. A job worker
+ * newly picked must be in use; a rate left out (someone who may not see costs) keeps the order's, else the BOM's.
+ * Once work has gone out a change is refused, as How it's made is fixed then. Says whether anything changed.
+ */
+export async function setOutsideProcesses(tx: Prisma.TransactionClient, moId: string, mode: MakeMode | undefined, sent: OutsideRow[] | undefined) {
+  if (!mode) return false
+  const had = (await tx.mOOutsideProcess.findMany({ where: { moId }, orderBy: { sortOrder: 'asc' }, select: { operationId: true, jobWorkerId: true, rate: true } })).map((r) => ({
+    operationId: r.operationId,
+    jobWorkerId: r.jobWorkerId,
+    rate: num(r.rate),
+  }))
+  let next = had
+  if (mode !== 'SOME_OUTSIDE') next = []
+  else if (sent) {
+    if (!sent.length) throw new AppError('Tick at least one process done outside, or choose Our factory.', 400, 'OUTSIDE_NONE')
+    const ids = sent.map((r) => r.operationId)
+    if (new Set(ids).size !== ids.length) throw new AppError('The same process is ticked twice.', 400, 'OUTSIDE_TWICE')
+    const found = await tx.operation.count({ where: { id: { in: ids } } })
+    if (found !== ids.length) throw new AppError('One of those processes no longer exists. Pick it again.', 400, 'INVALID_OPERATION')
+    const before = new Map(had.map((r) => [r.operationId, r]))
+    await assertJobWorkers(tx, sent.map((r) => (r.jobWorkerId && r.jobWorkerId !== before.get(r.operationId)?.jobWorkerId ? r.jobWorkerId : null)))
+    const bomId = sent.some((r) => r.rate === undefined) ? await moBomId(tx, moId) : null
+    const bomRows = bomId ? (await bomJobWorkPlan(tx, bomId)).rows : []
+    next = sent.map((r) => ({
+      operationId: r.operationId,
+      jobWorkerId: r.jobWorkerId ?? null,
+      rate: r.rate !== undefined ? r.rate : (before.get(r.operationId)?.rate ?? bomRows.find((b) => b.operationId === r.operationId)?.rate ?? null),
+    }))
+  }
+  if (sameRows(had, next)) return false
+  await assertHowMadeOpen(tx, moId)
+  await writeOutsideRows(tx, moId, next)
+  return true
+}
+
+async function writeOutsideRows(tx: Prisma.TransactionClient, moId: string, rows: Array<{ operationId: string; jobWorkerId: string | null; rate: number | null }>) {
+  await tx.mOOutsideProcess.deleteMany({ where: { moId } })
+  if (rows.length) await tx.mOOutsideProcess.createMany({ data: rows.map((r, i) => ({ moId, operationId: r.operationId, jobWorkerId: r.jobWorkerId, rate: r.rate, sortOrder: i })) })
 }
 
 /** The order's stages, as the shared rule reads them. */
@@ -125,11 +188,19 @@ export async function applyMakePlan(tx: Prisma.TransactionClient, moId: string) 
  */
 export async function syncMakeMode(tx: Prisma.TransactionClient, moId: string) {
   const mo = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: moId }, select: { makeMode: true } })
-  if (!mo.makeMode) return
+  if (!mo.makeMode || (await howMadeBlock(tx, moId))) return
   const steps = await stagesOf(tx, moId)
   const now = makeModeOf(steps, mo.makeMode)
-  if (now === mo.makeMode || (await howMadeBlock(tx, moId))) return
-  await tx.manufacturingOrder.update({ where: { id: moId }, data: { makeMode: now } })
+  if (now !== mo.makeMode) await tx.manufacturingOrder.update({ where: { id: moId }, data: { makeMode: now } })
+  // The order's own outside processes follow the stages, so the form and the Job Work tab read what was set here.
+  const rows: Array<{ operationId: string; jobWorkerId: string | null; rate: number | null }> = []
+  if (now === 'SOME_OUTSIDE') {
+    for (const s of steps) {
+      if (s.execution !== 'OUTSOURCED' || rows.some((r) => r.operationId === s.operationId)) continue
+      rows.push({ operationId: s.operationId, jobWorkerId: s.jobWorkerId ?? null, rate: s.ratePerPiece })
+    }
+  }
+  await writeOutsideRows(tx, moId, rows)
 }
 
 /** What has gone out to a job worker on the order: once anything has, how it is made stays as it is. */

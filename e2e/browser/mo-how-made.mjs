@@ -68,6 +68,8 @@ page.on('dialog', (d) => d.accept().catch(() => {}))
 const errors = []
 page.on('pageerror', (e) => errors.push(e.message))
 const shot = async (name) => SHOTS && (await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true }))
+/** One part of a window that scrolls inside itself, whole. */
+const shotOf = async (name, locator) => SHOTS && (await locator.screenshot({ path: `${SHOTS}/${name}.png` }).catch(() => {}))
 const visible = (loc, timeout = 30_000) => loc.first().waitFor({ timeout }).then(() => true, () => false)
 const onScreen = async (loc) => {
   const n = await loc.count()
@@ -138,7 +140,27 @@ try {
   const rateShown = await (await onScreen(page.locator('[aria-label="Rate for one piece, complete outsource"]'))).inputValue().catch(() => '')
   check('…and its rate', Number(rateShown) === 120, rateShown)
   check('…and says what the BOM sends out', await visible(page.getByText(`The BOM sends it out whole to ${w1.name} at ₹120/pc.`)))
+  // The route on the form (31 Dec 2026): the job worker's block, our Incoming QC, Final QC and Packing, with costs.
+  const block = page.locator('[data-route-table] [data-complete-block]')
+  check('the form shows the route: production at the job worker as one block', await visible(block) && (await block.innerText()).includes('Production at the job worker'), await block.innerText().catch(() => ''))
+  check('…then our Incoming QC on receipt', await visible(page.locator('[data-route-table] [data-incoming-qc]')))
+  const finalRow = page.locator('[data-route-table] tr[data-stage="Final QC"]')
+  check('…Final QC and Packing on our floor', (await finalRow.getAttribute('data-where').catch(() => '')) === 'ours' && (await page.locator('[data-route-table] tr[data-stage="Packing"]').getAttribute('data-where').catch(() => '')) === 'ours')
+  check('…and the cost for 20 pieces at ₹120', (await block.innerText().catch(() => '')).includes('2,400.00'), await block.innerText().catch(() => ''))
   await shot('hm2-mo-form-how-made')
+  await shotOf('hm2a-how-made-complete', page.locator('[data-how-made-field]'))
+  // Some processes outside: each stage can be sent out, with its own job worker and rate.
+  await howMade.getByRole('radio', { name: 'Some processes outside' }).click()
+  const stitchWhere = page.getByRole('group', { name: 'Where Stitching is done' })
+  check('Some processes outside: each stage says where it is done', await visible(stitchWhere))
+  await stitchWhere.getByRole('button', { name: 'Outside' }).click()
+  check('…Stitching sent out asks its job worker and rate', await visible(page.locator('[aria-label="Job worker for Stitching"]')) && await visible(page.locator('[aria-label="Rate for one piece, Stitching"]')))
+  check('…and Final QC stays with us', await page.getByRole('group', { name: 'Where Final QC is done' }).getByRole('button', { name: 'Outside' }).isDisabled())
+  await shot('hm2c-mo-form-some-outside')
+  await shotOf('hm2d-how-made-some-outside', page.locator('[data-how-made-field]'))
+  await howMade.getByRole('radio', { name: 'Complete outsource' }).click()
+  const backWorker = await textOf(page.locator('[aria-label="Job worker for the complete outsource"]'))
+  check('back to Complete outsource, the job worker and rate are as they were', backWorker.includes(w1.name) && Number(await page.locator('[aria-label="Rate for one piece, complete outsource"]').inputValue().catch(() => '')) === 120, backWorker)
   await page.getByRole('button', { name: /Save as draft/ }).first().click()
   // The preview first: nothing is saved until Confirm & Save.
   const confirmSave = page.getByRole('button', { name: 'Confirm & Save' })
@@ -154,7 +176,11 @@ try {
   check('…one Complete outsource row, to that job worker, not sent yet', (await visible(firstRow)) && /Complete outsource/.test(await firstRow.innerText()) && (await firstRow.innerText()).includes(w1.name) && /Not sent yet/.test(await firstRow.innerText()), await firstRow.innerText().catch(() => ''))
   check('…and How it’s made says Complete outsource', (await textOf(jwPanel.locator('[data-how-made]'))).startsWith('Complete outsource'))
   check('the order’s steps show a Job work tab', await visible(page.getByRole('tab', { name: /Job work/ })))
+  check('…the row shows ₹120 a piece and its cost', /120\.00/.test(await firstRow.innerText()) && /2,400\.00/.test(await firstRow.innerText()), await firstRow.innerText().catch(() => ''))
+  const tabRoute = jwPanel.locator('[data-mo-route]')
+  check('…and the route, planned before the stages are loaded', await visible(tabRoute) && (await tabRoute.locator('[data-complete-block]').count()) === 1 && (await tabRoute.locator('[data-incoming-qc]').count()) === 1)
   await shot('hm3-mo-job-work-tab')
+  await shotOf('hm3a-job-work-tab', jwPanel)
 
   // ── Its stages from the routing: the production stages go out to the job worker, Final QC and Packing stay ──
   if (!moId) throw new Error('the MO was not saved')
