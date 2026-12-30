@@ -1908,8 +1908,18 @@ model BOMCostLine {
   /// The row worked out to rupees for one piece.
   amount       Decimal      @db.Decimal(10, 2)
   sortOrder    Int          @default(0)
+  /// Job work (30 Dec 2026, the owner): the process sent out, from Masters → Processes. Blank on a complete
+  /// outsource row, and on job work rows typed before (their name says the process).
+  operationId       String?
+  operation         Operation? @relation("BomCostLineProcess", fields: [operationId], references: [id], onDelete: SetNull)
+  /// Job work: who does it, a supplier marked Job worker. Optional: a BOM may be costed before one is chosen.
+  supplierId        String?
+  supplier          Supplier?  @relation("BomCostLineJobWorker", fields: [supplierId], references: [id], onDelete: SetNull)
+  /// Job work: one row for every production stage of the route; our Final QC and Packing stay with us.
+  completeOutsource Boolean    @default(false)
 
   @@index([bomId])
+  @@index([supplierId])
   @@map("bom_cost_lines")
 }
 
@@ -2131,6 +2141,7 @@ model Supplier {
   jobWorkStores    Warehouse[]       @relation("JobWorkerStores")
   jobWorkReturns   JobWorkReturn[]   @relation("JobWorkReturnsFrom")
   jobWorkRates     JobWorkRate[]     @relation("JobWorkRates")
+  bomCostLines     BOMCostLine[]     @relation("BomCostLineJobWorker")
   ledger           Ledger?
   sampleStages     SampleStage[]     @relation("SampleStageVendor")
   sampleJobWorks   SampleJobWork[]   @relation("SampleJobWorkVendor")
@@ -2303,6 +2314,7 @@ model Operation {
   jobWorkOrders     JobWorkOrder[] @relation("JobWorkOrderProcess")
   jobWorkRates      JobWorkRate[]  @relation("JobWorkRates")
   bomLinesAtStage   BOMLine[]      @relation("BomLineStage")
+  bomCostLines      BOMCostLine[]  @relation("BomCostLineProcess")
 
   @@map("operations")
 }

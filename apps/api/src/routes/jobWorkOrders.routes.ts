@@ -283,11 +283,12 @@ router.get('/rate-preview', requirePermission(MODULE, 'view'), async (req: AuthR
  * the rate card (Masters → Job Work Rates): one row per job worker and process
  * with a rate in force today. The pickers on Send out and on the Production
  * Floor's Send on list a process's job workers first (owner, 15 Dec 2026).
- * Floor users read it too, so Job Work or Production view is enough; the rate
+ * Floor users read it too, and the BOM's Job Work costing (30 Dec 2026), so Job
+ * Work, Production or Masters view is enough; the rate
  * shows only to those who see purchase money, and only when the card has one
  * rate for the pair (not one per style or category).
  */
-router.get('/worker-processes', requireAnyPermission([[MODULE, 'view'], ['production', 'view']]), async (req: AuthRequest, res) => {
+router.get('/worker-processes', requireAnyPermission([[MODULE, 'view'], ['production', 'view'], ['masters', 'view']]), async (req: AuthRequest, res) => {
   const now = new Date()
   const cards = await prisma.jobWorkRate.findMany({
     where: {

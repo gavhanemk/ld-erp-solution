@@ -532,8 +532,17 @@ export const bomCostLineSchema = z
     departmentId: z.string().optional().nullable(),
     basis: z.enum(['PER_PIECE', 'PERCENT']).default('PER_PIECE'),
     value: z.number().min(0, 'A cost cannot be negative'),
+    /** Job work (30 Dec 2026): the process sent out, from Masters → Processes. Rows typed before have none. */
+    operationId: z.string().optional().nullable(),
+    /** Job work: the job worker, a supplier marked Job worker. Optional: costed before one is chosen. */
+    supplierId: z.string().optional().nullable(),
+    /** Job work: the one row for every stage but our Final QC and Packing. */
+    completeOutsource: z.boolean().optional().default(false),
   })
   .superRefine((row, ctx) => {
+    if (row.completeOutsource && row.kind !== 'JOB_WORK') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['completeOutsource'], message: 'Only a job work row can be a complete outsource' })
+    }
     if (row.kind !== 'OVERHEAD' && row.basis !== 'PER_PIECE') {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -546,6 +555,25 @@ export const bomCostLineSchema = z
         code: z.ZodIssueCode.custom,
         path: ['value'],
         message: 'An overhead percentage cannot be more than 100',
+      })
+    }
+  })
+
+/**
+ * The costing rows of one BOM. Job work goes out process by process, or all at once as one Complete outsource row —
+ * never both, since a complete outsource already covers every process (30 Dec 2026, the owner).
+ */
+export const bomCostLinesSchema = z
+  .array(bomCostLineSchema)
+  .max(50)
+  .superRefine((rows, ctx) => {
+    const complete = rows.filter((r) => r.kind === 'JOB_WORK' && r.completeOutsource)
+    if (complete.length > 1) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'A BOM has one Complete outsource row at most' })
+    } else if (complete.length === 1 && rows.some((r) => r.kind === 'JOB_WORK' && !r.completeOutsource)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Complete outsource already covers every process. Remove the other job work rows, or the Complete outsource row.',
       })
     }
   })
@@ -606,7 +634,7 @@ export const createBomSchema = z.object({
   notes: optionalText,
   lines: z.array(bomLineSchema).min(1, 'A BOM needs at least one component'),
   /** Labour and overhead. Only someone who may approve masters can send these. */
-  costLines: z.array(bomCostLineSchema).max(50).optional(),
+  costLines: bomCostLinesSchema.optional(),
   isActive,
 })
 
@@ -617,7 +645,7 @@ export const updateBomSchema = z.object({
   notes: optionalText,
   lines: z.array(bomLineSchema).min(1).optional(),
   /** Left out, the BOM keeps the rows it has; sent, they replace them. */
-  costLines: z.array(bomCostLineSchema).max(50).optional(),
+  costLines: bomCostLinesSchema.optional(),
   /**
    * Every colour the BOM is for, the first first (21 Dec 2026, the owner: a
    * draft's colours can change). A draft only: an approved BOM changes on a
