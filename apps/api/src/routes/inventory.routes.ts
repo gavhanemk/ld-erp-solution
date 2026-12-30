@@ -5822,7 +5822,11 @@ async function dispatchJobWorkChallan(
   // Multi-brand phase 5: our own goods go out on one share, and come back on
   // it — the MO's brand when it holds them, else central. Another brand's
   // earmark is never sent for this order.
-  const moBrand = c.moId ? await ownShare(tx, (await tx.manufacturingOrder.findUnique({ where: { id: c.moId }, select: { brandId: true } }))?.brandId) : null
+  const moBrandId = c.moId ? ((await tx.manufacturingOrder.findUnique({ where: { id: c.moId }, select: { brandId: true } }))?.brandId ?? null) : null
+  const moBrand = c.moId ? await ownShare(tx, moBrandId) : null
+  // Sent from an order's own Job Work Out (job work Part 3): its window checked first-in-first-out among the order's
+  // own shares only (its brand's and central, as a requisition does); the send checks the same.
+  const fromMoPlan = !!c.orderId && (await tx.jobWorkOrder.findUnique({ where: { id: c.orderId }, select: { moScope: true } }))?.moScope != null
   for (const line of c.lines) {
     const key = { ownership: line.ownership, ownerCustomerId: line.ownerCustomerId, sizeId: line.sizeId }
     let share: string | null = null
@@ -5913,7 +5917,7 @@ async function dispatchJobWorkChallan(
       // job worker's floor, the next unit takes what the first has finished.
       const fifo = c.fromJobWorkerId
         ? { fifoSkippedId: null, fifoReason: null }
-        : await checkFifo(tx, pkg, by.user, by.fifoReason, unit, whole)
+        : await checkFifo(tx, pkg, by.user, by.fifoReason, unit, whole, fromMoPlan ? (line.ownership === 'OWNED' && moBrandId ? [moBrandId, null] : [null]) : undefined)
       const ref = { referenceType: 'JOB_WORK_CHALLAN', referenceId: c.id, referenceNumber: c.challanNumber }
       const cut = await cutOffForMove(tx, pkg, Number(r.qty), {
         notes: `to ${c.jobWorker.name} on ${c.challanNumber}`,

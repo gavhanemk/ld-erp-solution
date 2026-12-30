@@ -32,6 +32,9 @@ async function main() {
   const { createMo, createMoSchema, raiseRequisitions } = await import('../apps/api/src/routes/production.routes')
   const { applyRouting } = await import('../apps/api/src/services/route.service')
   const out = await import('../apps/api/src/services/moJobWorkOut.service')
+  const { createJobWorkChallan } = await import('../apps/api/src/routes/inventory.routes')
+  const { createJobWorkChallanSchema } = await import('../apps/api/src/schemas/inventory.schemas')
+  const { createOrder, createJobWorkOrderSchema } = await import('../apps/api/src/services/jobWork/order.service')
 
   const style = await prisma.style.findUniqueOrThrow({ where: { code: 'LD-SH-2605' }, include: { sizeGroup: { include: { sizes: true } } } })
   const routing = await prisma.routing.findFirstOrThrow({ where: { code: 'RT-SH-WASH' }, select: { id: true } })
@@ -146,6 +149,25 @@ async function main() {
         const newer = await roll(`PK-${n}2`, denim.id, fabricStore.id, 120, 1)
         const btnRoll = await roll(`PK-${n}3`, button.id, trimStore.id, 200, 5)
         const bagRoll = await roll(`PK-${n}4`, polybag.id, trimStore.id, 50, 5)
+        // Older still: a roll already on another challan, waiting for approval, and a roll another brand holds.
+        // Neither is this order's to take, so first-in-first-out does not make it wait for them.
+        const heldRoll = await roll(`PK-${n}5`, denim.id, fabricStore.id, 30, 20)
+        const jwStore = await tx.warehouse.findFirstOrThrow({ where: { kind: 'JOB_WORK', isActive: true }, select: { id: true } })
+        await tx.jobWorkChallan.create({
+          data: {
+            challanNumber: `ZZ-HOLD-${stamp}`,
+            jobWorkerId: w1.id,
+            process: 'Held for approval',
+            fromWarehouseId: fabricStore.id,
+            toWarehouseId: jwStore.id,
+            status: 'PENDING_APPROVAL',
+            lines: { create: [{ itemId: denim.id, qty: 30, rolls: { create: [{ packageId: heldRoll.id, barcode: heldRoll.code, qty: 30 }] } }] },
+          },
+        })
+        const otherBrand = await tx.brand.findFirstOrThrow({ where: { isActive: true, id: { not: base.brandId } }, select: { id: true } })
+        const theirRoll = await tx.stockPackage.create({
+          data: { code: `PK-${n}6`, itemId: denim.id, warehouseId: fabricStore.id, initialQty: 40, qty: 40, sourceType: 'STOCK', brandId: otherBrand.id, createdAt: new Date(Date.now() - 15 * 86_400_000) },
+        })
         const pB = await out.jobWorkOutPlan(tx, moB.id)
         const dLine = pB.lines.find((l) => l.itemId === denim.id)!
         const bLine = pB.lines.find((l) => l.itemId === button.id)!
@@ -157,7 +179,11 @@ async function main() {
         const sNewer = await scan(newer.code)
         check('scanning the newer roll first asks for the older one', !sNewer.ok && sNewer.problem?.code === 'FIFO_OLDER', sNewer)
         const sOlder = await scan(older.code)
-        check('the older roll goes: all 60 of it', sOlder.ok && sOlder.qty === 60 && sOlder.lineId === dLine.key, sOlder)
+        check('the older roll goes: all 60 of it (an older one on another challan, or another brand’s, is not asked for)', sOlder.ok && sOlder.qty === 60 && sOlder.lineId === dLine.key, sOlder)
+        const sHeld = await scan(heldRoll.code)
+        check('the roll on another challan cannot go on this one too', !sHeld.ok && sHeld.problem?.code === 'ROLL_ON_CHALLAN', sHeld)
+        const sTheirs = await scan(theirRoll.code)
+        check('another brand’s roll is not this order’s to send', !sTheirs.ok && sTheirs.problem?.code === 'OTHER_BRANDS_STOCK', sTheirs)
         const sTwice = await scan(older.code, [{ packageId: older.id, lineId: dLine.key, qty: 60 }])
         check('the same roll twice is refused', !sTwice.ok && sTwice.problem?.code === 'SAME_STICKER_TWICE', sTwice)
         const sNext = await scan(newer.code, [{ packageId: older.id, lineId: dLine.key, qty: 60 }])
@@ -166,8 +192,8 @@ async function main() {
         check('a poly bag (packed here) is not on this challan', !sBag.ok && sBag.problem?.code === 'NOT_ON_CHALLAN', sBag)
         const sNone = await scan('PK-0000000')
         check('a code with no sticker says so', !sNone.ok && sNone.problem?.code === 'NOT_FOUND', sNone)
-        const many = await out.checkSendStickersInOrder(moB.id, { lineId: dLine.key, qty: 150, candidates: [older.id, newer.id], picked: [], lines: linesIn }, user, tx)
-        check('“pick for me”: oldest first, 60 then 90', many.length === 2 && many.every((c) => c.ok) && many[0].qty === 60 && many[1].qty === 90, many)
+        const many = await out.checkSendStickersInOrder(moB.id, { lineId: dLine.key, qty: 150, candidates: [heldRoll.id, older.id, newer.id], picked: [], lines: linesIn }, user, tx)
+        check('“pick for me”: the roll on another challan passed over, then oldest first, 60 then 90', many.length === 2 && many.every((c) => c.ok) && many[0].packageId === older.id && many[0].qty === 60 && many[1].qty === 90, many)
 
         refused = ''
         await out.sendJobWorkOut(tx, moB.id, out.sendJobWorkOutSchema.parse({ target: 'complete', jobWorkerId: w1.id, lines: [{ lineId: dLine.key, warehouseId: fabricStore.id, issueQty: 150 }] }), user).catch((e) => (refused = codeOf(e)))
@@ -204,7 +230,7 @@ async function main() {
           }),
           user,
         )
-        check('complete outsource sent: one challan per store (fabric godown, trims store)', sentB.challans.length === 2, sentB.challans)
+        check('complete outsource sent: one challan per store (fabric godown, trims store), the send’s own first-in-first-out agreeing', sentB.challans.length === 2, sentB.challans)
         const orderB = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: sentB.id }, select: { moScope: true, vendorId: true, rate: true, rateBasis: true } })
         check('…on a complete outsource order to w1 at ₹120 a piece', orderB.moScope === 'COMPLETE' && orderB.vendorId === w1.id && Number(orderB.rate) === 120 && orderB.rateBasis === 'PER_PIECE', orderB)
         const rolls = await tx.jobWorkChallanRoll.findMany({ where: { line: { challanId: { in: sentB.challans.map((c) => c.id) } } }, select: { packageId: true, qty: true } })
@@ -220,6 +246,55 @@ async function main() {
         check('scanned again, it is at the job worker’s, not in our store', !again.ok && ['NOT_IN_OUR_STORE', 'NOTHING_OWED'].includes(again.problem?.code ?? ''), again)
         const offB = await out.outsideMaterials(tx, moB.id)
         check('the complete outsource keeps denim, buttons and thread off its requisitions', offB.size === 3, [...offB.keys()])
+
+        // ── Asked for, and sent from the hub, while Kaj Button was still done here; then it went outside ──
+        const moE = await createMo(tx, createMoSchema.parse({ ...base, makeMode: 'IN_HOUSE', lines: [line] }), admin.id)
+        await applyRouting(tx, moE.id, routing.id)
+        await release(moE.id)
+        await raiseRequisitions(tx, moE.id, { lines: [{ itemId: button.id, processId: kaj.id, warehouseId: trimStore.id, qty: 300 }] }, admin.id)
+        const hub = await createOrder(tx, createJobWorkOrderSchema.parse({ jobWorkerId: w2.id, operationId: kaj.id, moId: moE.id, mode: 'SAME_ITEM', release: true, lines: [{ inputItemId: button.id, plannedQty: 100 }] }), admin.id)
+        await createJobWorkChallan(tx, createJobWorkChallanSchema.parse({ jobWorkerId: w2.id, orderId: hub.id, fromWarehouseId: trimStore.id, moId: moE.id, eWayBillNo: EWAY, lines: [{ itemId: button.id, qty: 100 }] }), admin.id, user)
+        await tx.mOStep.updateMany({ where: { moId: moE.id, operationId: kaj.id }, data: { execution: 'OUTSOURCED', jobWorkerId: w2.id } })
+        await tx.manufacturingOrder.update({ where: { id: moE.id }, data: { makeMode: 'SOME_OUTSIDE' } })
+        const pE = await out.jobWorkOutPlan(tx, moE.id)
+        const eLine = pE.lines.find((l) => l.itemId === button.id)
+        check('the hub’s 100 count as sent, the requisition’s 300 as asked: 400 still to send of 800', !!eLine && eLine.sent === 100 && eLine.onRequisitions === 300 && eLine.owed === 400, pE.lines)
+        check('…and the window shows 400 already gone', pE.view?.lines.find((l) => l.id === eLine?.key)?.issuedQty === 400, pE.view?.lines)
+        refused = ''
+        await out.sendJobWorkOut(tx, moE.id, out.sendJobWorkOutSchema.parse({ target: pE.target!.key, jobWorkerId: w2.id, eWayBillNo: EWAY, lines: [{ lineId: eLine!.key, warehouseId: trimStore.id, issueQty: 401 }] }), user).catch((e) => (refused = codeOf(e)))
+        check('…so 401 is more than the order needs', refused === 'MORE_THAN_NEEDED', refused)
+
+        // ── One material for two processes: buttons for Kaj Button (outside) and for stitching (here) ──
+        const color2 = `ZZ Mix ${stamp}`
+        await tx.style.update({ where: { id: style.id }, data: { colors: { push: color2 } } })
+        await tx.item.create({
+          data: { code: `ZZ-FG2-${stamp}`, name: `Test ${color2}`, type: 'FINISHED_GOOD', categoryId: fgTemplate.categoryId, uomId: fgTemplate.uomId, styleId: style.id, color: color2, standardRate: 300, hsnCode: fgTemplate.hsnCode ?? '6205', taxRateId: fgTemplate.taxRateId },
+        })
+        const [kajDept, stiDept] = await Promise.all(['OP-KAJ', 'OP-STI'].map(async (code) => (await tx.operation.findFirstOrThrow({ where: { code }, select: { departmentId: true } })).departmentId!))
+        await tx.bOM.create({
+          data: {
+            styleId: style.id,
+            color: color2,
+            version: '1.0',
+            status: 'APPROVED',
+            approvedAt: new Date(),
+            lines: { create: [comp(denim.id, 1.5, 0), { ...comp(button.id, 8, 1), departmentId: kajDept }, { ...comp(button.id, 4, 2), departmentId: stiDept }] },
+          },
+        })
+        const line2 = { styleId: style.id, color: color2, ...(size ? { sizes: [{ sizeId: size.id, qty: 100 }] } : { qty: 100 }) }
+        const moF = await createMo(tx, createMoSchema.parse({ ...base, makeMode: 'SOME_OUTSIDE', outsideProcesses: [{ operationId: kaj.id, jobWorkerId: w2.id, rate: 4 }], lines: [line2] }), admin.id)
+        await applyRouting(tx, moF.id, routing.id)
+        await release(moF.id)
+        const stiOp = (await tx.operation.findFirstOrThrow({ where: { code: 'OP-STI' }, select: { id: true } })).id
+        refused = ''
+        await raiseRequisitions(tx, moF.id, { lines: [{ itemId: button.id, processId: stiOp, warehouseId: trimStore.id, qty: 500 }] }, admin.id).catch((e) => (refused = codeOf(e)))
+        check('buttons for both: a requisition for more than stitching’s 400 is refused, the rest goes on the Job Work Out', refused === 'GOES_ON_JOB_WORK', refused)
+        refused = ''
+        await raiseRequisitions(tx, moF.id, { lines: [{ itemId: button.id, processId: stiOp, warehouseId: trimStore.id, qty: 400 }] }, admin.id).catch((e) => (refused = codeOf(e)))
+        check('…stitching’s own 400 is asked for as before', refused === '', refused)
+        const pF = await out.jobWorkOutPlan(tx, moF.id)
+        const fLine = pF.lines.find((l) => l.itemId === button.id)
+        check('…and Kaj Button’s 800 are all still to send: stitching’s requisition is not theirs', !!fLine && fLine.required === 800 && fLine.onRequisitions === 0 && fLine.owed === 800, pF.lines)
 
         // Our factory: nothing goes out.
         const moC = await createMo(tx, createMoSchema.parse({ ...base, makeMode: 'IN_HOUSE', lines: [line] }), admin.id)

@@ -2267,7 +2267,18 @@ export async function raiseRequisitions(tx: Prisma.TransactionClient, moId: stri
     if (rows.every((r) => r.notNeeded)) {
       throw new AppError(`${rows[0].item.name.trim()} is marked not needed on ${mo.moNumber}. Mark it needed again on the order's Materials first.`, 409, 'NOT_NEEDED')
     }
-    const left = Math.round(rows.reduce((s, r) => s + r.toRequest, 0) * 1000) / 1000
+    // A material shared with an outside process: only the in-house share of it is asked for here (Part 3).
+    const ours = rows.filter((r) => !outside.has(outsideKey(r)))
+    const left = Math.round(ours.reduce((s, r) => s + r.toRequest, 0) * 1000) / 1000
+    const away = rows.find((r) => outside.has(outsideKey(r)) && !r.notNeeded)
+    if (away && qty > left + 1e-9) {
+      const t = outside.get(outsideKey(away))!
+      throw new AppError(
+        `${rows[0].item.name.trim()}: only ${left} ${rows[0].item.uom ?? ''} is for the work done here on ${mo.moNumber}. The rest is for ${t.process}, done outside: it goes to ${t.jobWorker?.name ?? 'the job worker'} on a Job Work Out challan from the order's Job Work tab.`,
+        409,
+        'GOES_ON_JOB_WORK',
+      )
+    }
     if (qty > left + 1e-9) {
       // Named with its design and colour: two fabrics of one name can be on the same plan.
       const shade = itemShadeText(rows[0].item)

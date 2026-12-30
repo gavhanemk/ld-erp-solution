@@ -5,6 +5,7 @@ import { AppError } from '../middleware/errorHandler'
 import type { AuthRequest } from '../middleware/auth'
 import { dryRun } from '../lib/dryRun'
 import { ITEM_SHADE } from '../lib/fabric'
+import { lockRowNoKey } from '../lib/lockRow'
 import { createJobWorkChallan, rollsOnChallans } from '../routes/inventory.routes'
 import { createJobWorkChallanSchema } from '../schemas/inventory.schemas'
 import { cleanEWayNo, eWayFor } from './jobWork/eway'
@@ -86,7 +87,10 @@ interface OutLine {
   ownership: 'OWNED' | 'CUSTOMER_OWNED'
   ownerCustomerId: string | null
   required: number
+  /** Gone already on a Job Work Out challan: this window's, or the hub's for this order and process. */
   sent: number
+  /** Asked for on the order's requisitions before it went outside (an open one at what it asks, a closed one at what it issued). */
+  onRequisitions: number
   owed: number
 }
 
@@ -99,6 +103,18 @@ const ordersOf = (moId: string, t: JobWorkOutTarget): Prisma.JobWorkOrderWhereIn
   moScope: t.complete ? 'COMPLETE' : 'PROCESS',
   ...(t.complete ? {} : { operationId: t.operationId }),
   status: { not: 'CANCELLED' },
+})
+
+/**
+ * Every order whose challans have sent a target's materials already: the window's own, and any the hub made by hand
+ * for this order and process (no Job Work Out scope), so nothing goes twice whichever screen sent it. For the
+ * complete outsource, every store order of this order.
+ */
+const sentOrdersOf = (moId: string, t: JobWorkOutTarget): Prisma.JobWorkOrderWhereInput => ({
+  moId,
+  source: 'STORE',
+  status: { not: 'CANCELLED' },
+  ...(t.complete ? {} : { operationId: t.operationId, OR: [{ moScope: 'PROCESS' }, { moScope: null }] }),
 })
 
 /**
@@ -152,10 +168,10 @@ export async function outsideSent(db: Db, moId: string, targets: JobWorkOutTarge
 }
 export const sentKey = (targetKey: string, r: { item: { id: string }; ownership: string; ownerCustomerId: string | null }) => `${targetKey}#${keyOf(r.item.id, r.ownership, r.ownerCustomerId)}`
 
-/** Already sent for a target: the challan lines on its orders, not cancelled, by item and owner. */
+/** Already sent for a target: the challan lines on its orders and the hub's for it, not cancelled, by item and owner. */
 async function sentFor(db: Db, moId: string, t: JobWorkOutTarget) {
   const lines = await db.jobWorkChallanLine.findMany({
-    where: { challan: { status: { not: 'CANCELLED' }, order: ordersOf(moId, t) } },
+    where: { challan: { status: { not: 'CANCELLED' }, order: sentOrdersOf(moId, t) } },
     select: { itemId: true, ownership: true, ownerCustomerId: true, qty: true },
   })
   const by = new Map<string, number>()
@@ -185,16 +201,18 @@ export async function jobWorkOutPlan(db: Db, moId: string, targetKey?: string | 
   for (const r of rows) {
     const k = keyOf(r.item.id, r.ownership, r.ownerCustomerId)
     const g = grouped.get(k) ?? {
-      line: { key: k, itemId: r.item.id, ownership: r.ownership, ownerCustomerId: r.ownerCustomerId, required: 0, sent: sent.get(k) ?? 0, owed: 0 },
+      line: { key: k, itemId: r.item.id, ownership: r.ownership, ownerCustomerId: r.ownerCustomerId, required: 0, sent: sent.get(k) ?? 0, onRequisitions: 0, owed: 0 },
       stores: r.stores,
       defaultStoreId: r.defaultStoreId,
       styles: new Set<string>(),
     }
     g.line.required = round3(g.line.required + r.required + r.extra)
+    g.line.onRequisitions = round3(g.line.onRequisitions + r.requested)
     if (r.styleCode) g.styles.add(r.styleCode)
     grouped.set(k, g)
   }
-  for (const g of grouped.values()) g.line.owed = round3(Math.max(0, g.line.required - g.line.sent))
+  // Asked for on a requisition already (before the process went outside): the store issues that, so it is not sent too.
+  for (const g of grouped.values()) g.line.owed = round3(Math.max(0, g.line.required - g.line.sent - g.line.onRequisitions))
   const lines = [...grouped.values()].map((g) => g.line)
   const itemIds = [...new Set(lines.map((l) => l.itemId))]
   const [items, packs, stickered, rule] = await Promise.all([
@@ -248,7 +266,7 @@ export async function jobWorkOutPlan(db: Db, moId: string, targetKey?: string | 
       return {
         id: g.line.key,
         requestedQty: g.line.required,
-        issuedQty: g.line.sent,
+        issuedQty: round3(g.line.sent + g.line.onRequisitions),
         purpose: null,
         styleNo: [...g.styles].join(', ') || null,
         ownership: g.line.ownership,
@@ -258,7 +276,7 @@ export async function jobWorkOutPlan(db: Db, moId: string, targetKey?: string | 
       }
     }),
     data: {
-      lines: lines.map((l) => ({ id: l.key, requestedQty: l.required, issuedQty: l.sent, purchaseQty: null, fulfilment: 'PENDING' })),
+      lines: lines.map((l) => ({ id: l.key, requestedQty: l.required, issuedQty: round3(l.sent + l.onRequisitions), purchaseQty: null, fulfilment: 'PENDING' })),
       bought: [],
       events: [],
       reservations: [],
@@ -333,7 +351,22 @@ async function assertSends(
   if (onOther) throw new AppError(`${pkg.code} is already on ${onOther}, waiting to go. It cannot go on a second challan.`, 409, 'ROLL_ON_CHALLAN')
   const usable = usableShares(want.ownership, ctx.moBrandId)
   await assertShare(tx, pkg, usable, `${ctx.moNumber}'s to send`)
-  return checkFifo(tx, pkg, ctx.user, ctx.fifoReason, pkg.item.uom?.symbol ?? '', ctx.exclude, usable)
+  // Rolls already on another challan, waiting to go, are spoken for: first in first out does not ask this one to wait
+  // for them (as the challan's own dispatch counts them).
+  const older = await tx.stockPackage.findMany({
+    where: {
+      itemId: pkg.itemId,
+      warehouseId: pkg.warehouseId,
+      ownership: pkg.ownership,
+      ownerCustomerId: pkg.ownerCustomerId,
+      status: 'IN_STOCK',
+      createdAt: { lte: pkg.createdAt },
+      id: { notIn: [pkg.id, ...ctx.exclude] },
+    },
+    select: { id: true, warehouseId: true },
+  })
+  const spoken = [...(await rollsOnChallans(tx, older)).keys()]
+  return checkFifo(tx, pkg, ctx.user, ctx.fifoReason, pkg.item.uom?.symbol ?? '', [...ctx.exclude, ...spoken], usable)
 }
 
 async function moFor(db: Db, moId: string) {
@@ -405,10 +438,14 @@ export async function checkSendStickersInOrder(moId: string, input: z.infer<type
     let left = round3(Math.min(input.qty, line.owed - onList))
     const taken = new Set(input.picked.map((p) => p.packageId))
     const out: StickerCheck[] = []
+    const select = { id: true, code: true, qty: true, warehouseId: true, item: { select: { name: true, uom: { select: { symbol: true } } } }, warehouse: { select: { name: true } } } as const
+    const found = new Map((await tx.stockPackage.findMany({ where: { id: { in: input.candidates } }, select })).map((p) => [p.id, p]))
+    // A roll already on another challan, waiting to go, is not this one's to take: the next one is.
+    const spoken = await rollsOnChallans(tx, [...found.values()].map((p) => ({ id: p.id, warehouseId: p.warehouseId })))
     for (const id of input.candidates) {
       if (left <= 0.0005) break
-      if (taken.has(id)) continue
-      const pkg = await tx.stockPackage.findUnique({ where: { id }, select: { id: true, code: true, qty: true, item: { select: { name: true, uom: { select: { symbol: true } } } }, warehouse: { select: { name: true } } } })
+      if (taken.has(id) || spoken.has(id)) continue
+      const pkg = found.get(id)
       if (!pkg) continue
       const qty = round3(Math.min(left, Number(pkg.qty)))
       if (!(qty > 0)) continue
@@ -526,6 +563,8 @@ async function orderFor(tx: Prisma.TransactionClient, mo: Awaited<ReturnType<typ
  * it leaves from. Inside the caller's transaction: one refusal leaves nothing sent.
  */
 export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string, body: SendJobWorkOut, user: NonNullable<User>) {
+  // Two sends of one order at once (two people, two tabs): the second waits here, then reads what the first sent.
+  await lockRowNoKey(tx, 'manufacturingOrder', moId)
   const mo = await moFor(tx, moId)
   if (mo.status === 'DRAFT') throw new AppError(`Release ${mo.moNumber} before sending anything out for it.`, 409, 'NOT_RELEASED')
   if (mo.status === 'CLOSED' || mo.status === 'COMPLETED') throw new AppError(`${mo.moNumber} is ${mo.status.toLowerCase()}, so nothing more goes out for it.`, 409, 'NOT_OPEN')
