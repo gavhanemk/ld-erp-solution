@@ -349,4 +349,10 @@ Calls made while building, for the owner to check:
 - **MO steps (31 Dec).** Job work is the third step. A complete outsource reads Order → Materials → Job Work Out → At job
   worker → Back & QC → Final QC & packing → Packed & dispatch. Only what goes out and comes back is tracked, not the job
   worker's own production. Stages still need setting up before the garments come back, for our Final QC and Packing.
-- **Not done.** The floor's Send on window does not yet list the BOM materials owed to an outside unit.
+- **Their material on the floor (31 Dec).** The floor's Send on window to an outside unit lists the BOM's materials
+  for that stage: needed for the pieces with them and these, given to them (on the order's Job Work Out for that
+  process, or with earlier sends), and still owed, with where to send what is owed. Read only: a send saves as before.
+  A process's Job Work Out now counts as given to that stage's unit everywhere the floor checks material.
+- **No value known (31 Dec).** When the customer's receipt gave no value per unit (or ours is carried at nothing), the
+  order's Job Work Out asks for one at Check challan and names the material. A typed value goes on the challan, which
+  then waits for a manager's approval, as on the hub. A send from the store phone carries the value typed at the desk.

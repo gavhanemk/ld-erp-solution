@@ -1,4 +1,4 @@
-# Makes a fresh set of four Job Work test orders (A, B, C, D) on the local test database and prints their numbers.
+# Makes a fresh set of six Job Work test orders (A to F) on the local test database and prints their numbers.
 # Run it whenever you want to start the tests again from the beginning. It refuses to run on any database but the
 # local test one (lderp_demo), so it can never touch the live ERP. The test database must be running
 # (start-job-work-test.ps1).

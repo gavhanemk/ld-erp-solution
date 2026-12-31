@@ -24,18 +24,21 @@ This is a full copy of the ERP running on this computer, with its own test datab
 
 ## 3. The test orders
 
-Four orders are ready, each at a different point of the job work flow. They are set **GMDLB**:
+Six orders are ready, each at a different point of the job work flow. They are set **HSHQK**:
 
 | | Order | Where it stands | What to try |
 |---|---|---|---|
-| A | **MO-2627-MO0022** | Complete outsource to Shree Button House, 100 pcs. Nothing sent yet. | The whole flow from the start: request, approve, send, receive, QC, settle. |
-| B | **MO-2627-MO0023** | Complete outsource. All sent. 95 of 100 back and passed Incoming QC. 5 still due. | Receive the last 5, leftover back, settle. |
-| C | **MO-2627-MO0024** | Washing done outside at Capital Fasteners & Snaps, after Final QC. Bundle B001 (60 pcs) is with them. B002 (40 pcs) waits at Final QC. | Send B002 to the washer, then receive both back. |
-| D | **MO-2627-MO0025** | Cutting done by Shree Button House. 150 m denim already sent to them. Nothing cut yet. | Lay with the job worker, then receive the cut pieces. |
+| A | **MO-2627-MO0037** | Complete outsource to Shree Button House, 100 pcs. Nothing sent yet. | The whole flow from the start: request, approve, send, receive, QC, settle. |
+| B | **MO-2627-MO0038** | Complete outsource. All sent. 95 of 100 back and passed Incoming QC. 5 still due. | Receive the last 5, leftover back, settle. |
+| C | **MO-2627-MO0039** | Washing done outside at Capital Fasteners & Snaps, after Final QC. Bundle B001 (60 pcs) is with them. B002 (40 pcs) waits at Final QC. | Send B002 to the washer, then receive both back. |
+| D | **MO-2627-MO0040** | Cutting done by Shree Button House. 150 m denim already sent to them. Nothing cut yet. | Lay with the job worker, then receive the cut pieces. |
+| E | **MO-2627-MO0041** | Cut by Shree Button House, stitched by Capital Fasteners & Snaps. 100 pcs wait at Cutting QC. No thread given to the stitcher yet. | See the thread they are still owed when you send to the stitcher. |
+| F | **MO-2627-MO0042** | Mixed material for Rajmandir Garments, complete outsource. The denim is the customer's own (2 rolls, no value on their receipt). Buttons and thread are ours. Nothing sent yet. | Send the customer's own denim on Job Work Out. |
 
-Denim rolls for order A, oldest first: **PK-JWGMDLB-1** (40 m), **PK-JWGMDLB-2** (50 m), **PK-JWGMDLB-3** (60 m), **PK-JWGMDLB-4** (70 m).
+Denim rolls for order A, oldest first: **PK-JWHSHQK-1** (40 m), **PK-JWHSHQK-2** (50 m), **PK-JWHSHQK-3** (60 m), **PK-JWHSHQK-4** (70 m).
+The customer's denim for order F: **FAB-DEN-001-2627-00101** (80 m) and **FAB-DEN-001-2627-00102** (70 m).
 
-**Want a fresh set?** Right-click `e2e\new-job-work-test-orders.ps1` → **Run with PowerShell**. It prints four new order numbers and roll codes. The newest set always holds the oldest rolls, so oldest-first works on it.
+**Want a fresh set?** Right-click `e2e\new-job-work-test-orders.ps1` → **Run with PowerShell**. It prints six new order numbers and roll codes. The newest set always holds the oldest rolls, so oldest-first works on it.
 
 **Test values to type:** e-way bill `123456789012` (any 12 digits). Job worker challan numbers: anything, e.g. `TC-001`.
 
@@ -70,15 +73,15 @@ Each test says where to click and what you should see. Tick it off when it match
 3. On the MO's **Materials** tab, each material says whose it is, and you can switch one material between ours and the customer's.
 
 ### Part 3 — Job Work Out from the order (order A)
-1. **Production → Manufacturing Orders →** open **MO-2627-MO0022** → **Job work** tab.
+1. **Production → Manufacturing Orders →** open **MO-2627-MO0037** → press step **3 Job Work Out** at the top. (On a "Some processes outside" order this step is called **Job work**.)
 2. Press **Request Job Work Out**. Tick only **some** materials (e.g. denim only). Press **Request**.
 3. **Inventory → Job Work Out**: the request says **Waiting for approval**. There is no Send out yet.
 4. Press **Approve**. Then **Send out**.
 5. Without an e-way bill, Send out stops and says why. Type `123456789012`.
 
 ### FIFO sticker scanning (oldest roll first)
-1. In the Send out window, denim goes by its roll stickers. Type or scan **PK-JWGMDLB-1**: it is accepted.
-2. Try **PK-JWGMDLB-3** while an older roll is still in stock: it asks **why** you are skipping the older roll, from a list.
+1. In the Send out window, denim goes by its roll stickers. Type or scan **PK-JWHSHQK-1**: it is accepted.
+2. Try **PK-JWHSHQK-3** while an older roll is still in stock: it asks **why** you are skipping the older roll, from a list.
 3. **Issue now** picks the oldest rolls for you.
 
 ### Manual issue with a mandatory reason
@@ -99,7 +102,7 @@ Each test says where to click and what you should see. Tick it off when it match
 3. Send the rest: a **second challan** on the same request. Both are listed on it.
 
 ### Part 4 — Garments back and Incoming QC (orders A or B)
-1. MO → **Job work** tab → **Receive garments**.
+1. MO → step **Back & QC** at the top → **Receive garments**.
 2. Without their challan number it will not save, and says why.
 3. Receive part only (e.g. 60 of 100). If their challan says more than you count, it asks why it is short.
 4. Saved: the pieces wait at **Incoming QC**. The tab shows what is still due.
@@ -117,7 +120,7 @@ Each test says where to click and what you should see. Tick it off when it match
 3. On any floor sheet of order B, the stage line at the top says **95 back** and **5 with the job worker** under their stages.
 
 ### Order C — a stage done outside on our floor
-1. **Production → Production Floor** → open **MO-2627-MO0024** → **Final QC** sheet.
+1. **Production → Production Floor** → open **MO-2627-MO0039** → **Final QC** sheet.
 2. Press **Send to Washing (outside)**. The **Unit** is already **Capital Fasteners & Snaps** (the job worker the order names for this stage).
 3. Add bundle B002: scan it, or **Add without scanning** with a reason.
 4. Pick the **Contractor at Final QC** (this test copy has only test names in that list). Type the e-way bill (the washer is in another state).
@@ -126,11 +129,34 @@ Each test says where to click and what you should see. Tick it off when it match
 7. You should see: **"The good pieces are now in hand at Packing. Charged: 100 pcs, ₹1,200."**
 
 ### Order D — cutting by a job worker
-1. **Production Floor** → **MO-2627-MO0025** → **Cutting** sheet.
+1. **Production Floor** → **MO-2627-MO0040** → **Cutting** sheet.
 2. Press **Lay with Shree Button House**. It shows their Job Work Out order and the 150 m denim with them.
 3. Type **Fabric given** 150 and **Layers** 20. Press **Issue 100 pcs**.
 4. Press **Receive cut**. The **Fabric** box shows **Denim 10 oz — Indigo**. Type **Pieces per bundle** (e.g. 50). Press **Receive 100 pcs**.
 5. You should see: **"100 pieces received from Shree Button House, tied into 3 bundles"**, and **Send to Cutting QC**.
+
+### Order E — the material an outside unit is still owed
+1. **Production Floor** → **MO-2627-MO0041** → **Cutting QC** sheet → **Send to Stitching**.
+2. The **Unit** is already **Capital Fasteners & Snaps**.
+3. Add bundles B001 and B002 (scan, or **Add without scanning** with a reason).
+4. A new box shows: **Their material for Stitching**. Poly Cotton Thread: **Needed 10 roll, Given 0, Still owed 10 roll**, and where to send it: Request Job Work Out on the order.
+5. It is information only. Press **Cancel** if you do not want to send now.
+6. To see it change: on the order, press **Request Job Work Out** for Stitching, approve and send the thread. Open the same send again: **Given to them** now shows what went.
+
+### Order F — the customer's own material on Job Work Out
+1. Open **MO-2627-MO0042** → **Materials**: the denim says **Rajmandir Garments'**; buttons and thread say **Ours**.
+2. Press **Request Job Work Out** on the denim row → **Request**. The request lists the denim as the customer's.
+3. **Approve**, then **Send out**. The denim shows **Customer's own · Rajmandir Garments**.
+4. Scan one of OUR rolls, e.g. **PK-JWHSHQK-1**: it is refused — "our own stock; this order sends the customer's own".
+5. Scan **FAB-DEN-001-2627-00101** and **FAB-DEN-001-2627-00102**: both go on the list.
+6. Press **Check challan**. Their receipt had no value per metre, so it asks for one: a box opens under **What goes out**. Pressing Check challan with the box empty is refused.
+7. Type a value, e.g. **250**. Check challan again: one challan, the customer's own denim, value shown, "waits for a manager to approve it".
+8. **Send out**. A different person must approve it: sign in as the test approver (its email and password are at the top of `tools\check-job-work-out.ts`, lines with `APPROVER_EMAIL` and `APPROVER_PASSWORD`) → **Inventory → Job Work Out** → the challan's row → **Approve value — send it**. The two rolls then sit at **Shree Button House (job work)**.
+
+### Issue material window — same size on every screen
+1. **Inventory → Material Requisitions** → open an approved requisition (e.g. **MR-2627-0007**) → **Issue**.
+2. Switch between **Issue from store**, **Reserve stock** and **Raise indent**.
+3. The window keeps the same size and place. The buttons at the top do not move.
 
 ### Existing work still the same
 Spot-check that nothing else changed:
