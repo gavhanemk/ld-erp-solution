@@ -4,6 +4,7 @@ import { useCallback, useRef, useState } from 'react'
 import { api, ApiError } from '@/lib/api'
 import { fitsPlaces, placesMessage } from '@ld-erp/shared'
 import { r3, spread, type PlanRow } from './processPlan'
+import { whyOf, whyProblem, type Why } from './NoScanWhy'
 
 /**
  * The requisition window's list (26 Dec 2026, the owner: "scan, then confirm
@@ -60,15 +61,30 @@ export interface ScanSay {
 /** The body of POST …/issue-all and its preview. */
 export interface IssueAllBody {
   stickers: Array<{ packageId: string; lineId: string; qty: number; fifoReason?: string | null; toContractorId?: string | null; unscanned?: boolean; unscannedReason?: string | null }>
-  lines: Array<{ lineId: string; warehouseId: string; issueQty: number }>
+  lines: Array<{ lineId: string; warehouseId: string; issueQty: number; unscannedReason?: string | null }>
 }
 
 const fmt = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 const num = (v: string) => (v.trim() === '' ? 0 : Number(v))
 
-export function useIssueCart(mrId: string) {
+/**
+ * Where the list's stickers are checked: a requisition's own (the default), or another window's that picks the same way
+ * — an order's Job Work Out (Part 3) — with what else its check needs sent beside each scan.
+ */
+export interface CartChecks {
+  one: string
+  many: string
+  extra?: () => Record<string, unknown>
+}
+
+export function useIssueCart(mrId: string, checks?: CartChecks) {
+  // Read at the time of a scan: the window's lines as they are then.
+  const via = useRef<CartChecks>({ one: `/inventory/requisitions/${mrId}/check-sticker`, many: `/inventory/requisitions/${mrId}/check-stickers` })
+  via.current = checks ?? { one: `/inventory/requisitions/${mrId}/check-sticker`, many: `/inventory/requisitions/${mrId}/check-stickers` }
   const [picks, setPicks] = useState<Pick[]>([])
   const [typed, setTypedAll] = useState<Record<string, string>>({})
+  /** Why a typed quantity of an item kept on stickers goes with no sticker (31 Dec 2026, the owner): picked from the list. */
+  const [typedWhy, setTypedWhyAll] = useState<Record<string, Why>>({})
   /** "To whom" for a line's rolls kept tracked on the floor: a contractor, or empty for the department. */
   const [receiver, setReceiverAll] = useState<Record<string, string>>({})
   /** The items ticked: only they go at Review & Issue. A tick fills nothing in. */
@@ -110,7 +126,7 @@ export function useIssueCart(mrId: string) {
       setBusy(true)
       try {
         const picked = latest.current.map((p) => ({ packageId: p.packageId, lineId: p.lineId, qty: num(p.qty) }))
-        const res = await api.post<{ data: StickerCheck }>(`/inventory/requisitions/${mrId}/check-sticker`, { code: raw, picked, fifoReason: reason ?? null })
+        const res = await api.post<{ data: StickerCheck }>(via.current.one, { ...via.current.extra?.(), code: raw, picked, fifoReason: reason ?? null })
         const c = res.data
         if (c.ok) {
           // Added without scanning for a set quantity: never more of this sticker than that.
@@ -147,7 +163,7 @@ export function useIssueCart(mrId: string) {
         setBusy(false)
       }
     },
-    [mrId],
+    [],
   )
 
   /**
@@ -164,7 +180,7 @@ export function useIssueCart(mrId: string) {
     setBusy(true)
     try {
       const picked = latest.current.map((p) => ({ packageId: p.packageId, lineId: p.lineId, qty: num(p.qty) }))
-      const res = await api.post<{ data: StickerCheck[] }>(`/inventory/requisitions/${mrId}/check-stickers`, { lineId, qty, candidates, picked })
+      const res = await api.post<{ data: StickerCheck[] }>(via.current.many, { ...via.current.extra?.(), lineId, qty, candidates, picked })
       const ok = res.data.filter((c): c is Extract<StickerCheck, { ok: true }> => c.ok)
       const problem = res.data.find((c) => !c.ok) ?? null
       const adds: Pick[] = ok.map((c) => ({
@@ -231,10 +247,20 @@ export function useIssueCart(mrId: string) {
     } else setTypedAll((t) => ({ ...t, [lineId]: '' }))
   }
   const setReceiver = (lineId: string, contractorId: string) => setReceiverAll((r) => ({ ...r, [lineId]: contractorId }))
+  const setTypedWhy = (lineId: string, w: Why) => setTypedWhyAll((x) => ({ ...x, [lineId]: w }))
+  /**
+   * A line's stickers picked on the screen and not scanned, gone without scanning instead, with a reason (31 Dec 2026,
+   * the owner: manual issue only as an emergency, with a reason). Scanning one afterwards makes it scanned again.
+   */
+  const markNoScan = (lineId: string, reason: string) => {
+    latest.current = latest.current.map((p) => (p.lineId === lineId && p.via === 'pick' ? { ...p, via: 'noscan' as const, unscannedReason: reason } : p))
+    setPicks(latest.current)
+  }
   const reset = () => {
     latest.current = []
     setPicks([])
     setTypedAll({})
+    setTypedWhyAll({})
     setReceiverAll({})
     setSelectedAll({})
     setWayAll({})
@@ -250,9 +276,12 @@ export function useIssueCart(mrId: string) {
   /**
    * What stops Review & Issue, in words — every ticked item checked on its own,
    * its own way — and the first line it is on; null when the list can go.
-   * `wayOf`: how each item goes.
+   * `wayOf`: how each item goes. `typedNeedsWhy`: a typed item kept on stickers, whose stock here has none: it goes
+   * only with a reason. Since 31 Dec 2026 (the owner: "no material should be issued without valid scanning or
+   * authorised manual issue with a selected reason") a sticker picked on the screen is scanned before it goes, or
+   * marked as going without scanning, with a reason; the phone's issue QR checks each box there instead.
    */
-  const problemOf = (rows: PlanRow[], wayOf: (r: PlanRow) => IssueWay): { text: string; lineId?: string } | null => {
+  const problemOf = (rows: PlanRow[], wayOf: (r: PlanRow) => IssueWay, opts: { typedNeedsWhy?: (r: PlanRow) => boolean } = {}): { text: string; lineId?: string } | null => {
     const go = going(rows)
     if (!go.length) return { text: 'Tick what to issue now, then type its quantity or scan its stickers.' }
     const out: Array<{ text: string; lineId: string }> = []
@@ -266,6 +295,7 @@ export function useIssueCart(mrId: string) {
         else if (!fitsPlaces(v, r.places)) no(`${name}: ${placesMessage(r.places)}`)
         else if (v > r.owed + 1e-9) no(`${name}: only ${fmt(r.owed)} ${r.unit} is still needed.`)
         else if (v > r.free + 1e-9) no(`${name}: only ${fmt(r.free)} ${r.unit} is in the store.`)
+        else if (opts.typedNeedsWhy?.(r) && whyProblem(typedWhy[r.l.id])) no(`${name} has no sticker in store: make its stickers and scan them, or pick why it goes without one.`)
         continue
       }
       const mine = picks.filter((p) => p.lineId === r.l.id)
@@ -277,7 +307,13 @@ export function useIssueCart(mrId: string) {
       if (bad) no(num(bad.qty) > bad.max + 1e-9 ? `${bad.code} holds only ${fmt(bad.max)} ${bad.unit}.` : `${bad.code}: type how much of it goes, or take it off the list.`)
       else {
         const stickers = mine.reduce((t, p) => t + num(p.qty), 0)
+        const unchecked = mine.filter((p) => p.via === 'pick').length
         if (stickers > r.owed + 1e-9) no(`${name}: the stickers on the list come to ${fmt(r3(stickers))} ${r.unit}; only ${fmt(r.owed)} ${r.unit} is still needed. Lower one of them.`)
+        else if (unchecked)
+          no(
+            `${name}: ${unchecked} ${unchecked === 1 ? 'sticker' : 'stickers'} picked on the screen ${unchecked === 1 ? 'is' : 'are'} not scanned yet. Scan ${unchecked === 1 ? 'it' : 'each'} (or Show on screen), use One QR for all to check them on the phone, or mark them without scanning with a reason.`,
+          )
+        else if (mine.some((p) => p.via === 'noscan' && !(p.unscannedReason ?? '').trim())) no(`${name}: pick why it goes without scanning.`)
       }
     }
     return out.length ? { text: out.map((x) => x.text).join(' '), lineId: out[0].lineId } : null
@@ -300,7 +336,9 @@ export function useIssueCart(mrId: string) {
         })),
       lines: go
         .filter((r) => wayOf(r) === 'qty' && num(typed[r.l.id] ?? '') > 0)
-        .flatMap((r) => [...spread(r, num(typed[r.l.id] ?? '')).entries()].map(([warehouseId, issueQty]) => ({ lineId: r.l.id, warehouseId, issueQty }))),
+        .flatMap((r) =>
+          [...spread(r, num(typed[r.l.id] ?? '')).entries()].map(([warehouseId, issueQty]) => ({ lineId: r.l.id, warehouseId, issueQty, ...(whyOf(typedWhy[r.l.id]) ? { unscannedReason: whyOf(typedWhy[r.l.id]) } : {}) })),
+        ),
     }
   }
 
@@ -316,7 +354,7 @@ export function useIssueCart(mrId: string) {
     return parts.length <= 2 ? parts.join(' and ') : `${parts.length} items`
   }
 
-  return { picks, typed, receiver, selected, way, busy, say, setSay, scan, fill, remove, setPickQty, setTyped, select, setWay, setReceiver, reset, onList, problemOf, body, summary }
+  return { picks, typed, typedWhy, receiver, selected, way, busy, say, setSay, scan, fill, remove, setPickQty, setTyped, setTypedWhy, markNoScan, select, setWay, setReceiver, reset, onList, problemOf, body, summary }
 }
 
 export type IssueCart = ReturnType<typeof useIssueCart>

@@ -14,8 +14,10 @@ import { SheetFit } from '@/components/print/preview/PreviewConfirmDialog'
 import { MaterialIssueDocument, type MaterialIssuePrint } from '@/components/print/docs/MaterialIssueDocument'
 import { pickQuery, type LooseStock, type RackSticker, type Receivers } from './IssueLines'
 import { r3, type PlanRow } from './processPlan'
+import { NO_SCAN_OTHER, NO_SCAN_REASONS } from '@/lib/noScanReasons'
 import type { IssueCart, IssueWay, Pick } from './issueCart'
 import { StickerScreenQr } from './StickerScreenQr'
+import { NoScanWhy, noWhy, whyOf, whyProblem, type Why } from './NoScanWhy'
 
 /*
  * The Material Issue window in three steps (28 Dec 2026, the owner's designs: "Change only the layout,
@@ -61,11 +63,11 @@ export function goingRows(cart: IssueCart, rows: PlanRow[], wayOf: (r: PlanRow) 
 export type IssueStep = 'choose' | 'check' | 'done'
 
 /** The three steps, beside the title: done ones ticked, the one on in colour. */
-export function IssueStepper({ step, className = '' }: { step: IssueStep; className?: string }) {
+export function IssueStepper({ step, className = '', send = false }: { step: IssueStep; className?: string; send?: boolean }) {
   const steps: Array<[IssueStep, string]> = [
     ['choose', 'Choose material'],
-    ['check', 'Check slip'],
-    ['done', 'Issued'],
+    ['check', send ? 'Check challan' : 'Check slip'],
+    ['done', send ? 'Sent' : 'Issued'],
   ]
   const at = steps.findIndex(([s]) => s === step)
   return (
@@ -147,8 +149,9 @@ export function IssueChoose({
   skipped,
   onSkip,
   onMakeStickers,
-  onReserve,
   onIndent,
+  pickScope,
+  send = false,
 }: {
   mrId: string
   rows: PlanRow[]
@@ -170,23 +173,37 @@ export function IssueChoose({
   /** Materials put aside with Not now. */
   skipped: Set<string>
   onSkip: (lineId: string, on: boolean) => void
-  onMakeStickers: (r: PlanRow, stock: LooseStock) => void
-  onReserve: () => void
-  onIndent: () => void
+  /** Stock with no sticker yet, made into stickers here. Left out: the window offers no Make stickers. */
+  onMakeStickers?: (r: PlanRow, stock: LooseStock) => void
+  onReserve?: () => void
+  /** Left out: no Raise indent (an order's Job Work Out buys nothing; the Materials tab does). */
+  onIndent?: () => void
+  /** Whose stickers the store list reads: the requisition's (its id, the default) or an order's (`{ moId }`). */
+  pickScope?: string | { moId: string }
+  /** The order's Job Work Out (Part 3): the same picking, worded as sending to the job worker. */
+  send?: boolean
 }) {
+  const v = send
+    ? { now: 'Send now', done: 'Sent', past: 'sent', doc: 'challan', verb: 'Send', inf: 'send' }
+    : { now: 'Issue now', done: 'Issued', past: 'issued', doc: 'issue', verb: 'Issue', inf: 'issue' }
+  const scope = pickScope ?? mrId
   const [rack, setRack] = useState<Record<string, RackSticker[] | 'loading'>>({})
   const [filling, setFilling] = useState<string | null>(null)
   const [receivers, setReceivers] = useState<Receivers | null>(null)
   /** Gives the scan box the cursor back after a sticker was added or taken off. */
   const [focusKey, setFocusKey] = useState(0)
   /** Add without scanning, open for a material: how much, and why (asked for an item issued by scanning). */
-  const [noScan, setNoScan] = useState<{ lineId: string; qty: string; reason: string; tried: boolean } | null>(null)
+  // `why`: the reason picked from the list (31 Dec 2026, the owner); Other, and `reason` is typed.
+  const [noScan, setNoScan] = useState<{ lineId: string; qty: string; why: string; reason: string; tried: boolean } | null>(null)
   /** Issue now, as typed for each material and not yet applied to its list. */
   const [issueNow, setIssueNow] = useState<Record<string, string>>({})
   /** Every sticker in store shown for a material, not the first few. */
   const [showAll, setShowAll] = useState<Record<string, boolean>>({})
   /** Going out's stickers shown on the screen to be scanned off it, from this one (29 Dec 2026, the owner). */
   const [screenAt, setScreenAt] = useState<number | null>(null)
+  /** Stickers picked on the screen and not scanned, marked as going without scanning: why, for each material. */
+  const [markWhy, setMarkWhy] = useState<Record<string, Why>>({})
+  const [markTried, setMarkTried] = useState<string | null>(null)
   const r = rows.find((x) => x.l.id === active) ?? rows[0]
   const way = r ? wayOf(r) : 'qty'
   const stickerStores = (x: PlanRow) => x.stores.filter((s) => s.packN > 0 && s.free > 0)
@@ -194,7 +211,7 @@ export function IssueChoose({
   // A roll kept tracked on the floor goes to somebody: the department, or one of its contractors.
   const needReceivers = cart.picks.some((p) => p.onFloor)
   useEffect(() => {
-    if (!needReceivers || receivers) return
+    if (!needReceivers || receivers || send) return
     api
       .get<{ data: Receivers }>(`/packages/requisitions/${mrId}/receivers`)
       .then((x) => setReceivers(x.data))
@@ -207,7 +224,7 @@ export function IssueChoose({
     if (!listKey || !r) return
     let alive = true
     setRack((m) => ({ ...m, [r.l.id]: m[r.l.id] && m[r.l.id] !== 'loading' ? m[r.l.id] : 'loading' }))
-    Promise.all(stickerStores(r).map((s) => api.get<{ data: { packages: RackSticker[] } }>(`/packages/pick?${pickQuery(mrId, r, s.id)}`)))
+    Promise.all(stickerStores(r).map((s) => api.get<{ data: { packages: RackSticker[] } }>(`/packages/pick?${pickQuery(scope, r, s.id)}`)))
       .then((lists) => alive && setRack((m) => ({ ...m, [r.l.id]: lists.flatMap((x) => x.data.packages) })))
       .catch((err) => {
         if (!alive) return
@@ -218,12 +235,12 @@ export function IssueChoose({
       alive = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [listKey, mrId])
+  }, [listKey, mrId, send])
 
   const entered = (x: PlanRow) => enteredOf(cart, x, wayOf(x))
   /** Where a material stands, in the list's words. */
   const statusOf = (x: PlanRow): { key: 'done' | 'ready' | 'part' | 'todo' | 'skip' | 'none'; text: string } => {
-    if (x.owed <= 0) return { key: 'done', text: 'Issued' }
+    if (x.owed <= 0) return { key: 'done', text: v.done }
     const e = entered(x)
     const kept = !!cart.selected[x.l.id]
     if (e > 0 && kept) return e + 1e-9 >= x.owed ? { key: 'ready', text: 'Ready' } : { key: 'part', text: `${fmt(r3(x.owed - e))} ${x.unit} left` }
@@ -233,7 +250,7 @@ export function IssueChoose({
   }
   /** How it goes, under its name in the list. */
   const hintOf = (x: PlanRow) => {
-    if (x.owed <= 0) return `${fmt(x.issued)} ${x.unit} issued`
+    if (x.owed <= 0) return `${fmt(x.issued)} ${x.unit} ${v.past}`
     if (wayOf(x) === 'qty') return 'By quantity'
     const n = x.stores.reduce((t, s) => t + (s.free > 0 ? s.packN : 0), 0)
     return n > 0 ? `${n} ${n === 1 ? oneOf(packWord(x)) : packWord(x)} in store` : 'No sticker in store'
@@ -407,12 +424,12 @@ export function IssueChoose({
         </select>
       </label>
     ) : null
-  const makeStickers = mineLoose.map((x) => (
+  const makeStickers = (onMakeStickers ? mineLoose : []).map((x) => (
     <div key={`${x.warehouseId}-${x.lotNo ?? ''}`} className="flex flex-wrap items-center gap-3 rounded-lg bg-amber-500/10 px-3.5 py-2.5 text-sm">
       <span className="warn-text min-w-0 flex-1">
         {fmt(x.qty)} {r.unit} in {x.store} {x.qty === 1 ? 'has' : 'have'} no sticker yet.
       </span>
-      <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => onMakeStickers(r, x)}>
+      <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => onMakeStickers?.(r, x)}>
         <Tags size={13} /> Make stickers
       </button>
     </div>
@@ -427,11 +444,23 @@ export function IssueChoose({
   const inStore = listed.filter((x) => !mine.some((p) => p.packageId === x.id))
   const toGo = r3(Math.max(0, r.owed - e))
   const full = e + 1e-9 >= r.owed
-  const needsWhy = !byQuantity.has(r.l.id)
+  // Every item says why it goes without scanning (31 Dec 2026, the owner: "manual issue only as an emergency
+  // alternative, with mandatory reason selection"), whether issued by quantity or by scanning each sticker.
+  const needsWhy = true
+  /** Picked on the screen and not scanned yet: scanned before the desk issues them, or marked, with a reason. */
+  const unchecked = mine.filter((p) => p.via === 'pick')
+  const markProblem = whyProblem(markWhy[r.l.id])
+  const markUnchecked = () => {
+    if (markProblem) return setMarkTried(r.l.id)
+    cart.markNoScan(r.l.id, whyOf(markWhy[r.l.id]))
+    setMarkTried(null)
+    cart.setSay({ tone: 'ok', text: `${unchecked.length} ${unchecked.length === 1 ? 'sticker goes' : 'stickers go'} without scanning: ${whyOf(markWhy[r.l.id])}.` })
+  }
   const word = packWord(r)
   const noScanOpen = noScan?.lineId === r.l.id
   const openNoScan = (qty?: number) =>
-    setNoScan({ lineId: r.l.id, qty: String(roundDownToPlaces(r3(Math.min(qty ?? toGo, r.free)), r.places)), reason: '', tried: false })
+    setNoScan({ lineId: r.l.id, qty: String(roundDownToPlaces(r3(Math.min(qty ?? toGo, r.free)), r.places)), why: '', reason: '', tried: false })
+  const noScanWhy = !noScan ? '' : noScan.why === NO_SCAN_OTHER ? noScan.reason.trim() : noScan.why
   const noScanQty = noScanOpen ? num(noScan!.qty) : 0
   const noScanProblem = !noScanOpen
     ? null
@@ -439,9 +468,11 @@ export function IssueChoose({
       ? 'Type how much to add.'
       : noScanQty > toGo + 1e-9
         ? `Only ${fmt(toGo)} ${r.unit} is still needed.`
-        : needsWhy && noScan!.reason.trim().length < 3
-          ? `Say why it is added without scanning — ${r.l.item.name.trim()} is issued by scanning its ${word}.`
-          : null
+        : needsWhy && !noScan!.why
+          ? `Pick why it is added without scanning — ${r.l.item.name.trim()} is issued by scanning its ${word}.`
+          : needsWhy && noScanWhy.length < 3
+            ? 'Say why, in a few words.'
+            : null
   // Issue now (29 Dec 2026, the owner: "enters 2,000 PCS … the system should automatically select stickers from oldest
   // to newest (FIFO) until the entered quantity is fulfilled"): Going out made up to the quantity typed — the oldest
   // stickers not on it yet added, each as Add does it (picked on screen, through the same check as a scan), the last
@@ -449,7 +480,7 @@ export function IssueChoose({
   const nowTyped = issueNow[r.l.id]
   const nowValue = nowTyped ?? (e > 0 ? String(e) : '')
   const nowV = num(nowValue)
-  const nowProblem = nowTyped === undefined || !(nowV > 0) ? null : nowV > r.owed + 1e-9 ? `Only ${fmt(r.owed)} ${r.unit} is still to issue.` : nowV > r.free + 1e-9 ? `Only ${fmt(r.free)} ${r.unit} in store.` : null
+  const nowProblem = nowTyped === undefined || !(nowV > 0) ? null : nowV > r.owed + 1e-9 ? `Only ${fmt(r.owed)} ${r.unit} is still to ${v.inf}.` : nowV > r.free + 1e-9 ? `Only ${fmt(r.free)} ${r.unit} in store.` : null
   const applyIssueNow = async (raw?: string) => {
     const target = roundDownToPlaces(r3(num(raw ?? nowValue)), r.places)
     if (!(target >= 0) || target > r.owed + 1e-9 || target > r.free + 1e-9) return
@@ -483,7 +514,7 @@ export function IssueChoose({
   }
   const issueNowBox = (
     <div className="rounded-xl border border-primary/30 bg-primary/5 p-4" data-issue-now>
-      <h4 className="font-semibold text-foreground">Issue now</h4>
+      <h4 className="font-semibold text-foreground">{v.now}</h4>
       <p className="mt-0.5 text-xs text-muted-foreground">Type how much — the oldest {word} are selected for it, first in first out. Or scan or add them one by one below.</p>
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <span className={`flex h-14 w-48 items-center gap-2 rounded-xl border bg-card px-4 ${nowProblem ? 'border-red-500' : 'border-border focus-within:border-primary'}`}>
@@ -500,7 +531,7 @@ export function IssueChoose({
               ev.preventDefault()
               void applyIssueNow()
             }}
-            aria-label={`${r.l.item.name} quantity to issue now`}
+            aria-label={`${r.l.item.name} quantity to ${v.inf} now`}
             data-issue-now-qty
           />
           <span className="text-sm text-muted-foreground">{r.unit}</span>
@@ -539,7 +570,7 @@ export function IssueChoose({
     if (noScanProblem) return setNoScan({ ...noScan, tried: true })
     setFilling(r.l.id)
     try {
-      await cart.fill(r.l.id, inStore.map((x) => x.id), r3(noScanQty), { via: 'noscan', unscannedReason: noScan.reason.trim() || null })
+      await cart.fill(r.l.id, inStore.map((x) => x.id), r3(noScanQty), { via: 'noscan', unscannedReason: noScanWhy || null })
       onSkip(r.l.id, false)
       setNoScan(null)
       setFocusKey((k) => k + 1)
@@ -672,6 +703,25 @@ export function IssueChoose({
           })}
         </ul>
       )}
+      {unchecked.length > 0 && (
+        <div className="mt-2 rounded-lg border border-border bg-secondary/30 p-3" data-unchecked>
+          <p className="text-sm text-foreground">
+            <b>
+              {unchecked.length} picked on the screen, not scanned yet.
+            </b>{' '}
+            Scan {unchecked.length === 1 ? 'its sticker' : 'each sticker'} with the scanner or the camera, or Show on screen and scan {unchecked.length === 1 ? 'it' : 'them'} off it
+            {onAllAtOnce ? ', or One QR for all to check every box on the store phone' : ''}.
+          </p>
+          <p className="mt-2 text-xs text-muted-foreground">Emergency only — no way to scan: mark {unchecked.length === 1 ? 'it' : 'them'} as going without scanning. The reason is kept on each sticker.</p>
+          <div className="mt-2 flex flex-wrap items-end gap-3">
+            <NoScanWhy compact name="mark" value={markWhy[r.l.id] ?? noWhy} onChange={(w) => setMarkWhy((m) => ({ ...m, [r.l.id]: w }))} />
+            <button type="button" className="btn-secondary h-9" onClick={markUnchecked} disabled={cart.busy} data-mark-no-scan>
+              <PenLine size={14} /> Mark {unchecked.length} without scanning
+            </button>
+          </div>
+          {markTried === r.l.id && markProblem && <p className="warn-text mt-2 text-xs">{markProblem}</p>}
+        </div>
+      )}
     </div>
   )
 
@@ -730,15 +780,29 @@ export function IssueChoose({
           </span>
         </label>
         {needsWhy && (
-          <label className="block min-w-[14rem] flex-1">
+          <label className="block min-w-[12rem]">
             <span className="mb-1 block text-xs font-medium text-muted-foreground">Why without scanning</span>
+            <select className="form-input h-9 w-full text-sm" value={noScan!.why} onChange={(ev) => setNoScan({ ...noScan!, why: ev.target.value })} data-no-scan-why>
+              <option value="">Pick a reason</option>
+              {[...NO_SCAN_REASONS, NO_SCAN_OTHER].map((w) => (
+                <option key={w} value={w}>
+                  {w}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {needsWhy && noScan!.why === NO_SCAN_OTHER && (
+          <label className="block min-w-[14rem] flex-1">
+            <span className="mb-1 block text-xs font-medium text-muted-foreground">Say why</span>
             <input
               className="form-input h-9 w-full text-sm"
               value={noScan!.reason}
               maxLength={200}
+              autoFocus
               onChange={(ev) => setNoScan({ ...noScan!, reason: ev.target.value })}
               onKeyDown={(ev) => ev.key === 'Enter' && void addWithoutScanning()}
-              placeholder="Sticker torn, scanner not working…"
+              placeholder="In a few words"
               data-no-scan-reason
             />
           </label>
@@ -816,7 +880,7 @@ export function IssueChoose({
 
   const typedBox = (
     <div>
-      <h4 className="mb-2 font-semibold text-foreground">Issue now</h4>
+      <h4 className="mb-2 font-semibold text-foreground">{v.now}</h4>
       <div className="flex flex-wrap items-center gap-3">
         <span className={`flex h-14 w-44 items-center gap-2 rounded-xl border bg-card px-4 ${tooHigh ? 'border-red-500' : 'border-border focus-within:border-primary'}`}>
           <StepInput
@@ -830,7 +894,7 @@ export function IssueChoose({
               onSkip(r.l.id, false)
               cart.setTyped(r.l.id, v)
             }}
-            aria-label={`${r.l.item.name} quantity to issue`}
+            aria-label={`${r.l.item.name} quantity to ${v.inf}`}
           />
           <span className="text-sm text-muted-foreground">{r.unit}</span>
         </span>
@@ -851,6 +915,17 @@ export function IssueChoose({
         <p className="mt-2 rounded-lg bg-red-500/10 px-3.5 py-2.5 text-sm text-red-600" role="alert">
           {tooHigh}
         </p>
+      )}
+      {/* Kept on stickers, with none on this stock yet (31 Dec 2026, the owner): stickered and scanned, or as it is with a reason. */}
+      {byQuantity.has(r.l.id) && (
+        <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3" data-typed-no-sticker>
+          <p className="text-sm text-foreground">
+            <b>No sticker on it in store.</b> Best: make its stickers, then scan them. Emergency only: {v.inf} it as it is, with a reason — kept on the stock record.
+          </p>
+          <div className="mt-2 flex flex-wrap items-end gap-3">
+            <NoScanWhy compact name="typed" label="Why without a sticker" value={cart.typedWhy[r.l.id] ?? noWhy} onChange={(w) => cart.setTypedWhy(r.l.id, w)} />
+          </div>
+        </div>
       )}
     </div>
   )
@@ -876,7 +951,7 @@ export function IssueChoose({
                 onSkip(r.l.id, true)
                 if (next) goTo(next.l.id)
               }}
-              title="Leave it out of this issue"
+              title={`Leave it out of this ${v.doc}`}
             >
               Not now
             </button>
@@ -894,7 +969,7 @@ export function IssueChoose({
 
       <div className="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-4">
         {fig('Required', r.asked)}
-        {fig('Already issued', r.issued)}
+        {fig(`Already ${v.past}`, r.issued)}
         {fig('Remaining', r.owed, true)}
         {fig('In store', r.free)}
       </div>
@@ -905,7 +980,7 @@ export function IssueChoose({
       <div className="mt-6 space-y-5">
         {r.owed <= 0 ? (
           <p className="flex items-center gap-2 rounded-lg bg-emerald-500/10 px-4 py-3 text-sm text-foreground">
-            <CheckCircle2 size={17} className="text-emerald-600" /> All of it is issued.
+            <CheckCircle2 size={17} className="text-emerald-600" /> All of it is {v.past}.
           </p>
         ) : !canIssue ? (
           <p className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-4 py-3 text-sm text-foreground">
@@ -915,14 +990,17 @@ export function IssueChoose({
           <>
             {leftOut && (
               <p className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-500/10 px-4 py-2.5 text-sm">
-                <span className="warn-text flex-1">Not now: left out of this issue.</span>
+                <span className="warn-text flex-1">Not now: left out of this {v.doc}.</span>
                 <button type="button" className="font-medium text-primary hover:underline" onClick={() => (cart.select([r.l.id], true), onSkip(r.l.id, false))}>
                   Put it back in
                 </button>
               </p>
             )}
             {way === 'qty' ? (
-              r.free > 0 && typedBox
+              <>
+                {makeStickers}
+                {r.free > 0 && typedBox}
+              </>
             ) : (
               <>
                 {r.free > 0 && issueNowBox}
@@ -944,7 +1022,11 @@ export function IssueChoose({
                     <b className="warn-text">
                       Only {fmt(r.free)} of {fmt(r.owed)} {r.unit} in store.
                     </b>{' '}
-                    {r.theirs ? `Issue ${fmt(r.free)} ${r.unit} now; the customer sends the rest.` : `Issue ${fmt(r.free)} ${r.unit} now and raise an indent for ${fmt(short)} ${r.unit}.`}
+                    {r.theirs
+                      ? `${v.verb} ${fmt(r.free)} ${r.unit} now; the customer sends the rest.`
+                      : onIndent
+                        ? `Issue ${fmt(r.free)} ${r.unit} now and raise an indent for ${fmt(short)} ${r.unit}.`
+                        : `${v.verb} ${fmt(r.free)} ${r.unit} now, and the other ${fmt(short)} ${r.unit} once it is bought in.`}
                   </p>
                   <div className="mt-2.5 flex flex-wrap gap-2">
                     {e + 1e-9 < r.free && (
@@ -958,10 +1040,10 @@ export function IssueChoose({
                           else openNoScan(r.free)
                         }}
                       >
-                        Issue {fmt(r.free)} {r.unit}
+                        {v.verb} {fmt(r.free)} {r.unit}
                       </button>
                     )}
-                    {!r.theirs && (
+                    {!r.theirs && onIndent && (
                       <button type="button" className="btn-secondary h-9" onClick={onIndent}>
                         Raise indent
                       </button>
@@ -970,7 +1052,8 @@ export function IssueChoose({
                 </div>
               ) : (
                 <div className="rounded-lg bg-amber-500/10 px-4 py-3 text-sm">
-                  <b className="warn-text">Nothing of it is in store.</b> {r.theirs ? 'The customer sends it.' : 'Raise an indent for it, or keep stock aside when it comes.'}
+                  <b className="warn-text">Nothing of it is in store.</b>{' '}
+                  {r.theirs ? 'The customer sends it.' : onIndent ? 'Raise an indent for it, or keep stock aside when it comes.' : 'Buy it in first (the order’s Materials tab), then send it.'}
                 </div>
               ))}
           </>
