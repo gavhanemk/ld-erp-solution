@@ -363,9 +363,16 @@ export function HowMadeField({
   const toggleOutside = (s: Stage, out: boolean) => {
     if (!out) return pick({ rows: rows.filter((r) => r.operationId !== s.operationId) })
     if (rows.some((r) => r.operationId === s.operationId)) return
+    // Process by process, from the BOM (the owner, 31 Dec 2026): the job worker the order line names, else the BOM's
+    // for this process, else the BOM's one job worker (a complete outsource BOM names one), else the routing stage's.
+    // The rate: the BOM's for this process (the order line's when that is the BOM's only one), else the routing
+    // stage's, else the process's usual job work rate — never a whole-garment charge, which would count twice.
     const b = bomRows.find((r) => r.operationId === s.operationId)
-    const rate = b?.rate ?? (s.execution === 'OUTSOURCED' ? s.ratePerPiece : null) ?? s.jobWorkRate
-    const next = [...rows, { operationId: s.operationId, jobWorkerId: b?.jobWorkerId ?? (s.execution === 'OUTSOURCED' ? (s.jobWorkerId ?? '') : ''), rate: str(rate) }]
+    const stageOut = s.execution === 'OUTSOURCED'
+    const jobWorkerId = orderJobWork?.jobWorkerId || b?.jobWorkerId || bomPlan?.pair?.jobWorkerId || (stageOut ? s.jobWorkerId : null) || ''
+    const orderRate = b && bomRows.length === 1 ? (orderJobWork?.rate ?? null) : null
+    const rate = orderRate ?? b?.rate ?? (stageOut ? s.ratePerPiece : null) ?? s.jobWorkRate
+    const next = [...rows, { operationId: s.operationId, jobWorkerId, rate: str(rate) }]
     // In the route's order, so the save and the Job Work tab list them as the floor meets them.
     const at = (id: string) => stages.findIndex((x) => x.operationId === id)
     pick({ rows: next.sort((a, b2) => at(a.operationId) - at(b2.operationId)) })
