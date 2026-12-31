@@ -5,7 +5,7 @@
 //   1. Add item on a direct order's colour with no finished item: the form offers only Finished Goods categories,
 //      starts at Shirts with the Style on it, and the Style stays whatever category is picked. Saved, the line shows
 //      the new item. (The item it makes is deleted after.)
-//   2. How it's made says where the stages come from — LD-SH-2601's own routing RT-SH-PLAIN — and Edit routing
+//   2. How it's made says where the stages come from — LD-SH-2605's own routing RT-SH-WASH — and Edit routing
 //      opens that routing's own form over the order (closed without saving: no routing is changed).
 //   3. The form's parts as steps over it, Basic Details in two groups, and a complete outsource's stages folded
 //      under the job worker's block until shown.
@@ -16,10 +16,12 @@ import { WEB, API, demoDb, adminLogin, exit } from '../lib/demo.mjs'
 const require = createRequire(import.meta.url)
 const { chromium } = require('playwright')
 
-const STYLE = 'LD-SH-2601'
-// White has its finished item already (FIN-002 on the demo); Lavender has none.
-const COLOUR = 'Lavender'
-const ROUTING = 'RT-SH-PLAIN'
+// A style with no finished item yet, so Add item opens a new one. (On a style that has one, Add item opens that item
+// to add the colour to it: LD-SH-2601 has FIN-002 on the demo, with its White and Sky Blue.)
+const STYLE = 'LD-SH-2605'
+const STYLE_NAME = 'Sterling Denim Shirt'
+const COLOUR = 'Indigo'
+const ROUTING = 'RT-SH-WASH'
 
 const db = await demoDb()
 const q = async (sql, p = []) => (await db.query(sql, p)).rows
@@ -31,8 +33,8 @@ await adminLogin(db)
 
 const style = (await q(`SELECT id FROM styles WHERE code = $1`, [STYLE]))[0]
 if (!style) { console.log(`Style ${STYLE} is not in the demo database.`); await exit(2) }
-if ((await q(`SELECT 1 FROM items WHERE "styleId" = $1 AND lower(color) = lower($2)`, [style.id, COLOUR])).length) {
-  console.log(`${STYLE} ${COLOUR} already has a finished item; this check adds its own. Remove it first.`)
+if ((await q(`SELECT 1 FROM items WHERE "styleId" = $1`, [style.id])).length) {
+  console.log(`${STYLE} already has a finished item; this check adds its own. Remove it first.`)
   await exit(2)
 }
 if (!(await q(`SELECT 1 FROM item_categories WHERE name = 'Shirts' AND "itemGroup" = 'FINISHED_GOODS'`)).length) {
@@ -96,21 +98,24 @@ try {
   // The style and its colour.
   await pick(form.getByRole('combobox', { name: 'Row 1 style' }), STYLE)
   await (await onScreen(form.locator('[aria-label^="Row 1 colours"]'))).click()
-  await page.getByRole('option').filter({ hasText: COLOUR }).first().click()
+  // A style of one colour may have it ticked already: ticked once, not toggled off.
+  const colourOption = page.getByRole('option').filter({ hasText: COLOUR }).first()
+  await colourOption.waitFor({ timeout: 10_000 })
+  if ((await colourOption.getAttribute('aria-selected')) !== 'true') await colourOption.click()
   await page.keyboard.press('Escape')
   const addItem = form.getByRole('button', { name: 'Add item' })
   check('the colour with no finished item offers Add item', await visible(addItem))
 
   // 2. Where the stages come from, and Edit routing.
   const source = form.locator('[data-route-source]')
-  check('How it’s made says the stages come from RT-SH-PLAIN', await visible(source) && (await textOf(source)).includes(`Stages from ${ROUTING}`), await textOf(source))
+  check(`How it’s made says the stages come from ${ROUTING}`, await visible(source) && (await textOf(source)).includes(`Stages from ${ROUTING}`), await textOf(source))
   check('…the style’s own routing in Masters → Routings', (await textOf(source)).includes(`${STYLE}'s own routing in Masters → Routings`), await textOf(source))
   const edit = form.locator('[data-edit-routing]')
   check('…with Edit routing beside it', await visible(edit) && (await textOf(edit)) === 'Edit routing', await textOf(edit))
   await shot('rd1-mo-form-direct')
   await edit.click()
   const routingForm = page.getByRole('dialog').filter({ hasText: 'Kaj Button' }).filter({ hasNot: page.locator('[data-mo-steps]') }).last()
-  check('Edit routing opens RT-SH-PLAIN’s own form over the order, with its processes', await visible(routingForm, 60_000))
+  check(`Edit routing opens ${ROUTING}’s own form over the order, with its processes`, await visible(routingForm, 60_000))
   await shot('rd2-routing-over-mo')
   await (await onScreen(routingForm.getByRole('button', { name: 'Cancel' }))).click()
   await page.waitForTimeout(600)
@@ -136,7 +141,7 @@ try {
   check('Add item starts under Finished Goods', (await textOf(category)).includes('Finished Goods'), await textOf(category))
   check('…in Shirts, found from the style', (await textOf(itemForm.getByRole('combobox', { name: /^Sub Category/ }))).includes('Shirts'))
   const styleBox = itemForm.getByRole('combobox', { name: /^Style/ })
-  check('…with the Style on it', await visible(styleBox) && (await textOf(styleBox)).includes('Aspen Formal Shirt'), await textOf(styleBox))
+  check('…with the Style on it', await visible(styleBox) && (await textOf(styleBox)).includes(STYLE_NAME), await textOf(styleBox))
   await category.click()
   await page.waitForTimeout(500)
   // The empty "Select..." choice aside, every option a Finished Goods category.
@@ -147,7 +152,7 @@ try {
   check('picking the category again keeps the Style on the form', await styleBox.isVisible())
   check('…and its Colours, this one ticked', await visible(itemForm.getByText("THE STYLE'S COLOURS").or(itemForm.getByText("The style's colours"))))
   await shot('rd4-add-item')
-  // The style's White item looks like this one: the form's own warning, answered "Create new anyway".
+  // Should an item look like this one, the form's own warning is answered "Create new anyway".
   const anyway = itemForm.getByRole('button', { name: 'Create new anyway' })
   if (await visible(anyway, 3000)) await anyway.first().click()
   await (await onScreen(itemForm.getByRole('button', { name: /Save item|Save/ }))).click()
@@ -162,6 +167,7 @@ try {
   await shot('rd5-item-on-line')
 } catch (e) {
   check('the run finished', false, e.message)
+  await shot('rd-failed').catch(() => {})
 } finally {
   // The items it made, children first; the routing was never saved.
   const ids = (await q(`SELECT id FROM items WHERE "styleId" = $1 AND "createdAt" >= $2`, [style.id, started])).map((r) => r.id)
@@ -170,7 +176,7 @@ try {
     await q(`DELETE FROM items WHERE id = ANY($1::text[])`, [ids])
   }
   const routingAfter = (await q(`SELECT version, "updatedAt" FROM routings WHERE code = $1`, [ROUTING]))[0]
-  check('RT-SH-PLAIN is as it was', routingAfter.version === routingBefore.version && routingAfter.updatedAt.getTime() === routingBefore.updatedAt.getTime())
+  check(`${ROUTING} is as it was`, routingAfter.version === routingBefore.version && routingAfter.updatedAt.getTime() === routingBefore.updatedAt.getTime())
   check('the item it made is gone again', !(await q(`SELECT 1 FROM items WHERE "styleId" = $1 AND "createdAt" >= $2`, [style.id, started])).length)
   await browser.close()
   await db.end()
