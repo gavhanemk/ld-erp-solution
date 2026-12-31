@@ -1351,6 +1351,13 @@ export function ProcessDialog({
     </SidePanel>
   )
 
+  /** The header's second line on one line, the whole of it on hover: the header keeps one height on every screen. */
+  const oneLine = (s: string) => (
+    <span className="block truncate" title={s}>
+      {s}
+    </span>
+  )
+
   // The window's three screens, at its top (29 Dec 2026, the owner: "move Not enough in store? Reserve stock, Raise
   // indent to the top as separate toggleable screens"): the same tabs on each, so any one is a press away.
   const screenTabs = (
@@ -1488,10 +1495,12 @@ export function ProcessDialog({
       <FormFrame
         icon={current.icon}
         title="Issue material"
-        subtitle={`${mr.mrNumber} · asked by ${mr.department.name} · ${materials(mr.lines.length)}${mo ? ` · ${mo.moNumber}` : ''}${mr.so ? ` · ${mr.so.customer.name}` : ''}`}
+        subtitle={oneLine(`${mr.mrNumber} · asked by ${mr.department.name} · ${materials(mr.lines.length)}${mo ? ` · ${mo.moNumber}` : ''}${mr.so ? ` · ${mr.so.customer.name}` : ''}`)}
         width="max-w-none"
-        // The details panel open: the window at full height, so the panel has room whatever is left to issue.
-        className={showDetails ? 'h-full' : ''}
+        // Full height on every screen (31 Dec 2026, the owner: "make the Issue from Store screen the same height as
+        // the Reserve Stock screen"): switching between Issue, Reserve and Raise indent never moves or resizes the
+        // window, and the details panel has room whatever is left to issue.
+        className="h-full"
         sheet
         headerExtra={
           <>
@@ -1706,8 +1715,10 @@ export function ProcessDialog({
     <FormFrame
       icon={current.icon}
       title={mr.mrNumber}
-      subtitle={`${mr.department.name} asked for ${mr.lines.length} ${mr.lines.length === 1 ? 'item' : 'items'}${mo ? ` for ${mo.moNumber}` : ''}${mr.so ? ` · ${mr.so.customer.name}` : ''}`}
+      subtitle={oneLine(`${mr.department.name} asked for ${mr.lines.length} ${mr.lines.length === 1 ? 'item' : 'items'}${mo ? ` for ${mo.moNumber}` : ''}${mr.so ? ` · ${mr.so.customer.name}` : ''}`)}
       width="max-w-none"
+      // The same full height as the Issue screen, so switching screens keeps the window where it is.
+      className="h-full"
       sheet
       primary={saveButton}
       primaryInHeader={false}
