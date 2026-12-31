@@ -66,6 +66,9 @@ import { MasterQuickDialog } from '@/components/masters/MasterQuickDialog'
 import { outsideBrandFormFields } from '@/components/masters/brandFormFields'
 import { brokerFormFields } from '@/components/masters/brokerFormFields'
 
+/** Whose material an order is made from (31 Dec 2026). */
+type MaterialSource = 'CUSTOMER' | 'OURS' | 'MIXED'
+
 interface ItemOption {
   id: string
   code: string
@@ -270,6 +273,8 @@ interface SavedOrder {
   otherCharges: string | number
   isJobWork: boolean
   ownMaterialBilling?: 'IN_JOB_CHARGE' | 'BILLED'
+  materialSource?: MaterialSource | null
+  ownMaterialMarkupPct?: string | number | null
   notes: string | null
   terms: string | null
   charges: Array<{ chargeTypeId: string; amount: string | number; gstRate: string | number; taxTreatment?: 'INCLUSIVE' | 'EXCLUSIVE' | 'NON_TAXABLE' }>
@@ -507,6 +512,18 @@ export function SalesOrderDialog({
   const [isJobWork, setIsJobWork] = useState(false)
   /** Job work: our own trims used on it covered by the job charge, or billed to the customer, as agreed. */
   const [ownBilling, setOwnBilling] = useState<'IN_JOB_CHARGE' | 'BILLED'>('IN_JOB_CHARGE')
+  /** Whose material it is made from (31 Dec 2026): null on an order saved before, until it is picked. */
+  const [materialSource, setMaterialSource] = useState<MaterialSource | null>(null)
+  /** Our material billed at our cost plus this much (%). */
+  const [markup, setMarkup] = useState('')
+  // An order from before shows as it was saved: job work is the customer's material.
+  const sourceShown: MaterialSource = materialSource ?? (isJobWork ? 'CUSTOMER' : 'OURS')
+  /** Whose material: Customer's and Mixed are job work; Mixed bills what we give. */
+  const pickSource = (s: MaterialSource) => {
+    setMaterialSource(s)
+    setIsJobWork(s !== 'OURS')
+    if (s === 'MIXED') setOwnBilling('BILLED')
+  }
   const [customerId, setCustomerId] = useState('')
   // The Customer master's form over this one: a new customer, or the picked one's details changed.
   const [customerForm, setCustomerForm] = useState<{ editId?: string; typed?: string } | null>(null)
@@ -684,6 +701,8 @@ export function SalesOrderDialog({
     setSaved(null)
     setIsJobWork(false)
     setOwnBilling('IN_JOB_CHARGE')
+    setMaterialSource('OURS')
+    setMarkup('')
     setCustomerId('')
     setBrandId('')
     setBrandPicked(false)
@@ -789,6 +808,7 @@ export function SalesOrderDialog({
                     brandId: string
                     outsideBrandId: string | null
                     isJobWork: boolean
+                    materialSource?: MaterialSource | null
                     lines: Array<{
                       styleId: string
                       styleCode: string
@@ -829,6 +849,8 @@ export function SalesOrderDialog({
           setOutsidePicked(true)
           setIsJobWork(o.isJobWork)
           setOwnBilling(o.ownMaterialBilling ?? 'IN_JOB_CHARGE')
+          setMaterialSource(o.materialSource ?? null)
+          setMarkup(Number(o.ownMaterialMarkupPct ?? 0) ? String(Number(o.ownMaterialMarkupPct)) : '')
           setCustomerId(o.customerId)
           setOrderDate(day(o.orderDate))
           setDeliveryDate(day(o.deliveryDate))
@@ -910,7 +932,7 @@ export function SalesOrderDialog({
             setBrokerId(cust.brokerId ?? '')
             setBrokerPct(cust.brokeragePercent != null ? String(Number(cust.brokeragePercent)) : '')
           }
-          setIsJobWork(quote.isJobWork)
+          pickSource(quote.isJobWork ? 'CUSTOMER' : 'OURS')
           // The quotation's brand goes on to the order.
           if (quote.brandId) {
             setBrandId(quote.brandId)
@@ -972,7 +994,7 @@ export function SalesOrderDialog({
               setBrokerPct(cust.brokeragePercent != null ? String(Number(cust.brokeragePercent)) : '')
             }
           }
-          setIsJobWork(moPrefill.isJobWork)
+          pickSource(moPrefill.materialSource ?? (moPrefill.isJobWork ? 'CUSTOMER' : 'OURS'))
           setBrandId(moPrefill.brandId)
           setBrandPicked(true)
           if (moPrefill.outsideBrandId) {
@@ -1085,7 +1107,7 @@ export function SalesOrderDialog({
     setPlaceOfSupply('')
     const c = row ?? customers.find((x) => x.id === id)
     if (!c) return
-    if (!typeTouched) setIsJobWork(c.type === 'JOB_WORK')
+    if (!typeTouched) pickSource(c.type === 'JOB_WORK' ? 'CUSTOMER' : 'OURS')
     if (!addressTouched) setDeliveryAddress(deliveryAddressOf(c))
     if (!billingTouched) setBillingAddress(billingAddressOf(c))
     if (!brokerTouched) {
@@ -1595,6 +1617,9 @@ export function SalesOrderDialog({
       outsideBrandId: outsideBrandId || null,
       isJobWork,
       ownMaterialBilling: isJobWork ? ownBilling : 'IN_JOB_CHARGE',
+      // Left out on an order from before until somebody picks it, so it reads as it always did.
+      ...(materialSource ? { materialSource } : {}),
+      ownMaterialMarkupPct: isJobWork && ownBilling === 'BILLED' ? Number(markup) || 0 : 0,
       orderDate,
       deliveryDate: deliveryDate || null,
       customerPORef: poRef.trim() || null,
@@ -2563,41 +2588,67 @@ export function SalesOrderDialog({
                     label="Order type"
                     icon={Package}
                     htmlFor="so-type"
-                    help={isJobWork ? 'The customer sends their fabric; we bill the job charge.' : undefined}
+                    help={
+                      sourceShown === 'MIXED'
+                        ? 'The customer sends some materials, we give the rest. Pick whose each one is on the MO.'
+                        : isJobWork
+                          ? 'The customer sends their fabric; we bill the job charge.'
+                          : undefined
+                    }
                   >
                     <SmartSelect
                       id="so-type"
                       className="form-input pl-9"
-                      value={isJobWork ? 'job' : 'own'}
+                      value={sourceShown}
                       onChange={(e) => {
-                        setIsJobWork(e.target.value === 'job')
+                        pickSource(e.target.value as MaterialSource)
                         setTypeTouched(true)
                       }}
                     >
-                      <option value="own">Own order</option>
-                      <option value="job" data-sub="Made from the customer's own fabric and trims">Customer&apos;s material (job work)</option>
+                      <option value="OURS" data-sub="We buy the fabric and trims">Our material</option>
+                      <option value="CUSTOMER" data-sub="Made from the customer's own fabric and trims">Customer&apos;s material (job work)</option>
+                      <option value="MIXED" data-sub="The customer sends some, we give the rest and bill it">Mixed: theirs and ours</option>
                     </SmartSelect>
                   </Field>
                   {isJobWork && (
                     <Field
-                      label="Our trims on it"
+                      label="Our material on it"
                       icon={Package}
                       htmlFor="so-own-material"
                       help={
-                        ownBilling === 'BILLED'
-                          ? 'Their cost is shown on the order and offered as a charge on each invoice.'
-                          : 'The job charge covers our trims and thread; their cost is still tracked on the order.'
+                        sourceShown === 'MIXED'
+                          ? 'Mixed: what we give is billed to the customer at what it cost us, added to each invoice.'
+                          : ownBilling === 'BILLED'
+                            ? 'Its cost is shown on the order and offered as a charge on each invoice.'
+                            : 'The job charge covers our trims and thread; their cost is still tracked on the order.'
                       }
                     >
                       <SmartSelect
                         id="so-own-material"
                         className="form-input pl-9"
                         value={ownBilling}
+                        disabled={sourceShown === 'MIXED'}
                         onChange={(e) => setOwnBilling(e.target.value as 'IN_JOB_CHARGE' | 'BILLED')}
                       >
                         <option value="IN_JOB_CHARGE">In the job charge</option>
                         <option value="BILLED">Billed separately (agreed with the customer)</option>
                       </SmartSelect>
+                    </Field>
+                  )}
+                  {isJobWork && ownBilling === 'BILLED' && (
+                    <Field label="Markup on our material (%)" htmlFor="so-markup" help="Added to what it cost us. Leave it empty to bill at cost.">
+                      <input
+                        id="so-markup"
+                        type="number"
+                        inputMode="decimal"
+                        min={0}
+                        max={100}
+                        step="0.01"
+                        className="form-input"
+                        value={markup}
+                        placeholder="0"
+                        onChange={(e) => setMarkup(e.target.value)}
+                      />
                     </Field>
                   )}
                   <Field label="Buyer PO no." icon={FileText} htmlFor="so-po">

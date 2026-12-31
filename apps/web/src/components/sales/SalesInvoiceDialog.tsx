@@ -119,7 +119,16 @@ interface Prepared {
   /** India dates: today, and the year's last invoice, which a new one may not be dated before. */
   dateRange?: { today: string; yearStart: string; lastInvoice: { invoiceNumber: string; day: string } | null }
   /** A job-work order that bills our own trims separately: their cost, what is billed, what is left to bill. */
-  ownMaterial?: { cost: number; billed: number; toBill: number; lines: Array<{ item: { name: string; uom: string | null }; qty: number; value: number }> } | null
+  ownMaterial?: {
+    cost: number
+    /** Added to our cost (%), as the order agreed; 0 bills at cost. */
+    markupPct?: number
+    billed: number
+    toBill: number
+    lines: Array<{ item: { name: string; uom: string | null }; qty: number; value: number }>
+    /** The order says whose material it is (31 Dec 2026): the charge is added by itself, still editable. */
+    auto?: boolean
+  } | null
 }
 
 interface ChargeTypeOption extends ChargeMasterConfig {
@@ -306,7 +315,8 @@ export function SalesInvoiceDialog({
         if (!alive) return
         const d = p.data
         setPrep(d)
-        setChargeTypes(ct.rows.filter((x) => x.isActive && x.applyOnSale).sort((a, b) => a.name.localeCompare(b.name)))
+        const types = ct.rows.filter((x) => x.isActive && x.applyOnSale).sort((a, b) => a.name.localeCompare(b.name))
+        setChargeTypes(types)
         setInvoiceDate(d.dateRange?.today ?? day(d.defaults.invoiceDate))
         setDueDate(day(d.defaults.dueDate))
         setBillingAddress(d.order.billingAddress || d.customer.billingAddress)
@@ -331,14 +341,28 @@ export function SalesInvoiceDialog({
         setCartons(d.packages?.cartons != null ? String(d.packages.cartons) : '')
         setLinePcs({})
         setCharges(
-          d.charges.map((c) => ({
+          d.charges.map((c): ChargeDraft => ({
             key: `c${++chargeKey}`,
             chargeTypeId: c.chargeTypeId,
             amount: String(c.inputAmount ?? c.amount),
             gstRate: String(c.gstRate),
             treatment: c.taxTreatment,
             sourceChargeId: c.sourceChargeId, config: savedChargeConfig(c), amountMode: c.amountMode ?? 'FIXED',
-          }))
+          })).concat(
+            // Our material the order bills (Mixed, or billed separately as chosen): on the invoice already, at cost
+            // plus the order's markup, under a material charge when there is one. Still editable, or taken off.
+            d.ownMaterial?.auto && d.ownMaterial.toBill > 0.005 && types.length > 0
+              ? [
+                  {
+                    key: `c${++chargeKey}`,
+                    chargeTypeId: types.find((t) => /material|trim/i.test(t.name) && !d.charges.some((c) => c.chargeTypeId === t.id))?.id ?? '',
+                    amount: String(d.ownMaterial.toBill),
+                    gstRate: '',
+                    ownMaterial: true,
+                  } as ChargeDraft,
+                ]
+              : []
+          )
         )
         setOtherCharges(d.otherCharges > 0 ? String(d.otherCharges) : '')
         setNotes('')
@@ -642,6 +666,11 @@ export function SalesInvoiceDialog({
 
   const save = async () => {
     if (!prep || !totals || blocker) return
+    // A charge for our material with no type would be dropped from the bill without a word.
+    if (charges.some((c) => c.ownMaterial && !c.chargeTypeId && Number(c.amount) > 0)) {
+      setError('Pick which charge bills our material, or take it off.')
+      return
+    }
     if (gstinProblem) {
       setGstinChecked(true)
       gstinRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
@@ -1021,7 +1050,8 @@ export function SalesInvoiceDialog({
                     {/* The order bills our own trims separately: what is still to bill, offered as a charge. */}
                     {prep.ownMaterial && prep.ownMaterial.toBill > 0.005 && !charges.some((c) => c.ownMaterial) && (
                       <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
-                        Our own trims on {prep.order.soNumber} are billed separately: ₹{inr(prep.ownMaterial.toBill)} still to bill at cost
+                        Our own material on {prep.order.soNumber} is billed separately: ₹{inr(prep.ownMaterial.toBill)} still to bill at cost
+                        {(prep.ownMaterial.markupPct ?? 0) > 0 ? ` + ${prep.ownMaterial.markupPct}%` : ''}
                         {prep.ownMaterial.billed > 0 ? ` (₹${inr(prep.ownMaterial.billed)} billed already)` : ''} —{' '}
                         {prep.ownMaterial.lines.map((l) => `${pcs(l.qty)} ${l.item.uom ?? ''} ${l.item.name}`.replace(/\s+/g, ' ')).join(', ')}.{' '}
                         <button
@@ -1042,8 +1072,8 @@ export function SalesInvoiceDialog({
                             <div key={c.key} className="space-y-0.5">
                             <div className="flex items-center gap-1.5">
                               {c.ownMaterial && (
-                                <span className="badge-neutral shrink-0 text-[10px]" title="Bills our own trims used on this job-work order">
-                                  our trims
+                                <span className="badge-neutral shrink-0 text-[10px]" title="Bills our own material used on this job-work order" data-own-material-charge>
+                                  our material
                                 </span>
                               )}
                               <SmartSelect
@@ -1052,7 +1082,7 @@ export function SalesInvoiceDialog({
                                 onChange={(e) => setCharge(c.key, { chargeTypeId: e.target.value, gstRate: '', config: undefined, sourceChargeId: undefined, taxOverride: undefined })}
                                 aria-label={`Charge ${i + 1}`}
                               >
-                                <option value="">{c.ownMaterial ? 'Which charge bills our trims…' : 'Charge…'}</option>
+                                <option value="">{c.ownMaterial ? 'Which charge bills our material…' : 'Charge…'}</option>
                                 {chargeTypes
                                   .filter((ct) => !taken.has(ct.id))
                                   .map((ct) => (

@@ -88,6 +88,9 @@ export interface OrderDetailFull {
   shortCloseReason: string | null
   /** Job work: our own trims on it covered by the job charge, or billed. */
   ownMaterialBilling?: 'IN_JOB_CHARGE' | 'BILLED'
+  /** Whose material it is made from (31 Dec 2026); null on orders from before. */
+  materialSource?: 'CUSTOMER' | 'OURS' | 'MIXED' | null
+  ownMaterialMarkupPct?: string | number | null
   /** Closed or cancelled with the customer's material not all accounted for, on a manager's say. */
   materialExceptionAt?: string | null
   materialExceptionReason?: string | null
@@ -483,13 +486,19 @@ export function SalesOrderDetailDialog({
                   {look && <span className={look.cls}>{look.label}</span>}
                   {late && <span className="badge-danger">Overdue</span>}
                   {o?.isJobWork && (
-                    <span className="badge-purple" title="Made from the customer's own fabric and trims">
-                      Customer&apos;s material
+                    <span
+                      className="badge-purple"
+                      data-so-source={o.materialSource ?? 'CUSTOMER'}
+                      title={o.materialSource === 'MIXED' ? 'The customer sends some materials, we give the rest' : "Made from the customer's own fabric and trims"}
+                    >
+                      {o.materialSource === 'MIXED' ? 'Mixed material' : 'Customer\u2019s material'}
                     </span>
                   )}
                   {o?.isJobWork && (
-                    <span className="badge-neutral" title="Our own trims and thread used on it">
-                      {o.ownMaterialBilling === 'BILLED' ? 'Our trims billed separately' : 'Our trims in the job charge'}
+                    <span className="badge-neutral" title="Our own material used on it">
+                      {o.ownMaterialBilling === 'BILLED'
+                        ? `Ours billed separately${Number(o.ownMaterialMarkupPct ?? 0) > 0 ? ` at cost + ${Number(o.ownMaterialMarkupPct)}%` : ' at cost'}`
+                        : 'Our trims in the job charge'}
                     </span>
                   )}
                 </div>

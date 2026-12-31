@@ -105,6 +105,8 @@ interface MoDetail {
   heldAt: string | null
   /** Made from the customer's own material: from its sales order, or a direct job-work MO. */
   isJobWork?: boolean
+  /** Whose material (31 Dec 2026): the customer's, ours or mixed; null on orders from before. */
+  materialSource?: 'CUSTOMER' | 'OURS' | 'MIXED' | null
   /** How it's made (job work design Part 2): empty while not chosen. */
   makeMode?: MakeMode | null
   outsourceJobWorker?: { id: string; code: string; name: string } | null
@@ -195,6 +197,8 @@ interface MaterialPlan {
   mo: {
     so: { id: string; soNumber: string; customerId: string; isJobWork: boolean; customer: { name: string } } | null
     isJobWork?: boolean
+    /** Whose material: the sales order's when it has one, else the MO's own. */
+    materialSource?: 'CUSTOMER' | 'OURS' | 'MIXED' | null
     /** Whose material a line may be: the order's customer, or a direct job-work MO's. */
     owner?: { id: string; name: string } | null
   }
@@ -343,8 +347,8 @@ export function ManufacturingOrderDetailDialog({
     [loadFlow],
   )
 
-  // Rows turned to the other owner by the person: "this fabric is ours after all".
-  const [swap, setSwap] = useState<Set<string>>(new Set())
+  // A row being turned to the other owner ("this fabric is ours after all"): saved on the order.
+  const [flipping, setFlipping] = useState<string | null>(null)
   // The materials table, to find its Ask now boxes by row, and the button after them, for Enter.
   const tableRef = useRef<HTMLTableElement>(null)
   const raiseRef = useRef<HTMLButtonElement>(null)
@@ -381,19 +385,27 @@ export function ManufacturingOrderDetailDialog({
     setSizes(null)
     setPlan(null)
     setRequiredDate('')
-    setSwap(new Set())
     void load(moId)
     void loadPlan(moId)
   }, [moId, load, loadPlan])
 
-  /** Turns a plan row to the other owner and works the plan out again. */
-  const flip = (r: PlanRow) => {
-    if (!moId) return
-    const next = new Set(swap)
-    if (next.has(r.baseKey)) next.delete(r.baseKey)
-    else next.add(r.baseKey)
-    setSwap(next)
-    void loadPlan(moId, next)
+  /**
+   * Turns a plan row to the other owner (31 Dec 2026, the owner: "specify which materials are supplied by the
+   * customer and which are supplied by us"), saved on the order so every screen and requisition reads the same.
+   */
+  const flip = async (r: PlanRow) => {
+    if (!moId || flipping) return
+    setFlipping(r.key)
+    setError(null)
+    try {
+      const res = await api.put<{ message?: string }>(`/production/orders/${moId}/material-owner`, { key: r.baseKey, theirs: r.ownership !== 'CUSTOMER_OWNED' })
+      if (res.message) setMessage(res.message)
+      await loadPlan(moId)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not change whose material this is.')
+    } finally {
+      setFlipping(null)
+    }
   }
 
   // Escape closes this window only — not the ones behind it.
@@ -411,7 +423,7 @@ export function ManufacturingOrderDetailDialog({
     onChanged(msg)
     if (moId) {
       await load(moId)
-      await loadPlan(moId, swap)
+      await loadPlan(moId)
     }
   }
 
@@ -727,8 +739,12 @@ export function ManufacturingOrderDetailDialog({
                   </span>
                 )}
                 {(mo?.isJobWork || mo?.so?.isJobWork) && (
-                  <span className="badge-purple" title="Made from the customer's own fabric and trims">
-                    Customer&apos;s material
+                  <span
+                    className="badge-purple"
+                    data-mo-source={plan?.mo.materialSource ?? mo?.materialSource ?? 'CUSTOMER'}
+                    title={(plan?.mo.materialSource ?? mo?.materialSource) === 'MIXED' ? 'The customer sends some materials, we give the rest' : "Made from the customer's own fabric and trims"}
+                  >
+                    {(plan?.mo.materialSource ?? mo?.materialSource) === 'MIXED' ? 'Mixed material' : 'Customer\u2019s material'}
                   </span>
                 )}
               </div>
@@ -1243,8 +1259,9 @@ export function ManufacturingOrderDetailDialog({
                                                         <button
                                                           type="button"
                                                           className={`${r.ownership === 'CUSTOMER_OWNED' ? 'badge-purple' : 'badge-neutral'} cursor-pointer hover:opacity-80`}
-                                                          onClick={() => flip(r)}
-                                                          disabled={loadingPlan}
+                                                          onClick={() => void flip(r)}
+                                                          disabled={loadingPlan || !!flipping}
+                                                          data-flip-owner={r.item.code}
                                                           title={`Switch to ${r.ownership === 'CUSTOMER_OWNED' ? 'our own stock' : `${plan.mo.owner.name}'s stock`}`}
                                                         >
                                                           {r.ownership === 'CUSTOMER_OWNED' ? `${plan.mo.owner.name}'s` : 'Ours'} ⇄

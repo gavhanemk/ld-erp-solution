@@ -61,6 +61,8 @@ interface Plan {
     soNumber: string
     status: string
     isJobWork: boolean
+    /** Whose material it is made from (31 Dec 2026); null on orders from before. */
+    materialSource?: 'CUSTOMER' | 'OURS' | 'MIXED' | null
     deliveryDate: string | null
     customer: { name: string }
     brand: { id: string; name: string }
@@ -84,6 +86,8 @@ interface SavedMo {
   customerId: string | null
   /** Made from the customer's own material. */
   isJobWork: boolean
+  /** Whose material (31 Dec 2026): the customer's, ours or mixed; null on orders from before. */
+  materialSource?: 'CUSTOMER' | 'OURS' | 'MIXED' | null
   /** How it's made (job work design Part 2); empty on an order made before the choice. */
   makeMode?: MakeMode | null
   outsourceJobWorker?: { id: string; name: string } | null
@@ -227,6 +231,9 @@ export function ManufacturingOrderDialog({
   const [customers, setCustomers] = useState<Array<{ id: string; name: string; code: string | null; billingCity: string | null }>>([])
   const [customerId, setCustomerId] = useState('')
   const [isJobWork, setIsJobWork] = useState(false)
+  /** A direct order for a customer: whose material it is made from; null on one saved before, until picked. */
+  const [materialSource, setMaterialSource] = useState<'CUSTOMER' | 'OURS' | 'MIXED' | null>(null)
+  const sourceShown = materialSource ?? (isJobWork ? 'CUSTOMER' : 'OURS')
   // How it's made (job work design Part 2): our factory, some processes outside, or a complete outsource.
   const [howMade, setHowMade] = useState<HowMade>(noHowMade)
   // The customer's brand it is made under (Masters → Outside Brands): follows the styles until picked.
@@ -304,6 +311,7 @@ export function ManufacturingOrderDialog({
     setPurpose('STOCK')
     setCustomerId('')
     setIsJobWork(false)
+    setMaterialSource('OURS')
     setHowMade(noHowMade)
     setOutsideBrandId('')
     setOutsidePicked(false)
@@ -341,6 +349,7 @@ export function ManufacturingOrderDialog({
             setPurpose(mo.data.purpose === 'ORDER' ? 'STOCK' : mo.data.purpose)
             setCustomerId(mo.data.customerId ?? '')
             setIsJobWork(!!mo.data.isJobWork)
+            setMaterialSource(mo.data.materialSource ?? null)
             // A style's colours, saved one after another, come back as one row.
             setDirectLines(
               groupDirectLines(
@@ -580,6 +589,8 @@ export function ManufacturingOrderDialog({
           purpose,
           customerId: purpose === 'CUSTOMER' ? customerId : null,
           isJobWork: purpose === 'CUSTOMER' && isJobWork,
+          // Left out on an order from before until somebody picks it, so it reads as it always did.
+          ...(purpose === 'CUSTOMER' && materialSource ? { materialSource } : {}),
           lines: directLines
             .map((l, i) => ({ l, info: infos[l.styleId], n: directTotals[i] }))
             .filter((x) => x.n > 0)
@@ -918,10 +929,20 @@ export function ManufacturingOrderDialog({
                           )}
                           {purpose === 'CUSTOMER' && (
                             <Field label="Material" htmlFor="mo-jobwork">
-                              <label className="form-input flex cursor-pointer items-center gap-2">
-                                <input id="mo-jobwork" type="checkbox" className="accent-primary h-4 w-4" checked={isJobWork} onChange={(e) => setIsJobWork(e.target.checked)} />
-                                <span className="truncate">The customer&apos;s own material</span>
-                              </label>
+                              <SmartSelect
+                                id="mo-jobwork"
+                                className="form-input"
+                                value={sourceShown}
+                                onChange={(e) => {
+                                  const s = e.target.value as 'CUSTOMER' | 'OURS' | 'MIXED'
+                                  setMaterialSource(s)
+                                  setIsJobWork(s !== 'OURS')
+                                }}
+                              >
+                                <option value="OURS" data-sub="We buy the fabric and trims">Our material</option>
+                                <option value="CUSTOMER" data-sub="Made from the customer's own fabric and trims">Customer&apos;s material</option>
+                                <option value="MIXED" data-sub="The customer sends some, we give the rest">Mixed: theirs and ours</option>
+                              </SmartSelect>
                             </Field>
                           )}
                         </>
@@ -1017,7 +1038,7 @@ export function ManufacturingOrderDialog({
                     <span className="text-foreground font-medium">{o.customer.name}</span>
                     <span className="text-muted-foreground">{o.brand.name}</span>
                     {o.deliveryDate && <span className="text-muted-foreground">Delivery due {formatDate(o.deliveryDate)}</span>}
-                    {o.isJobWork && <span className="badge-purple">Customer&apos;s material</span>}
+                    {o.isJobWork && <span className="badge-purple">{o.materialSource === 'MIXED' ? 'Mixed material' : 'Customer\u2019s material'}</span>}
                   </div>
                 )}
               </Section>

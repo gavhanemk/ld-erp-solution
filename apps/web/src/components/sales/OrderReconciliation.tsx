@@ -52,10 +52,14 @@ interface Recon {
     bomForOrder: number | null
   }>
   ownMaterial?: {
-    lines: Array<{ item: { code: string; name: string; uom: string | null } & ShadeFields; qty: number; value: number }>
+    lines: Array<{ item: { code: string; name: string; uom: string | null } & ShadeFields; qty: number; sentToJobWorker?: number; value: number }>
     value: number
     /** IN_JOB_CHARGE: the job charge covers it. BILLED: billed to the customer as a charge. */
     billing?: 'IN_JOB_CHARGE' | 'BILLED'
+    /** Added to our cost when it is billed (%). */
+    markupPct?: number
+    /** What it bills at: our cost plus the markup. */
+    charge?: number
     billed?: number
     toBill?: number
   }
@@ -202,6 +206,11 @@ export function OrderReconciliation({ orderId, isJobWork }: { orderId: string; i
                   </td>
                   <td className="text-right tabular-nums">
                     {f(m.qty)} {m.item.uom}
+                    {(m.sentToJobWorker ?? 0) > 0.0005 && (
+                      <div className="text-muted-foreground text-[10px]">
+                        {f(m.sentToJobWorker ?? 0)} sent to the job worker
+                      </div>
+                    )}
                   </td>
                   <td className="text-right tabular-nums">{inr(m.value)}</td>
                 </tr>
@@ -210,8 +219,9 @@ export function OrderReconciliation({ orderId, isJobWork }: { orderId: string; i
           </table>
           {own.billing === 'BILLED' ? (
             <p className={`border-border border-t px-3 py-1.5 text-[10px] ${(own.toBill ?? 0) > 0.005 ? 'warn-text' : 'text-muted-foreground'}`}>
-              Billed separately, as agreed: {inr(own.billed ?? 0)} billed so far on its invoices
-              {(own.toBill ?? 0) > 0.005 ? `, ${inr(own.toBill ?? 0)} still to bill at cost — the next invoice offers it as a charge.` : ', nothing left to bill.'}
+              Billed separately, as agreed
+              {(own.markupPct ?? 0) > 0 ? `, at cost + ${own.markupPct}% (${inr(own.charge ?? own.value)})` : ', at cost'}: {inr(own.billed ?? 0)} billed so far on its invoices
+              {(own.toBill ?? 0) > 0.005 ? `, ${inr(own.toBill ?? 0)} still to bill — the next invoice adds it as a charge.` : ', nothing left to bill.'}
             </p>
           ) : (
             <p className="text-muted-foreground border-border border-t px-3 py-1.5 text-[10px]">
