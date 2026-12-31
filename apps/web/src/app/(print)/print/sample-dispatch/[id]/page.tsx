@@ -16,10 +16,9 @@ import {
   shortDate,
   INK,
   MUTED,
-  NUM,
   type SheetColumn,
 } from '@/components/print/StoreSheet'
-import { Box, SubLine } from '@/components/print/doc'
+import { Box, SizePairs, SubLine } from '@/components/print/doc'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { SAMPLE_DISPATCH_MODE_LABEL, type SampleDispatchMode } from '@ld-erp/shared'
 
@@ -114,9 +113,9 @@ export default function PrintSampleDispatch() {
           </>
         ),
         sizes: (
-          <span style={{ fontSize: '9px', ...NUM }}>
-            {cells.map((c) => `${sizeOf(c.sizeId)?.code ?? '?'}:${c.qty}`).join('  ')}
-          </span>
+          <div style={{ fontSize: '9px' }}>
+            <SizePairs pairs={cells.map((c) => ({ code: sizeOf(c.sizeId)?.code ?? '?', qty: c.qty }))} />
+          </div>
         ),
         qty: <strong>{qty(cells.reduce((s, c) => s + c.qty, 0))}</strong>,
       },

@@ -44,7 +44,7 @@ import {
   rateFigure,
 } from '@/components/sampling/specRules'
 import type { Lookups, SampleRequest, SampleRound } from '@/components/sampling/types'
-import { Box, DocTable, HAIR, LINE, SubLine, type DocColumn, type DocRow } from '@/components/print/doc'
+import { Box, DocTable, HAIR, LINE, SizePairs, SubLine, type DocColumn, type DocRow } from '@/components/print/doc'
 import { itemShade } from '@/lib/items'
 
 /** A file as the printed record has it: its name and when it came, never where it is kept. */
@@ -83,7 +83,7 @@ export default function PrintSample() {
   const { request, lookups } = data
   const size = (id: string) => lookups.sizes.find((s) => s.id === id)?.code ?? id
   const rows: Array<{ key: string; cells: Record<string, React.ReactNode> }> = []
-  const add = (round: number | string, section: string, detail: string, result = '') => {
+  const add = (round: number | string, section: string, detail: React.ReactNode, result = '') => {
     rows.push({ key: String(rows.length), cells: { round, section, detail, result } })
   }
   // Old rounds remain on the record, including failed inspections and buyer decisions.
@@ -180,13 +180,11 @@ export default function PrintSample() {
       add(
         round.revision,
         `Sent to the buyer · ${d.number}`,
-        [
-          `${d.recipient} · ${SAMPLE_DISPATCH_MODE_LABEL[d.mode]}${d.courier ? ` ${d.courier}` : ''}${d.awb ? ` ${d.awb}` : ''}`,
-          d.cells.map((c) => `${c.colour} ${size(c.sizeId)}: ${c.qty}`).join(' · '),
-          d.cancelledAt ? `Cancelled: ${d.cancelReason}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n'),
+        <>
+          {`${d.recipient} · ${SAMPLE_DISPATCH_MODE_LABEL[d.mode]}${d.courier ? ` ${d.courier}` : ''}${d.awb ? ` ${d.awb}` : ''}`}
+          <SizePairs pairs={d.cells.map((c) => ({ code: `${c.colour} ${size(c.sizeId)}`, qty: c.qty }))} />
+          {d.cancelledAt ? `Cancelled: ${d.cancelReason}` : ''}
+        </>,
         `${d.cells.reduce((t, c) => t + c.qty, 0)} pieces · ${longDate(d.sentOn)}`
       )
     if (round.submission)

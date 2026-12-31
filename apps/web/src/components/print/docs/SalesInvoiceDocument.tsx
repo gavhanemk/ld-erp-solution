@@ -142,7 +142,7 @@ const DECLARATION =
  * rate and taxable value, the tax split CGST + SGST or IGST, an HSN-wise summary and the total in words — laid out
  * like the sales order (28 Dec 2026, the owner: "make sizes like we have structured sales order … clean structured
  * professional and elegant"): the bill-to block with the invoice's facts beside it, the consignee and transport as
- * bands, the lines with every size and its pieces down their own column, then words beside the totals, the HSN
+ * bands, the lines with every size and its pieces in their own column, then words beside the totals, the HSN
  * summary, terms and signatures. Three copies, picked above the sheet. No IRN: LD is below the e-invoice limit.
  *
  * Drawn by the print page and by the invoice form's preview before it saves (15 Dec 2026), so the preview is the

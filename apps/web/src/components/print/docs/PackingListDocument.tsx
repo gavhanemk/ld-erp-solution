@@ -1,7 +1,7 @@
 'use client'
 
 import { StoreSheet, Eyebrow, TotalsBox, WordsAndTotals, longDate, shortDate, qty, CODE, NUM, type SheetColumn, type TotalLine } from '@/components/print/StoreSheet'
-import { DocTable, type DocRow } from '@/components/print/doc'
+import { DocTable, SizePairs, type DocRow, type SizePair } from '@/components/print/doc'
 import { Code128 } from '@/components/packages/Code128'
 
 /*
@@ -36,13 +36,13 @@ export interface PackingListPayload {
 
 const kg = (v: number | null) => (v == null ? null : `${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })} kg`)
 
-/** Rows of one style and item together: its sizes × pieces on one line. */
+/** Rows of one style and item together, with its sizes and their pieces. */
 function byItem(rows: Array<Row & { grade?: string }>) {
-  const items = new Map<string, { label: string; color: string | null; sizes: string[]; pcs: number }>()
+  const items = new Map<string, { label: string; color: string | null; sizes: SizePair[]; pcs: number }>()
   for (const r of rows) {
     const k = `${r.style}|${r.itemCode}|${r.grade ?? 'A'}`
     const it = items.get(k) ?? { label: `${r.style ? `${r.style} · ` : ''}${r.itemCode}${r.grade === 'B' ? ' (B)' : ''}`, color: r.color, sizes: [], pcs: 0 }
-    it.sizes.push(`${r.size || '—'}×${r.qty}`)
+    it.sizes.push({ code: r.size || '—', qty: r.qty })
     it.pcs += r.qty
     items.set(k, it)
   }
@@ -53,7 +53,7 @@ const COLUMNS: SheetColumn[] = [
   { key: 'carton', head: 'Carton', width: '19%' },
   { key: 'item', head: 'Style · Item', width: '31%' },
   { key: 'color', head: 'Colour', width: '12%' },
-  { key: 'sizes', head: 'Sizes × pcs', width: '30%' },
+  { key: 'sizes', head: 'Size · Pcs', width: '30%' },
   { key: 'pcs', head: 'Pcs', width: '8%', align: 'right' },
 ]
 
@@ -63,7 +63,7 @@ function packingRows(list: PackingListPrint): DocRow[] {
     byItem(rows).map((it, i, all) => ({
       key: `${key}-${i}`,
       ...(i === 0 ? { spans: { carton: all.length } } : { covered: ['carton'] }),
-      cells: { carton: head, item: it.label, color: it.color ?? '—', sizes: <span style={NUM}>{it.sizes.join('  ')}</span>, pcs: <span style={NUM}>{qty(it.pcs)}</span> },
+      cells: { carton: head, item: it.label, color: it.color ?? '—', sizes: <SizePairs pairs={it.sizes} />, pcs: <span style={NUM}>{qty(it.pcs)}</span> },
     }))
   return [
     ...list.cartons.flatMap((c) =>
@@ -114,7 +114,7 @@ export function PackingListDocument({ data, printedAt }: { data: PackingListPayl
         : null
   const totalRows: DocRow[] = byItem(list.totals.bySize).map((it, i) => ({
     key: `t-${i}`,
-    cells: { item: it.label, color: it.color ?? '—', sizes: <span style={NUM}>{it.sizes.join('  ')}</span>, pcs: <span style={NUM}>{qty(it.pcs)}</span> },
+    cells: { item: it.label, color: it.color ?? '—', sizes: <SizePairs pairs={it.sizes} />, pcs: <span style={NUM}>{qty(it.pcs)}</span> },
   }))
   const totals: TotalLine[] = [
     { label: 'Cartons', value: String(list.totals.cartons) },
