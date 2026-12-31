@@ -1,7 +1,7 @@
 'use client'
 
 import { StoreSheet, Dash, Note, PartyLine, TotalsBox, WordsAndTotals, qty, longDate, shortDate, type SheetColumn } from '@/components/print/StoreSheet'
-import { CODE, HAIR, NUM } from '@/components/print/doc'
+import { CODE, SizeCell } from '@/components/print/doc'
 import type { PrintHeader } from '@/components/print/preview'
 import type { MoSummary } from '@/components/production/MoSummaryCard'
 
@@ -31,10 +31,10 @@ export function ManufacturingOrderDocument({ header, data }: { header: PrintHead
   const columns: SheetColumn[] = [
     { key: 'sn', head: 'S.N', width: pct(4), align: 'center' },
     { key: 'code', head: 'Item code', width: pct(11) },
-    { key: 'item', head: 'Item & style', width: pct(37) },
+    { key: 'item', head: 'Item & style', width: pct(27) },
     { key: 'colour', head: 'Colour', width: pct(10) },
     { key: 'bom', head: 'BOM', width: pct(12) },
-    { key: 'sizes', head: 'Size · Pieces', width: pct(20) },
+    { key: 'sizes', head: 'Size · Pieces', width: pct(30) },
     { key: 'uom', head: 'UOM', width: pct(6), align: 'center' },
   ]
   const rows = mo.lines.map((l, i) => ({
@@ -60,21 +60,7 @@ export function ManufacturingOrderDocument({ header, data }: { header: PrintHead
       ) : (
         <div style={SUB}>No BOM yet</div>
       ),
-      sizes: l.sizes.length ? (
-        <div style={{ fontSize: '9px', ...NUM }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'auto auto', justifyContent: 'space-between', columnGap: '6px' }}>
-            {l.sizes
-              .filter((s) => s.qty > 0)
-              .flatMap((s) => [<span key={`${s.size.code}-z`}>{s.size.code}</span>, <span key={`${s.size.code}-q`} style={{ textAlign: 'right' }}>{qty(s.qty)}</span>])}
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: HAIR, marginTop: '2px', paddingTop: '1px', fontWeight: 700 }}>
-            <span>Total</span>
-            <span>{qty(l.totalQty)}</span>
-          </div>
-        </div>
-      ) : (
-        <div style={{ fontWeight: 700, textAlign: 'right', ...NUM }}>{qty(l.totalQty)}</div>
-      ),
+      sizes: <SizeCell pairs={l.sizes.filter((s) => s.qty > 0).map((s) => ({ code: s.size.code, qty: s.qty }))} total={l.totalQty} />,
       uom: 'pcs',
     },
   }))

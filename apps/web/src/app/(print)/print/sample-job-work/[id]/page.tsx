@@ -17,10 +17,9 @@ import {
   CODE,
   INK,
   MUTED,
-  NUM,
   type SheetColumn,
 } from '@/components/print/StoreSheet'
-import { Box, SubLine } from '@/components/print/doc'
+import { Box, SizePairs, SubLine } from '@/components/print/doc'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 
 interface Cell {
@@ -166,8 +165,11 @@ export default function PrintSampleJobWork() {
     const rates = [...new Set(cells.map((c) => c.value ?? 0))]
     const oneRate = rates.length === 1 ? rates[0] : null
     const colourValue = Math.round(cells.reduce((s, c) => s + c.qty * (c.value ?? 0), 0) * 100) / 100
-    const sizeText = (c: Cell) =>
-      `${sizeOf(c.sizeId)?.code ?? '?'}:${c.qty}${lined && oneRate === null ? ` @ ${money(c.value ?? 0)}` : ''}`
+    const sizePair = (c: Cell) => ({
+      code: sizeOf(c.sizeId)?.code ?? '?',
+      qty: c.qty,
+      note: lined && oneRate === null ? `@ ${money(c.value ?? 0)}` : undefined,
+    })
     return {
       key: colour,
       cells: {
@@ -179,7 +181,7 @@ export default function PrintSampleJobWork() {
               Sample garments{req.style ? ` · ${req.style.name}` : ''} · {colour}
             </div>
             <SubLine>
-              <span style={NUM}>{cells.map(sizeText).join('  ')}</span>
+              <SizePairs pairs={cells.map(sizePair)} />
             </SubLine>
             <SubLine>
               For {job.stage.name.toLowerCase()} · {req.number} round {job.round.revision}

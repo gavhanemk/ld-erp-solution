@@ -533,6 +533,50 @@ export function SubLine({ children, style }: { children: React.ReactNode; style?
   return <div style={{ fontSize: '8px', lineHeight: 1.35, marginTop: '1px', letterSpacing: '.01em', ...style }}>{children}</div>
 }
 
+/** A size and its pieces; `note` is printed after them ("@ 120.00"). */
+export interface SizePair {
+  code: string
+  qty: number | string
+  note?: string
+}
+
+/**
+ * "38 - 502 | 40 - 762 | 42 - 762": each size with its own pieces, side by
+ * side, the same on every document (31 Dec 2026). A pair never breaks; a run
+ * too long for its column carries on below. Every pair brings its separator in
+ * front, and the one that starts a row falls outside the box and is clipped,
+ * so no row begins or ends with "|".
+ */
+export function SizePairs({ pairs }: { pairs: SizePair[] }) {
+  return (
+    <div style={{ overflow: 'hidden', ...NUM }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', marginLeft: '-10px' }}>
+        {pairs.map((p, i) => (
+          <span key={`${p.code}-${i}`} style={{ whiteSpace: 'nowrap' }}>
+            <span style={{ display: 'inline-block', width: '10px', textAlign: 'center' }}>|</span>
+            {p.code} - {qty(p.qty)}
+            {p.note ? ` ${p.note}` : ''}
+          </span>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** A line's size cell: its sizes with their pieces and the line's total ruled off below, or the total alone when it has no sizes. */
+export function SizeCell({ pairs, total }: { pairs: SizePair[]; total: number | string }) {
+  if (!pairs.length) return <div style={{ fontWeight: 700, textAlign: 'right', ...NUM }}>{qty(total)}</div>
+  return (
+    <div style={{ fontSize: '9px', ...NUM }}>
+      <SizePairs pairs={pairs} />
+      <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: HAIR, marginTop: '2px', paddingTop: '1px', fontWeight: 700 }}>
+        <span>Total</span>
+        <span>{qty(total)}</span>
+      </div>
+    </div>
+  )
+}
+
 /* ── The closing block ─────────────────────────────────────────────────────── */
 
 export interface TotalLine {

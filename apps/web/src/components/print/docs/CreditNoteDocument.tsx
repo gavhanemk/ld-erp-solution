@@ -17,6 +17,7 @@ import {
   type SheetColumn,
   type TotalLine,
 } from '@/components/print/StoreSheet'
+import { SizePairs } from '@/components/print/doc'
 
 /**
  * What GET /sales/credit-notes/:id/print returns — and POST
@@ -105,7 +106,7 @@ export function CreditNoteDocument({ data }: { data: CreditNotePrint }) {
           </div>
           <div style={{ fontSize: '8.5px', color: GREY, marginTop: '1px' }}>
             <span style={CODE}>{l.item.code}</span>
-            {l.sizes.length > 0 && ` · ${l.sizes.map((s) => `${s.size.code} ${qty(s.qty)}`).join(' · ')}`}
+            {l.sizes.length > 0 && <SizePairs pairs={l.sizes.map((s) => ({ code: s.size.code, qty: s.qty }))} />}
           </div>
         </>
       ),

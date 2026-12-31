@@ -4,6 +4,7 @@ import { Suspense, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { PrintToolbar } from '@/components/print/PrintSheet'
+import { SizePairs } from '@/components/print/doc'
 import { QrCode } from '@/components/packages/QrCode'
 import { stickerLink } from '@/lib/stickerLink'
 import { Code128 } from '@/components/packages/Code128'
@@ -215,7 +216,7 @@ function CartonSticker({ c, company, logo, linkAddress }: { c: Carton; company: 
           <tr>
             <th>Style</th>
             <th>Item</th>
-            <th>Sizes × pcs</th>
+            <th>Size · Pcs</th>
             <th style={{ textAlign: 'right' }}>Pcs</th>
           </tr>
         </thead>
@@ -230,13 +231,7 @@ function CartonSticker({ c, company, logo, linkAddress }: { c: Carton; company: 
                 {it.description && <div style={{ fontSize: '6.5pt', color: '#555' }}>{it.description}</div>}
               </td>
               <td className="ct-sizes">
-                {it.sizes
-                  .filter((s) => inSize(s) > 0)
-                  .map((s) => (
-                    <div key={s.sizeId}>
-                      {s.code} × {inSize(s)}
-                    </div>
-                  ))}
+                <SizePairs pairs={it.sizes.filter((s) => inSize(s) > 0).map((s) => ({ code: s.code, qty: inSize(s) }))} />
               </td>
               <td className="n">{inItem(it)}</td>
             </tr>

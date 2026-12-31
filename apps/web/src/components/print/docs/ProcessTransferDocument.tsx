@@ -16,7 +16,7 @@ import {
   type SheetColumn,
   type TotalLine,
 } from '@/components/print/StoreSheet'
-import { Box, DocTable, SubLine } from '@/components/print/doc'
+import { Box, DocTable, SizePairs, SubLine } from '@/components/print/doc'
 import { moCustomer } from '@/components/production/moCustomer'
 import { QrCode } from '@/components/packages/QrCode'
 import { stickerLink } from '@/lib/stickerLink'
@@ -85,20 +85,21 @@ export interface ProcessTransferPrint {
   }
 }
 
-const CARD_COLS: SheetColumn[] = [
+/** `mixed`: a bundle holds more than one size, so the sizes need room for their pieces. */
+const cardCols = (mixed: boolean): SheetColumn[] => [
   { key: 'sn', head: 'S.N', width: '6%', align: 'center' },
-  { key: 'bundle', head: 'Bundle', width: '24%' },
-  { key: 'line', head: 'Style · colour', width: '26%' },
-  { key: 'size', head: 'Size', width: '8%', align: 'center' },
+  { key: 'bundle', head: 'Bundle', width: mixed ? '17%' : '24%' },
+  { key: 'line', head: 'Style · colour', width: mixed ? '20%' : '26%' },
+  { key: 'size', head: 'Size', width: mixed ? '21%' : '8%', align: 'center' },
   { key: 'sent', head: 'Sent', width: '10%', align: 'right' },
   { key: 'got', head: 'Received', width: '12%', align: 'right' },
   { key: 'diff', head: 'Short / over', width: '14%', align: 'right' },
 ]
 const CHALLAN_COLS: SheetColumn[] = [
   { key: 'sn', head: 'S.N', width: '5%', align: 'center' },
-  { key: 'desc', head: 'Description of goods', width: '39%' },
+  { key: 'desc', head: 'Description of goods', width: '34%' },
   { key: 'hsn', head: 'HSN', width: '9%', align: 'center' },
-  { key: 'sizes', head: 'Sizes', width: '17%' },
+  { key: 'sizes', head: 'Sizes', width: '22%' },
   { key: 'qty', head: 'Pieces', width: '9%', align: 'right' },
   { key: 'rate', head: 'Rate', width: '9%', align: 'right' },
   { key: 'value', head: 'Value (₹)', width: '12%', align: 'right' },
@@ -115,11 +116,12 @@ const yearOn = (d: string) => {
 const stepName = (s: { name: string; department: { name: string } }) =>
   s.department.name && s.department.name !== s.name ? `${s.name} (${s.department.name})` : s.name
 
-/** A line's pieces by the size they are now ("M:3 L:7"), else the size it was cut in. */
+/** A line's pieces by the size they are now ("M - 3 | L - 7"), else the size it was cut in. */
 const sizesOf = (l: Line) => (l.sizesNow?.length ? l.sizesNow : l.bundle.size ? [{ code: l.bundle.size.code, qty: l.dispatchedQty }] : [])
 const sizeWords = (l: Line) => {
   const s = sizesOf(l)
-  return s.length === 1 ? s[0].code : s.map((z) => `${z.code}:${z.qty}`).join(' ')
+  if (!s.length) return '—'
+  return s.length === 1 ? s[0].code : <SizePairs pairs={s} />
 }
 
 const ANNEX_COLS: SheetColumn[] = [
@@ -201,7 +203,7 @@ export function ProcessTransferDocument({
             </>
           ),
           hsn: good?.hsnCode ?? '—',
-          sizes: [...g.sizes.entries()].map(([s, n]) => `${s}:${n}`).join(' ') || '—',
+          sizes: g.sizes.size ? <SizePairs pairs={[...g.sizes.entries()].map(([code, n]) => ({ code, qty: n }))} /> : '—',
           qty: <strong>{qty(g.pieces)}</strong>,
           rate: good?.rate ? money(good.rate) : '—',
           value: value ? money(value) : '—',
@@ -255,7 +257,7 @@ export function ProcessTransferDocument({
       cells: {
         sn: i + 1,
         bundle: <span style={CODE}>{l.bundle.code}</span>,
-        size: sizeWords(l) || '—',
+        size: sizeWords(l),
         color: l.bundle.moLine.color,
         lot: l.bundle.cuttingOrder?.lotNo || '—',
         ply: l.bundle.plyFrom != null && l.bundle.plyTo != null ? `${l.bundle.plyFrom}–${l.bundle.plyTo}` : '—',
@@ -372,7 +374,7 @@ export function ProcessTransferDocument({
             {l.bundle.moLine.style.code} · {l.bundle.moLine.color}
           </span>
         ),
-        size: sizeWords(l) || '—',
+        size: sizeWords(l),
         sent: <strong>{qty(l.dispatchedQty)}</strong>,
         got: l.receivedQty ? qty(l.receivedQty) : '',
         diff: l.shortQty ? `${l.shortQty} short` : l.excessQty ? `${l.excessQty} over` : counted ? '—' : '',
@@ -446,7 +448,7 @@ export function ProcessTransferDocument({
           ),
         },
       ]}
-      columns={CARD_COLS}
+      columns={cardCols(lines.some((l) => sizesOf(l).length > 1))}
       rows={rows}
       after={
         <>
