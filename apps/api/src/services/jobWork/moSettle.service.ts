@@ -139,6 +139,28 @@ async function piecesBackOf(db: Db, s: Scope) {
     }
     return by
   }
+  // Cut by the job worker on the cutting sheet (Part 6): the pieces they cut, good and rejected at the lay, are back.
+  if (s.storeIds.length) {
+    const cuts = await db.cuttingOrder.findMany({
+      where: { jobWorkOrderId: { in: s.storeIds }, status: 'COMPLETED', moLineId: { not: null } },
+      select: { moLineId: true, actualPieces: true, sizeBreakup: true, rejectedBreakup: true },
+    })
+    const sized = (v: unknown) => (v && typeof v === 'object' ? Object.entries(v as Record<string, number>).filter(([, q]) => Number(q) > 0) : [])
+    for (const c of cuts) {
+      const good = sized(c.sizeBreakup)
+      if (!good.length && c.actualPieces > 0) good.push(['', c.actualPieces])
+      for (const [sizeId, q] of good) {
+        const x = at(slotKey(c.moLineId!, sizeId || null))
+        x.back += Number(q)
+        x.accepted += Number(q)
+      }
+      for (const [sizeId, q] of sized(c.rejectedBreakup)) {
+        const x = at(slotKey(c.moLineId!, sizeId || null))
+        x.back += Number(q)
+        x.rejected += Number(q)
+      }
+    }
+  }
   if (!s.floorIds.length) return by
   const entries = await db.wipEntry.findMany({
     where: { event: { jobWorkOrderId: { in: s.floorIds }, reversedAt: null, reversalOfId: null, type: { in: ['VENDOR_RETURN', 'DISPATCH'] } } },

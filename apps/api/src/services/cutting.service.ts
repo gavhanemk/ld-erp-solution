@@ -150,6 +150,7 @@ export async function cuttingPrep(db: Db, moId: string) {
       totalCutQty: true,
       isJobWork: true,
       customerId: true,
+      makeMode: true,
       so: { select: { id: true, soNumber: true, isJobWork: true, customerId: true, customer: { select: { name: true } } } },
       lines: {
         select: {
@@ -162,7 +163,7 @@ export async function cuttingPrep(db: Db, moId: string) {
           bom: { select: { lines: { select: { componentItemId: true, colors: true, componentItem: { select: { code: true, category: { select: { name: true, parent: { select: { name: true } } } } } } } } } },
         },
       },
-      steps: { orderBy: { sequence: 'asc' }, select: { id: true, name: true, kind: true } },
+      steps: { orderBy: { sequence: 'asc' }, select: { id: true, name: true, kind: true, execution: true, operationId: true, jobWorker: { select: { id: true, name: true } } } },
       cuttingOrders: {
         where: { status: { not: 'CANCELLED' } },
         orderBy: { createdAt: 'asc' },
@@ -186,6 +187,7 @@ export async function cuttingPrep(db: Db, moId: string) {
           bundleSize: true,
           status: true,
           notes: true,
+          jobWorkOrderId: true,
           fabricItem: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
           panelItem: { select: { code: true, name: true } },
           panelWarehouse: { select: { name: true } },
@@ -253,9 +255,9 @@ export async function cuttingPrep(db: Db, moId: string) {
   }
   const fabrics = [...byItem.values()]
     .map((f) => {
-      const accounted = round3(
-        mo.cuttingOrders.filter((c) => c.fabricItemId === f.itemId).reduce((s, c) => s + Number(c.fabricUsed ?? 0) + Number(c.wastage ?? 0), 0),
-      )
+      // Cuts by a job worker (Part 6) used the fabric on their challan, not this: left out.
+      const ours = mo.cuttingOrders.filter((c) => c.fabricItemId === f.itemId && !c.jobWorkOrderId)
+      const accounted = round3(ours.reduce((s, c) => s + Number(c.fabricUsed ?? 0) + Number(c.wastage ?? 0), 0))
       // Who the fabric still on the floor belongs to. One owner: the panels
       // are theirs. More than one — ours and a customer's, or two customers'
       // — and nobody can say whose a cut panel is, so cutting is refused
@@ -263,9 +265,7 @@ export async function cuttingPrep(db: Db, moId: string) {
       const owners = [...f.owners.values()].filter((o) => o.issued > 0.0005)
       const only = owners.length === 1 ? owners[0] : null
       // Given to cutters on lays still out (not yet used or wasted): not free to give again.
-      const withCutters = round3(
-        mo.cuttingOrders.filter((c) => c.fabricItemId === f.itemId && c.status === 'IN_PROGRESS').reduce((s, c) => s + Number(c.fabricIssued ?? 0), 0),
-      )
+      const withCutters = round3(ours.filter((c) => c.status === 'IN_PROGRESS').reduce((s, c) => s + Number(c.fabricIssued ?? 0), 0))
       return {
         itemId: f.itemId,
         code: f.code,
@@ -340,6 +340,10 @@ export async function cuttingPrep(db: Db, moId: string) {
     db.productionBundle.aggregate({ where: { moId: mo.id }, _max: { bundleNo: true } }),
   ])
   const cuttingStep = mo.steps.find((s) => s.kind === 'CUTTING') ?? null
+  // Cutting done by a job worker (job work Part 6), with our stitching next: issued and received on this sheet like
+  // any lay, against the order's Job Work Out order for its cutting. Not for a complete outsource: its garments come
+  // back made (Part 4).
+  const outside = cuttingStep?.execution === 'OUTSOURCED' && mo.makeMode !== 'COMPLETE_OUTSOURCE' ? await outsideCutting(db, mo.id, cuttingStep, mo.cuttingOrders) : null
 
   return {
     mo: {
@@ -363,6 +367,92 @@ export async function cuttingPrep(db: Db, moId: string) {
     cuttings: mo.cuttingOrders,
     panelItems,
     warehouses,
+    outside,
+  }
+}
+
+/** The order's Job Work Out orders that can be cut on: approved, not closed or cancelled. */
+const CUT_ON: Prisma.JobWorkOrderWhereInput['status'] = { notIn: ['DRAFT', 'CANCELLED', 'CLOSED', 'SHORT_CLOSED'] }
+
+/**
+ * Cutting by a job worker (job work Part 6): the MO's Job Work Out orders for its cutting, each with the fabric its
+ * challans took to the job worker — sent, less what came back, less what the cuts on it used and wasted — in the
+ * shape of the sheet's own fabrics, so a lay is checked against it as one of ours is against the fabric issued to us.
+ */
+async function outsideCutting(
+  db: Db,
+  moId: string,
+  step: { operationId: string; jobWorker: { id: string; name: string } | null },
+  cuts: Array<{ jobWorkOrderId: string | null; fabricItemId: string | null; fabricUsed: Prisma.Decimal | null; wastage: Prisma.Decimal | null; fabricIssued: Prisma.Decimal | null; status: string }>,
+) {
+  const orders = await db.jobWorkOrder.findMany({
+    where: { moId, source: 'STORE', moScope: 'PROCESS', operationId: step.operationId, status: CUT_ON },
+    orderBy: { createdAt: 'asc' },
+    select: {
+      id: true,
+      orderNumber: true,
+      status: true,
+      vendor: { select: { id: true, name: true } },
+      challans: {
+        where: { cancelledAt: null, status: { in: ['SENT', 'PARTLY_BACK', 'CLOSED'] } },
+        select: {
+          lines: {
+            select: {
+              itemId: true,
+              qty: true,
+              ownership: true,
+              ownerCustomerId: true,
+              ownerCustomer: { select: { name: true } },
+              item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } }, category: { select: { name: true, parent: { select: { name: true } } } } } },
+              returnLines: { where: { jobWorkReturn: { cancelledAt: null } }, select: { receivedQty: true } },
+            },
+          },
+        },
+      },
+    },
+  })
+  return {
+    jobWorker: step.jobWorker,
+    orders: orders.map((o) => {
+      const byItem = new Map<string, { line: (typeof o.challans)[number]['lines'][number]; sent: number; owners: Map<string, { ownerCustomerId: string | null; name: string; qty: number }> }>()
+      for (const l of o.challans.flatMap((c) => c.lines)) {
+        if (!isFabric(l.item.category)) continue
+        const net = round3(Number(l.qty) - l.returnLines.reduce((s, r) => s + Number(r.receivedQty), 0))
+        const row = byItem.get(l.itemId) ?? { line: l, sent: 0, owners: new Map() }
+        row.sent = round3(row.sent + net)
+        const theirs = l.ownership === 'CUSTOMER_OWNED' ? l.ownerCustomerId : null
+        const w = row.owners.get(theirs ?? '') ?? { ownerCustomerId: theirs, name: theirs ? (l.ownerCustomer?.name ?? 'the customer') : 'ours', qty: 0 }
+        w.qty = round3(w.qty + net)
+        row.owners.set(theirs ?? '', w)
+        byItem.set(l.itemId, row)
+      }
+      const fabrics = [...byItem.entries()].map(([itemId, { line, sent, owners }]) => {
+        const mine = cuts.filter((c) => c.jobWorkOrderId === o.id && c.fabricItemId === itemId)
+        const accounted = round3(mine.reduce((s, c) => s + Number(c.fabricUsed ?? 0) + Number(c.wastage ?? 0), 0))
+        const withCutters = round3(mine.filter((c) => c.status === 'IN_PROGRESS').reduce((s, c) => s + Number(c.fabricIssued ?? 0), 0))
+        const live = [...owners.values()].filter((w) => w.qty > 0.0005)
+        const only = live.length === 1 ? live[0] : null
+        return {
+          itemId,
+          code: line.item.code,
+          name: line.item.name,
+          designNo: line.item.designNo,
+          color: line.item.color,
+          styleId: line.item.styleId,
+          uom: line.item.uom?.symbol ?? null,
+          fabric: true,
+          issued: sent,
+          theirs: !!only?.ownerCustomerId,
+          ownerCustomerId: only?.ownerCustomerId ?? null,
+          mixed: live.length > 1 ? live.map((w) => w.name) : null,
+          accounted,
+          left: round3(sent - accounted),
+          withCutters,
+          free: round3(sent - accounted - withCutters),
+        }
+      })
+      return { id: o.id, orderNumber: o.orderNumber, status: o.status, jobWorker: o.vendor, fabrics }
+    }),
   }
 }
 
@@ -405,6 +495,8 @@ export const cutterIssueSchema = z.object({
   notes: z.string().trim().max(1000).optional().nullable(),
   /** The rolls handed to the contractor with the lay, ticked (22 Dec 2026): whole rolls, their metres the fabric given. */
   packageIds: z.array(z.string().min(1)).max(200).optional(),
+  /** Cut by a job worker (job work Part 6): the order's Job Work Out order for its cutting; picked when there is one. */
+  jobWorkOrderId: z.string().min(1).optional().nullable(),
 })
 
 /**
@@ -476,6 +568,32 @@ type PrepFabric = Awaited<ReturnType<typeof cuttingPrep>>['fabrics'][number]
  * note. Returns that note, or null. A line whose BOM is not colour-wise may be
  * cut from any fabric issued to the order, as before.
  */
+/**
+ * The Job Work Out order a job worker's cut is on (job work Part 6). Null when the order's cutting is ours. Named,
+ * it must be one of the order's for its cutting; not named, the only one there is.
+ */
+function outsideOrderFor(prep: Awaited<ReturnType<typeof cuttingPrep>>, id: string | null | undefined) {
+  if (!prep.outside) {
+    if (id) throw new AppError(`${prep.mo.moNumber}'s cutting is done here, not by a job worker.`, 400, 'NOT_OUTSIDE')
+    return null
+  }
+  const { orders, jobWorker } = prep.outside
+  if (id) {
+    const o = orders.find((x) => x.id === id)
+    if (!o) throw new AppError(`That is not an open Job Work Out order for ${prep.mo.moNumber}'s cutting.`, 400, 'NOT_THIS_ORDER')
+    return o
+  }
+  if (!orders.length) {
+    throw new AppError(
+      `${prep.mo.moNumber}'s cutting is done outside${jobWorker ? ` by ${jobWorker.name}` : ''}. Send the fabric on Job Work Out (the order's Job work tab) first; the cut pieces are then received here.`,
+      409,
+      'NO_JOB_WORK_OUT',
+    )
+  }
+  if (orders.length > 1) throw new AppError('Say which Job Work Out order this cutting is on.', 400, 'PICK_ORDER')
+  return orders[0]
+}
+
 function colourFabricNote(line: PrepLine, fabric: Pick<PrepFabric, 'itemId' | 'code'> | undefined, reason: string | null | undefined, mayApprove: boolean): string | null {
   if (!line.ownFabrics || !fabric || line.ownFabrics.includes(fabric.itemId)) return null
   const own = line.ownFabricCodes.join(' or ')
@@ -553,27 +671,38 @@ export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutt
   }
   if (mo.held) throw new AppError(`${mo.moNumber} is on hold. Resume it before issuing anything for cutting.`, 409, 'ON_HOLD')
   if (!mo.routed) throw new AppError(`Load ${mo.moNumber}'s stages first: the cutting sheet comes from them.`, 409, 'NO_ROUTE')
-  if (!prep.fabrics.some((f) => f.issued > 0)) {
+  // Cutting done by a job worker (job work Part 6): on the order's Job Work Out order, against the fabric its challans
+  // took to them — never the fabric issued to our floor.
+  const away = outsideOrderFor(prep, d.jobWorkOrderId)
+  const fabrics = away ? away.fabrics : prep.fabrics
+  if (away && !away.fabrics.some((f) => f.issued > 0)) {
+    throw new AppError(`${away.orderNumber} has taken no fabric to ${away.jobWorker.name} yet. Send it on Job Work Out first; the cut pieces are then received here.`, 409, 'NOTHING_SENT')
+  }
+  if (!away && !prep.fabrics.some((f) => f.issued > 0)) {
     throw new AppError(`${mo.moNumber}'s materials have not been issued yet. Raise its requisition and have the store issue it before cutting starts.`, 409, 'MATERIALS_NOT_ISSUED')
   }
   const line = prep.lines.find((l) => l.id === d.moLineId)
   if (!line) throw new AppError(`That colour is not on ${mo.moNumber}`, 400, 'BAD_LINE')
   // A replacement cut is more than the order plans by its nature: checked against the bundle's rejected pieces instead.
   const replacing = await replacementFor(tx as Prisma.TransactionClient, moId, line, d, !!(opts.mayApprove || opts.mayReplace))
-  if (d.fabricItemId && !prep.fabrics.some((f) => f.itemId === d.fabricItemId)) {
-    throw new AppError(`That fabric has not been issued to ${mo.moNumber}. Issue it on the order's requisition first.`, 400, 'FABRIC_NOT_ISSUED')
+  if (d.fabricItemId && !fabrics.some((f) => f.itemId === d.fabricItemId)) {
+    throw new AppError(
+      away ? `That fabric has not gone to ${away.jobWorker.name} on ${away.orderNumber}.` : `That fabric has not been issued to ${mo.moNumber}. Issue it on the order's requisition first.`,
+      400,
+      'FABRIC_NOT_ISSUED',
+    )
   }
   if (d.allowExcess && !opts.mayApprove) throw new AppError('Cutting more than the order plans needs a production manager.', 403, 'NEEDS_APPROVAL')
   const excessOk = !!(d.allowExcess && opts.mayApprove)
   // A colour-wise BOM: nothing goes to a cutter for a colour until its own fabric is issued (or another is allowed).
-  if (line.ownFabrics && !prep.fabrics.some((f) => line.ownFabrics!.includes(f.itemId) && f.issued > 0) && !(d.fabricItemId && d.fabricOverrideReason?.trim())) {
+  if (line.ownFabrics && !fabrics.some((f) => line.ownFabrics!.includes(f.itemId) && f.issued > 0) && !(d.fabricItemId && d.fabricOverrideReason?.trim())) {
     throw new AppError(
       `${line.color}'s fabric (${line.ownFabricCodes.join(', ')}) has not been issued to ${mo.moNumber} yet. Have the store issue it on the order's requisition before cutting ${line.color}.`,
       409,
       'COLOUR_FABRIC_NOT_ISSUED',
     )
   }
-  const fabric = prep.fabrics.find((f) => f.itemId === d.fabricItemId)
+  const fabric = fabrics.find((f) => f.itemId === d.fabricItemId)
   const override = colourFabricNote(line, fabric, d.fabricOverrideReason, !!opts.mayApprove)
   /*
    * The rolls handed over with the lay (22 Dec 2026, the owner): ticked — scanned once already, at the store's
@@ -582,7 +711,9 @@ export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutt
    * rolls: the metres given are theirs. Typed metres stay for fabric with no stickers on the floor.
    */
   const rollIds = [...new Set(d.packageIds ?? [])]
-  const canGive = await rollsToGive(tx, moId, { fabricItemId: d.fabricItemId, cutterName: d.cutterName })
+  // A job worker's rolls went on the challan, scanned there: none are handed over from our floor.
+  if (away && rollIds.length) throw new AppError(`The rolls went to ${away.jobWorker.name} on ${away.orderNumber}'s challan: none are handed over here.`, 400, 'ROLLS_ON_CHALLAN')
+  const canGive = away ? [] : await rollsToGive(tx, moId, { fabricItemId: d.fabricItemId, cutterName: d.cutterName })
   if (!rollIds.length && canGive.length) {
     const codes = [...new Set(canGive.map((r) => r.itemCode))].join(', ')
     throw new AppError(
@@ -611,7 +742,8 @@ export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutt
       noOfLayers: d.noOfLayers ?? null,
       lotNo: d.lotNo || null,
       ratio: d.ratio || null,
-      cutterName: await canonicalCutter(tx, d.cutterName),
+      cutterName: away ? away.jobWorker.name : await canonicalCutter(tx, d.cutterName),
+      jobWorkOrderId: away?.id ?? null,
       ...(replacing ?? {}),
       plannedBreakup: Object.keys(planned).length ? planned : undefined,
       plannedPieces: pieces,
@@ -887,10 +1019,22 @@ export async function createCutting(
   }
   if (mo.held) throw new AppError(`${mo.moNumber} is on hold. Resume it before recording a cutting.`, 409, 'ON_HOLD')
 
-  const fabric = prep.fabrics.find((f) => f.itemId === data.fabricItemId)
+  // Cut by a job worker (job work Part 6): checked against the fabric on their challan, never the fabric issued to us.
+  const away = issue?.jobWorkOrderId ? prep.outside?.orders.find((o) => o.id === issue.jobWorkOrderId) : null
+  if (issue?.jobWorkOrderId && !away) {
+    throw new AppError(`${issue.cutOrderNumber} is on a Job Work Out order that is no longer open. Reopen or settle it under the order's Job work tab.`, 409, 'ORDER_NOT_OPEN')
+  }
+  const fabric = (away ? away.fabrics : prep.fabrics).find((f) => f.itemId === data.fabricItemId)
   if (!data.fabricItemId) throw new AppError('Say which fabric was cut', 400, 'NO_FABRIC')
   if (!fabric) {
-    throw new AppError(`That fabric has not been issued to ${mo.moNumber}. Issue it on the order's requisition first.`, 400, 'FABRIC_NOT_ISSUED')
+    throw new AppError(
+      away ? `That fabric has not gone to ${away.jobWorker.name} on ${away.orderNumber}.` : `That fabric has not been issued to ${mo.moNumber}. Issue it on the order's requisition first.`,
+      400,
+      'FABRIC_NOT_ISSUED',
+    )
+  }
+  if (away && (data.panelItemId || data.panelWarehouseId)) {
+    throw new AppError('Pieces cut by a job worker come onto the floor as bundles, not into a store as panels.', 400, 'PANELS_OUTSIDE')
   }
   if (fabric.mixed) {
     throw new AppError(
@@ -1067,6 +1211,8 @@ export async function createCutting(
           plannedPieces: pieces,
           notes: data.notes || null,
           receiptOfId: issue!.id,
+          // A job worker's batch stays on their Job Work Out order (Part 6).
+          jobWorkOrderId: issue!.jobWorkOrderId,
           cutOrderNumber,
           moId,
           createdById: userId,

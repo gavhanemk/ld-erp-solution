@@ -6068,9 +6068,15 @@ model CuttingOrder {
   /// Made by a job worker (a complete outsource, job work Part 4), never cut here: the record its garments' bundles
   /// hang from once they pass Incoming QC. Kept out of lays and fabric use as an opening one is (isOpening).
   madeOutside    Boolean            @default(false)
+  /// Cut by a job worker (job work Part 6): the MO's Job Work Out order for its cutting, whose challan took the
+  /// fabric to them. Its fabric is accounted on that order (Settle), not against the fabric issued to our floor.
+  /// Set on the issue and carried to each batch received against it. Empty for every cut of ours.
+  jobWorkOrderId String?
+  jobWorkOrder   JobWorkOrder?      @relation("CuttingAtJobWorker", fields: [jobWorkOrderId], references: [id], onDelete: Restrict)
 
   @@index([layGroup])
   @@index([receiptOfId])
+  @@index([jobWorkOrderId])
   @@map("cutting_orders")
 }
 
@@ -6913,6 +6919,8 @@ model JobWorkOrder {
 
   charges   JobWorkCharge[]
   proposals JobWorkProposal[]
+  /// Cut by the job worker on this order (job work Part 6): the issues and batches on the MO's cutting sheet.
+  cuttings  CuttingOrder[]    @relation("CuttingAtJobWorker")
   @@index([source, status])
   @@index([servicePoId])
   @@index([vendorId, status])

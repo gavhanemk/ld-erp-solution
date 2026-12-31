@@ -2634,8 +2634,13 @@ export type Flows = { ins: FlowRow[]; outs: FlowRow[] }
  * departments' sheets, and the figures kept on the order itself.
  */
 export async function stepFigures(db: Db, moId: string, steps: FigureStep[], planned: number, moLineId?: string) {
-  const [held, flows] = await Promise.all([balancesOf(db as Tx, moId, moLineId), flowsOf(db as Tx, moId, moLineId)])
-  return figuresFrom(steps, planned, held, flows)
+  const [held, flows, withCutter] = await Promise.all([
+    balancesOf(db as Tx, moId, moLineId),
+    flowsOf(db as Tx, moId, moLineId),
+    // Pieces a job worker still has to cut (job work Part 6): their issues on the cutting sheet not yet received.
+    (db as Tx).cuttingOrder.aggregate({ where: { moId, ...(moLineId ? { moLineId } : {}), status: 'IN_PROGRESS', jobWorkOrderId: { not: null } }, _sum: { plannedPieces: true } }),
+  ])
+  return figuresFrom(steps, planned, held, flows, { cutOutside: withCutter._sum.plannedPieces ?? 0 })
 }
 
 /**
@@ -2669,7 +2674,14 @@ export async function workFigures(db: Db, moId: string, steps: FigureStep[], pla
 }
 
 /** The same figures, from balances and flows already read — for many job cards at once. */
-export function figuresFrom(steps: FigureStep[], planned: number, held: Array<Pick<BalanceRow, 'stepId' | 'bucket' | 'vendorId' | 'qty'>>, flows: Flows) {
+export function figuresFrom(
+  steps: FigureStep[],
+  planned: number,
+  held: Array<Pick<BalanceRow, 'stepId' | 'bucket' | 'vendorId' | 'qty'>>,
+  flows: Flows,
+  /** Pieces issued to a job worker's cutting and not yet received (Part 6): what an outside cutting stage still has. */
+  extra: { cutOutside?: number } = {},
+) {
   const sorted = [...steps].sort((a, b) => a.sequence - b.sequence)
   const inOf = (stepId: string, bucket: WipBucket, types: WipEventType[]) => sum(flows.ins.filter((r) => r.stepId === stepId && r.bucket === bucket && types.includes(r.eventType)), (r) => r.qty)
   const outOf = (stepId: string, bucket: WipBucket, types: WipEventType[]) => sum(flows.outs.filter((r) => r.stepId === stepId && r.bucket === bucket && types.includes(r.eventType)), (r) => r.qty)
@@ -2758,9 +2770,13 @@ export function figuresFrom(steps: FigureStep[], planned: number, held: Array<Pi
     ].filter(Boolean) as string[]
     // An outside stage is not one of ours (job work Part 6): it shows its job work — sent, back, accepted, still
     // there — never as done here. Back is what left the unit's hands on its returns; accepted, what of it was good.
-    const back = s.execution === 'OUTSOURCED' ? outOf(s.id, 'WIP', ['VENDOR_RETURN']) + outOf(s.id, 'REWORK', ['VENDOR_RETURN']) : 0
-    const outside =
-      s.execution === 'OUTSOURCED'
+    // Cutting done outside (Part 6) comes back cut on the cutting sheet: what was cut is what came back, all of it good
+    // (pieces rejected at the lay are in no bundle); still to come is what the job worker has yet to cut.
+    const cutAway = s.execution === 'OUTSOURCED' && s.kind === 'CUTTING'
+    const back = s.execution === 'OUTSOURCED' ? (cutAway ? cut : outOf(s.id, 'WIP', ['VENDOR_RETURN']) + outOf(s.id, 'REWORK', ['VENDOR_RETURN'])) : 0
+    const outside = cutAway
+      ? { sent: cut + (extra.cutOutside ?? 0), back, accepted: back, rejected: 0, damaged: 0, pending: extra.cutOutside ?? 0 }
+      : s.execution === 'OUTSOURCED'
         ? {
             sent: figures.received + inOf(s.id, 'REWORK', ['DISPATCH']),
             back,
