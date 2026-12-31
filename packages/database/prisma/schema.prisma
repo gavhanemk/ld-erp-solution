@@ -2148,6 +2148,7 @@ model Supplier {
   moOutsourced     ManufacturingOrder[] @relation("MOOutsourceJobWorker")
   moSteps          MOStep[]          @relation("MOStepJobWorker")
   moOutsideProcesses MOOutsideProcess[] @relation("MOOutsideProcessJobWorker")
+  salesOrderLines    SalesOrderLine[]   @relation("SalesOrderLineJobWorker")
   ledger           Ledger?
   sampleStages     SampleStage[]     @relation("SampleStageVendor")
   sampleJobWorks   SampleJobWork[]   @relation("SampleJobWorkVendor")
@@ -2533,6 +2534,16 @@ model SalesOrderLine {
   /// What a B-grade piece of this line is billed at; empty bills it at the
   /// line's own rate.
   bGradeRate  Decimal? @db.Decimal(12, 2)
+  /// The job worker this garment goes to and their charge per piece (31 Dec
+  /// 2026, the owner: "if Job Work Charges and Job Worker Name are entered in
+  /// BOM, pre-fill both in SO and MO, editable"). Filled on the form from the
+  /// line's approved BOM; an MO made from the order starts from them. Empty
+  /// means as the BOM says. Never printed for the customer.
+  jobWorkerId String?
+  jobWorker   Supplier? @relation("SalesOrderLineJobWorker", fields: [jobWorkerId], references: [id], onDelete: SetNull)
+  jobWorkRate Decimal?  @db.Decimal(12, 2)
+
+  @@index([jobWorkerId])
   @@map("sales_order_lines")
 }
 

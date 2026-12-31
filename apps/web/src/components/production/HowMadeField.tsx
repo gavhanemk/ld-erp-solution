@@ -85,12 +85,22 @@ interface Stage {
   ratePerPiece: number | null
   jobWorkRate: number | null
 }
+/** A job worker and a charge per piece: the BOM's pair, or the order line's. */
+interface JobWorkPair {
+  jobWorkerId: string | null
+  jobWorkerName: string | null
+  rate: number | null
+}
 interface Plan {
   mode: MakeMode | null
   jobWorkerId: string | null
   jobWorkerName: string | null
   rate: number | null
   rows: PlanRow[]
+  /** The BOM's job worker and job work charge as one pair (31 Dec 2026): what a complete outsource starts from. */
+  pair?: JobWorkPair
+  /** Its job work rows are on processes the route has no stage for, so read as the whole garment at the job worker. */
+  whole?: boolean
   /** The order's own outside processes (a saved order). */
   exact?: boolean
   /** A saved order: what its BOM says. */
@@ -142,6 +152,7 @@ export function HowMadeField({
   preset,
   fixed,
   styleId,
+  orderJobWork,
 }: {
   value: HowMade
   onChange: (next: HowMade) => void
@@ -157,6 +168,8 @@ export function HowMadeField({
   fixed?: string | null
   /** The style the route is planned for (the order's first): a routing edited or made here is for it. */
   styleId?: string | null
+  /** A new order from a sales order: the job worker and charge its line names, before the BOM's (31 Dec 2026). */
+  orderJobWork?: JobWorkPair | null
 }) {
   const [workers, setWorkers] = useState<JobWorker[]>([])
   const [plan, setPlan] = useState<Plan | null>(null)
@@ -176,6 +189,9 @@ export function HowMadeField({
   const touched = useRef(false)
   const live = useRef(value)
   live.current = value
+  const ordered = useRef(orderJobWork)
+  ordered.current = orderJobWork
+  const orderKey = orderJobWork ? `${orderJobWork.jobWorkerId ?? ''}|${orderJobWork.rate ?? ''}` : ''
 
   useEffect(() => {
     let alive = true
@@ -232,12 +248,23 @@ export function HowMadeField({
         if (!alive) return
         setPlan(r.data)
         if (touched.current) return
-        const mode = r.data.mode && r.data.mode !== 'IN_HOUSE' ? r.data.mode : (preset ?? null)
+        // The order line's job worker and charge first, then the BOM's (31 Dec 2026, the owner: "pre-fill both, keep
+        // both editable"). An order that names job work for a BOM that plans none is a complete outsource.
+        const o = ordered.current
+        const named = !!o && (!!o.jobWorkerId || o.rate != null)
+        const mode = r.data.mode && r.data.mode !== 'IN_HOUSE' ? r.data.mode : named ? 'COMPLETE_OUTSOURCE' : (preset ?? null)
+        const rows = mode === 'SOME_OUTSIDE' ? plannedRows(r.data.route.stages, r.data.rows, false) : null
         onChange({
           mode,
-          jobWorkerId: mode === 'COMPLETE_OUTSOURCE' ? (r.data.jobWorkerId ?? '') : '',
-          rate: mode === 'COMPLETE_OUTSOURCE' && r.data.rate != null ? String(r.data.rate) : '',
-          rows: mode === 'SOME_OUTSIDE' ? plannedRows(r.data.route.stages, r.data.rows, false) : null,
+          jobWorkerId: mode === 'COMPLETE_OUTSOURCE' ? (o?.jobWorkerId ?? r.data.jobWorkerId ?? '') : '',
+          rate: mode === 'COMPLETE_OUTSOURCE' ? str(o?.rate ?? r.data.rate) : '',
+          // Some processes outside: the job worker the order names takes each of them. The order's charge is one
+          // figure for the garment, so it is the process's only when one process goes out; else theirs stay the BOM's.
+          rows: rows?.map((x) => ({
+            ...x,
+            jobWorkerId: o?.jobWorkerId || x.jobWorkerId,
+            rate: rows.length === 1 && o?.rate != null ? str(o.rate) : x.rate,
+          })) ?? null,
         })
       })
       .catch(() => alive && setPlan(null))
@@ -245,9 +272,10 @@ export function HowMadeField({
     return () => {
       alive = false
     }
-    // onChange is the form's setter; the plan is read again only when the BOM changes, or its routing is saved here.
+    // onChange is the form's setter; the plan is read again only when the BOM or the order line's job work changes, or
+    // its routing is saved here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bomId, preset, moId, reload, styleId])
+  }, [bomId, preset, moId, reload, styleId, orderKey])
 
   const stages = useMemo(() => plan?.route.stages ?? [], [plan])
 
@@ -322,8 +350,13 @@ export function HowMadeField({
       const start = value.rows && value.rows.length ? value.rows : rows.length ? rows : plannedRows(stages, bomRows, false)
       pick({ mode, rows: start })
     } else if (mode === 'COMPLETE_OUTSOURCE') {
-      const fromBom = bomPlan?.mode === 'COMPLETE_OUTSOURCE' ? bomPlan : null
-      pick({ mode, jobWorkerId: value.jobWorkerId || fromBom?.jobWorkerId || '', rate: value.rate || str(fromBom?.rate) })
+      // As typed already, else the order line's, else the BOM's job worker and job work charge (31 Dec 2026).
+      const fromBom = bomPlan?.mode === 'COMPLETE_OUTSOURCE' ? bomPlan : (bomPlan?.pair ?? null)
+      pick({
+        mode,
+        jobWorkerId: value.jobWorkerId || orderJobWork?.jobWorkerId || fromBom?.jobWorkerId || '',
+        rate: value.rate || str(orderJobWork?.rate ?? fromBom?.rate),
+      })
     } else pick({ mode })
   }
   const setRow = (operationId: string, patch: Partial<OutsideRow>) => pick({ rows: rows.map((r) => (r.operationId === operationId ? { ...r, ...patch } : r)) })
@@ -360,13 +393,20 @@ export function HowMadeField({
   )
 
   const fromBom =
-    bomPlan && bomPlan.mode === 'COMPLETE_OUTSOURCE'
+    bomPlan && bomPlan.whole
+      ? `The BOM's job work (${bomPlan.rows.map((r) => r.process).join(', ')}${bomPlan.jobWorkerName ? `, ${bomPlan.jobWorkerName}` : ''}${bomPlan.rate != null ? `, ₹${bomPlan.rate}/pc` : ''}) is no stage of the routing, so it is the whole garment at the job worker.`
+      : bomPlan && bomPlan.mode === 'COMPLETE_OUTSOURCE'
       ? `The BOM sends it out whole${bomPlan.jobWorkerName ? ` to ${bomPlan.jobWorkerName}` : ''}${bomPlan.rate != null ? ` at ₹${bomPlan.rate}/pc` : ''}.`
       : bomPlan && bomPlan.mode === 'SOME_OUTSIDE'
         ? `The BOM sends out ${bomPlan.rows.map((r) => `${r.process}${r.jobWorkerName ? ` (${r.jobWorkerName})` : ''}`).join(', ')}.`
         : bomPlan
           ? 'The BOM plans every stage on our own floor: any job worker and rate are set here.'
           : null
+  // The sales order's line names its own job worker and charge (31 Dec 2026): they come in before the BOM's.
+  const fromOrder =
+    orderJobWork && (orderJobWork.jobWorkerId || orderJobWork.rate != null)
+      ? `The sales order names ${[orderJobWork.jobWorkerName, orderJobWork.rate != null ? `₹${orderJobWork.rate}/pc` : null].filter(Boolean).join(' at ')}: filled in below, to change here if need be.`
+      : null
 
   /*
    * Where the stages come from, said in a line (31 Dec 2026, the owner: "from where routing processes are coming"):
@@ -509,7 +549,7 @@ export function HowMadeField({
         </div>
       )}
 
-      {(source || fromBom) && (
+      {(source || fromBom || fromOrder) && (
         <div className="border-border bg-secondary/30 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2" data-route-source>
           <span className="border-border bg-card flex h-8 w-8 shrink-0 items-center justify-center rounded-md border" aria-hidden>
             <Route size={15} className="text-primary" />
@@ -527,6 +567,11 @@ export function HowMadeField({
             {fromBom && (
               <div className="text-muted-foreground mt-0.5 flex items-start gap-1 text-xs">
                 <Info size={12} className="mt-px shrink-0" /> {fromBom}
+              </div>
+            )}
+            {fromOrder && (
+              <div className="text-muted-foreground mt-0.5 flex items-start gap-1 text-xs" data-from-order>
+                <Info size={12} className="mt-px shrink-0" /> {fromOrder}
               </div>
             )}
           </div>

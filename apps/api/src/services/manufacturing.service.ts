@@ -101,6 +101,9 @@ export async function orderForPlanning(db: Db, soId: string, exceptMoId?: string
             select: { id: true, code: true, name: true, color: true, style: { select: { id: true, code: true, name: true } } },
           },
           sizes: { select: { sizeId: true, qty: true, size: { select: { code: true, sequence: true } } }, orderBy: { size: { sequence: 'asc' } } },
+          // The job worker and charge on the order line (31 Dec 2026): the MO's How it's made starts from them.
+          jobWorkRate: true,
+          jobWorker: { select: { id: true, name: true, isActive: true, isJobWorker: true } },
         },
       },
     },
@@ -196,6 +199,15 @@ export async function orderForPlanning(db: Db, soId: string, exceptMoId?: string
         ordered,
         planned: plannedTotal,
         remaining,
+        // A job worker since switched off, or no longer marked one, is not offered.
+        jobWork:
+          (l.jobWorker && l.jobWorker.isActive && l.jobWorker.isJobWorker) || l.jobWorkRate != null
+            ? {
+                jobWorkerId: l.jobWorker?.isActive && l.jobWorker.isJobWorker ? l.jobWorker.id : null,
+                jobWorkerName: l.jobWorker?.isActive && l.jobWorker.isJobWorker ? l.jobWorker.name : null,
+                rate: l.jobWorkRate != null ? Number(l.jobWorkRate) : null,
+              }
+            : null,
         sizes: l.sizes.map((s) => {
           const was = plannedBySize.get(s.sizeId) ?? 0
           const own = Math.min(Math.max(0, Number(s.qty) - was), left)

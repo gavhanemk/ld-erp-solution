@@ -219,6 +219,22 @@ interface LineDraft {
   jobGst: string
   /** What a B-grade piece is billed at; empty bills it at the line's rate. */
   bGradeRate: string
+  /**
+   * The job worker this garment goes to and their charge per piece (31 Dec 2026, the owner: "if Job Work Charges and
+   * Job Worker Name are entered in BOM, pre-fill both in SO and MO, keep both editable"). An MO made from the order
+   * starts from them. Never printed for the customer.
+   */
+  jobWorkerId: string
+  jobWorkRate: string
+  /** Filled in from the line's approved BOM, not picked or typed: it follows the BOM until someone does. */
+  jobWorkAuto?: boolean
+}
+
+/** The approved BOM's job worker and job work charge, as GET /sales/quotations/bom-price gives them. */
+interface BomJobWork {
+  jobWorkerId: string | null
+  jobWorkerName: string | null
+  rate: number | null
 }
 
 type ChargeDraft = SaleChargeDraft
@@ -273,6 +289,9 @@ interface SavedOrder {
     hsnCode?: string | null
     gstRate?: string | number
     bGradeRate?: string | number | null
+    jobWorkerId?: string | null
+    jobWorker?: { id: string; name: string } | null
+    jobWorkRate?: string | number | null
     sizes: Array<{ sizeId: string; qty: string | number }>
   }>
 }
@@ -310,6 +329,9 @@ const blankLine = (): LineDraft => ({
   jobHsn: '',
   jobGst: '',
   bGradeRate: '',
+  jobWorkerId: '',
+  jobWorkRate: '',
+  jobWorkAuto: true,
 })
 
 /**
@@ -551,6 +573,13 @@ export function SalesOrderDialog({
   const [bomLinkMap, setBomLinkMap] = useState<Record<string, BomLinkInfo | null>>({})
   /** The fabric each line's BOM has for its colour, by the same key (null: none). */
   const [bomFabricMap, setBomFabricMap] = useState<Record<string, string | null>>({})
+  /** The job worker and job work charge each line's approved BOM names, by the same key (null: none). */
+  const [bomJobWorkMap, setBomJobWorkMap] = useState<Record<string, BomJobWork | null>>({})
+  /** Suppliers marked Job worker, for a line's job worker; and the names of any a saved line still names. */
+  const [jobWorkers, setJobWorkers] = useState<Array<{ id: string; name: string }>>([])
+  const [jobWorkerNames, setJobWorkerNames] = useState<Record<string, string>>({})
+  /** The job work charge is a cost: shown and typed only by those who may see costs. */
+  const seesJobWorkRate = can('masters.costing', 'view')
   /** A line's BOM opened over the order (16 Dec 2026): made, changed or approved here; then the line reads its BOM again. */
   const [bomAsk, setBomAsk] = useState<{ ask: OrderBomAsk; line: LineDraft } | null>(null)
   /** The order type the last time it was looked at, so a change to job work can be seen. */
@@ -688,6 +717,7 @@ export function SalesOrderDialog({
     setBomPrices({})
     setBomLinkMap({})
     setBomFabricMap({})
+    setBomJobWorkMap({})
     bomAsked.current.clear()
     setAmendReason('')
     setFromQuote(null)
@@ -819,6 +849,8 @@ export function SalesOrderDialog({
           setBillDiscount(Number(o.discountAmount) > 0 ? String(Number(o.discountAmount)) : '')
           setOtherCharges(Number(o.otherCharges) > 0 ? String(Number(o.otherCharges)) : '')
           setCharges(chargeDraftsOf(o.charges))
+          // A job worker a saved line names, by name, even one no longer listed as a job worker.
+          setJobWorkerNames((m) => ({ ...m, ...Object.fromEntries(o.lines.filter((l) => l.jobWorker).map((l) => [l.jobWorker!.id, l.jobWorker!.name])) }))
           setLines(
             o.lines.length
               ? withOwnRates(groupColours(o.lines.map((l) => {
@@ -851,6 +883,10 @@ export function SalesOrderDialog({
                         ? String(Number(l.gstRate))
                         : '',
                     bGradeRate: l.bGradeRate != null ? String(Number(l.bGradeRate)) : '',
+                    jobWorkerId: l.jobWorkerId ?? '',
+                    jobWorkRate: l.jobWorkRate != null ? String(Number(l.jobWorkRate)) : '',
+                    // Nothing named on the saved line: it follows the BOM, as a new line does.
+                    jobWorkAuto: !l.jobWorkerId && l.jobWorkRate == null,
                   }
                 }), itemMap))
               : [blankLine()]
@@ -1594,6 +1630,9 @@ export function SalesOrderDialog({
         jobHsnCode: isJobWork ? p.line.jobHsn.trim() || null : null,
         jobGstRate: isJobWork && p.line.jobGst !== '' ? Number(p.line.jobGst) : null,
         bGradeRate: p.line.bGradeRate !== '' ? Number(p.line.bGradeRate) : null,
+        jobWorkerId: p.line.jobWorkerId || null,
+        // Left out by one who may not see costs: the server keeps the line's charge as it was.
+        ...(seesJobWorkRate ? { jobWorkRate: p.line.jobWorkRate !== '' ? Number(p.line.jobWorkRate) : null } : {}),
         totalQty: p.qty,
         unitPrice: p.rate,
         discount: p.disc,
@@ -1657,15 +1696,19 @@ export function SalesOrderDialog({
     if (l.styleCode.trim()) q.set('styleCode', l.styleCode.trim())
     if (l.color.trim()) q.set('color', l.color.trim())
     api
-      .get<{ data: BomPrice | null; links?: BomLinkInfo | null; fabric?: string | null }>(`/sales/quotations/bom-price?${q.toString()}`)
+      .get<{ data: BomPrice | null; links?: BomLinkInfo | null; fabric?: string | null; jobWork?: BomJobWork | null }>(`/sales/quotations/bom-price?${q.toString()}`)
       .then((r) => {
         setBomPrices((m) => ({ ...m, [k]: r.data }))
         setBomLinkMap((m) => ({ ...m, [k]: r.links ?? null }))
         setBomFabricMap((m) => ({ ...m, [k]: r.fabric ?? null }))
+        setBomJobWorkMap((m) => ({ ...m, [k]: r.jobWork ?? null }))
+        const w = r.jobWork
+        if (w?.jobWorkerId && w.jobWorkerName) setJobWorkerNames((m) => ({ ...m, [w.jobWorkerId!]: w.jobWorkerName! }))
       })
       .catch(() => {
         setBomPrices((m) => ({ ...m, [k]: null }))
         setBomFabricMap((m) => ({ ...m, [k]: null }))
+        setBomJobWorkMap((m) => ({ ...m, [k]: null }))
       })
   }
 
@@ -1706,6 +1749,40 @@ export function SalesOrderDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bomPrices, lines, isJobWork])
 
+  // The job worker and charge follow the line's approved BOM (31 Dec 2026, the owner: "pre-fill both fields, keep both
+  // editable"): filled in once its BOM is read, again when the line's style or colour changes, until someone picks or
+  // types one. Only the job worker for one who may not see costs.
+  useEffect(() => {
+    setLines((ls) => {
+      let changed = false
+      const next = ls.map((l) => {
+        if (!l.jobWorkAuto || !l.itemId) return l
+        const k = bomKey(l)
+        if (!(k in bomJobWorkMap)) return l
+        const j = bomJobWorkMap[k]
+        const worker = j?.jobWorkerId ?? ''
+        const rate = seesJobWorkRate ? (j?.rate != null ? String(j.rate) : '') : l.jobWorkRate
+        if (worker === l.jobWorkerId && rate === l.jobWorkRate) return l
+        changed = true
+        return { ...l, jobWorkerId: worker, jobWorkRate: rate }
+      })
+      return changed ? next : ls
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bomJobWorkMap, lines])
+
+  // The suppliers marked Job worker, once, for the lines' job worker box.
+  useEffect(() => {
+    if (!open) return
+    let alive = true
+    fetchEveryPage<{ id: string; name: string }>((p) => `/masters/suppliers?active=true&isJobWorker=true&limit=200&page=${p}`)
+      .then((r) => alive && setJobWorkers([...r.rows].sort((a, b) => a.name.localeCompare(b.name))))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [open])
+
   // A filled-in fabric follows the line's colour (26 Dec 2026, the owner): the
   // fabric its BOM has for that colour once read, else the style's. One picked
   // or typed on the line is never replaced.
@@ -1742,6 +1819,17 @@ export function SalesOrderDialog({
   const rateLabel = isJobWork ? 'Job charge' : 'Rate'
 
   /** Under the rate: the BOM's selling price, and a press to use it when the rate differs. */
+  /** Says the job worker and charge are the line's BOM's, while they still are. */
+  const jobWorkHint = (line: LineDraft) => {
+    const j = line.itemId ? bomJobWorkMap[bomKey(line)] : undefined
+    if (!line.jobWorkAuto || !j || (!line.jobWorkerId && !line.jobWorkRate)) return null
+    return (
+      <span className="text-muted-foreground pb-2 text-[11px]" data-job-work-from-bom>
+        From the BOM: change it here if this order goes to another job worker. The MO made from this order starts from it.
+      </span>
+    )
+  }
+
   const bomHint = (line: LineDraft) => {
     if (!line.itemId) return null
     const b = bomPrices[bomKey(line)]
@@ -2204,6 +2292,35 @@ export function SalesOrderDialog({
           onValueChange={(v) => setLine(line.key, { bGradeRate: v })}
           aria-label={`Row ${i + 1} B-grade rate`}
           title="What a B-grade piece is billed at. Empty bills it at the line's rate."
+        />
+      ),
+      jobWorker: (
+        <SmartSelect
+          className={c}
+          value={line.jobWorkerId}
+          onChange={(e) => setLine(line.key, { jobWorkerId: e.target.value, jobWorkAuto: false })}
+          aria-label={`Row ${i + 1} job worker`}
+        >
+          <option value="">None</option>
+          {jobWorkers.map((w) => (
+            <option key={w.id} value={w.id}>
+              {w.name}
+            </option>
+          ))}
+          {line.jobWorkerId && !jobWorkers.some((w) => w.id === line.jobWorkerId) && (
+            <option value={line.jobWorkerId}>{jobWorkerNames[line.jobWorkerId] ?? 'Job worker'}</option>
+          )}
+        </SmartSelect>
+      ),
+      jobWorkRate: (
+        <StepInput
+          decimals
+          className={`${c} text-right tabular-nums`}
+          value={line.jobWorkRate}
+          placeholder="0.00"
+          onValueChange={(v) => setLine(line.key, { jobWorkRate: v, jobWorkAuto: false })}
+          aria-label={`Row ${i + 1} job work rate`}
+          title="What the job worker charges a piece. An MO made from this order starts from it."
         />
       ),
       exempt: (
@@ -2808,6 +2925,19 @@ export function SalesOrderDialog({
                                         {f.exempt}
                                       </div>
                                     </div>
+                                    {p.line.styleId && (
+                                      <div className="border-border flex flex-wrap items-end gap-3 border-t px-3 py-2.5" data-so-job-work>
+                                        <div className="w-56">
+                                          <Mini label="Job worker">{f.jobWorker}</Mini>
+                                        </div>
+                                        {seesJobWorkRate && (
+                                          <div className="w-28">
+                                            <Mini label="Job work ₹/pc">{f.jobWorkRate}</Mini>
+                                          </div>
+                                        )}
+                                        {jobWorkHint(p.line)}
+                                      </div>
+                                    )}
                                   </div>
                                 </td>
                               </tr>
@@ -2900,6 +3030,13 @@ export function SalesOrderDialog({
                               {isJobWork && <Mini label="GST %">{f.jobGst}</Mini>}
                               <Mini label="B-Grade Rate">{f.bRate}</Mini>
                             </div>
+                            {p.line.styleId && (
+                              <div className={`grid gap-2 ${seesJobWorkRate ? 'grid-cols-2' : 'grid-cols-1'}`} data-so-job-work>
+                                <Mini label="Job worker">{f.jobWorker}</Mini>
+                                {seesJobWorkRate && <Mini label="Job work ₹/pc">{f.jobWorkRate}</Mini>}
+                              </div>
+                            )}
+                            {p.line.styleId && jobWorkHint(p.line)}
                             {f.exempt}
                           </>
                         )}
@@ -3098,7 +3235,13 @@ export function SalesOrderDialog({
             <button
               type="button"
               className="btn-secondary"
-              onClick={() => attempt(false)}
+              // A draft saves straight away, with no preview (31 Dec 2026, the owner: "save the SO directly. Do not
+              // show Preview or Confirm options"). Confirming still shows the preview first.
+              onClick={() => {
+                if (blocker) return void setTriedSave(true)
+                setError(null)
+                void save(false)
+              }}
               disabled={busy}
               data-hotkey="save"
               aria-keyshortcuts="Control+S Meta+S"

@@ -162,14 +162,11 @@ try {
   await howMade.getByRole('radio', { name: 'Complete outsource' }).click()
   const backWorker = await textOf(page.locator('[aria-label="Job worker for the complete outsource"]'))
   check('back to Complete outsource, the job worker and rate are as they were', backWorker.includes(w1.name) && Number(await page.locator('[aria-label="Rate for one piece, complete outsource"]').inputValue().catch(() => '')) === 120, backWorker)
+  // A draft saves straight away, with no preview (31 Dec 2026, the owner).
   await page.getByRole('button', { name: /Save as draft/ }).first().click()
-  // The preview first: nothing is saved until Confirm & Save.
-  const confirmSave = page.getByRole('button', { name: 'Confirm & Save' })
-  await confirmSave.waitFor({ timeout: 60_000 })
-  await shot('hm2b-mo-preview')
-  await confirmSave.click()
   const jwPanel = page.getByRole('tabpanel', { name: 'Job work' })
   check('saved, the MO opens on its Job work tab', await visible(jwPanel, 60_000))
+  check('…saved as a draft with no preview first', (await page.getByRole('button', { name: 'Confirm & Save' }).count()) === 0)
   moId = (await q(`SELECT id FROM manufacturing_orders WHERE "soId" = $1 AND "deletedAt" IS NULL ORDER BY "createdAt" DESC LIMIT 1`, [soId]))[0]?.id ?? null
   const saved = moId ? await moRow(moId) : null
   check('…stored as a complete outsource to that job worker at ₹120', saved?.mode === 'COMPLETE_OUTSOURCE' && saved.worker === w1.id && saved.rate === 120, saved)

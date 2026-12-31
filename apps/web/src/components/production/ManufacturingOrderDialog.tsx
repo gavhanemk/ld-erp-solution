@@ -51,6 +51,8 @@ interface PlanLine {
   planned: number
   remaining: number
   sizes: Array<{ sizeId: string; code: string; ordered: number; planned: number; remaining: number }>
+  /** The job worker and charge on the order line (31 Dec 2026): How it's made starts from them. */
+  jobWork?: { jobWorkerId: string | null; jobWorkerName: string | null; rate: number | null } | null
 }
 
 interface Plan {
@@ -453,6 +455,8 @@ export function ManufacturingOrderDialog({
         directLines.find((l) => l.styleId)?.styleId ??
         null)
       : ((firstBomId ? rows.find((r) => r.l.bom?.id === firstBomId)?.l.style?.id : undefined) ?? rows.find((r) => r.l.style)?.l.style?.id ?? null)
+  // The job worker and charge on that BOM's order line, when the order names them (31 Dec 2026).
+  const orderJobWork = saved || mode === 'direct' ? null : ((firstBomId ? rows.find((r) => r.l.bom?.id === firstBomId)?.l.jobWork : null) ?? null)
   const total = direct ? directTotals.reduce((t, n) => t + n, 0) : rows.reduce((t, r) => t + r.make, 0)
   const blocked = rows.find((r) => r.make > 0 && !r.l.style)
   const directIssue = direct
@@ -1190,6 +1194,7 @@ export function ManufacturingOrderDialog({
                   preset={jobWork ? 'SOME_OUTSIDE' : null}
                   fixed={saved?.howMadeFixed ?? null}
                   styleId={firstStyleId}
+                  orderJobWork={orderJobWork}
                 />
               </Section>
 
@@ -1301,10 +1306,11 @@ export function ManufacturingOrderDialog({
             </button>
           ) : (
             <>
+              {/* Save as draft saves straight away, with no preview (31 Dec 2026, the owner); Save & release shows it first. */}
               <button
                 type="button"
                 className="btn-secondary"
-                onClick={() => void attempt(false)}
+                onClick={() => void save(false)}
                 disabled={busy || drawing}
                 data-hotkey="save"
                 aria-keyshortcuts="Control+S Meta+S"

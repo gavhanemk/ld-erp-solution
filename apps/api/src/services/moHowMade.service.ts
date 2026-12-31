@@ -12,10 +12,24 @@ type Db = PrismaClient | Prisma.TransactionClient
 
 const num = (v: Prisma.Decimal | number | string | null | undefined) => (v == null ? null : Number(v))
 
+/**
+ * A BOM's job worker and job work charge as one pair (31 Dec 2026, the owner: "if Job Work Charges and Job Worker Name
+ * are entered/selected in BOM, automatically pre-fill both fields in SO and MO forms"): its Complete outsource row's;
+ * else the job worker its job work rows name, when they name only one, at their ₹ per piece together.
+ */
+export interface JobWorkPair {
+  jobWorkerId: string | null
+  jobWorkerName: string | null
+  rate: number | null
+}
+
 /** A BOM's job work rows as a plan, with the names the screens show. */
 export interface NamedPlan extends JobWorkPlan {
   jobWorkerName: string | null
   rows: Array<JobWorkPlan['rows'][number] & { process: string; jobWorkerName: string | null }>
+  pair: JobWorkPair
+  /** The process rows read as the whole garment, none of them being a stage of the route (readAgainstRoute). */
+  whole?: boolean
 }
 
 /**
@@ -38,19 +52,37 @@ export async function bomJobWorkPlan(db: Db, bomId: string): Promise<NamedPlan> 
   const complete = rows.find((r) => r.completeOutsource)
   if (complete) {
     const w = worker(complete.supplier)
-    return { mode: 'COMPLETE_OUTSOURCE', jobWorkerId: w?.id ?? null, jobWorkerName: w?.name ?? null, rate: num(complete.value) || null, rows: [] }
+    const pair = { jobWorkerId: w?.id ?? null, jobWorkerName: w?.name ?? null, rate: num(complete.value) || null }
+    return { mode: 'COMPLETE_OUTSOURCE', ...pair, rows: [], pair }
   }
   const processRows = rows.filter((r) => r.operationId)
+  // One job worker named on every row that names one; the rates together, as the BOM's job work per piece.
+  const named = [...new Map(rows.map((r) => worker(r.supplier)).filter((w): w is NonNullable<typeof w> => !!w).map((w) => [w.id, w])).values()]
+  const total = rows.reduce((s, r) => s + (num(r.value) ?? 0), 0)
+  const pair = { jobWorkerId: named.length === 1 ? named[0].id : null, jobWorkerName: named.length === 1 ? named[0].name : null, rate: total > 0 ? Math.round(total * 100) / 100 : null }
   return {
     mode: processRows.length ? 'SOME_OUTSIDE' : 'IN_HOUSE',
     jobWorkerId: null,
     jobWorkerName: null,
     rate: null,
+    pair,
     rows: processRows.map((r) => {
       const w = worker(r.supplier)
       return { operationId: r.operationId!, process: r.operation?.name ?? '', jobWorkerId: w?.id ?? null, jobWorkerName: w?.name ?? null, rate: num(r.value) || null }
     }),
   }
+}
+
+/**
+ * The BOM's plan as the new MO form reads it against the route its stages come from (31 Dec 2026): job work rows on
+ * processes none of which is a stage of the route — the Job Work process itself, say — cannot go out stage by stage,
+ * so they are the whole garment at the job worker, at the BOM's job work charge. Anything else is as the BOM says.
+ */
+export function readAgainstRoute(plan: NamedPlan, stageOperationIds: string[]): NamedPlan {
+  if (plan.mode !== 'SOME_OUTSIDE' || !stageOperationIds.length) return plan
+  const on = new Set(stageOperationIds)
+  if (plan.rows.some((r) => on.has(r.operationId))) return plan
+  return { ...plan, mode: 'COMPLETE_OUTSOURCE', jobWorkerId: plan.pair.jobWorkerId, jobWorkerName: plan.pair.jobWorkerName, rate: plan.pair.rate, whole: true }
 }
 
 /** The BOM an order's plan is read from: its first line's that has one. */

@@ -23,7 +23,7 @@ import { attachLateBoms, findBom, findDraftBom, materialPlan, MO_STAGES, moStage
 import { garmentTemplate } from '../services/openingStock.service'
 import { breakupOf, cancelCutting, createCutting, cuttingPrep, cuttingSchema, cutterIssueDetailsSchema, piecesBeingSaved, stillWithCutter, updateCutterIssue } from '../services/cutting.service'
 import { applyRouting, routingProblem, stylesOfMo } from '../services/route.service'
-import { applyMakePlan, assertHowMadeOpen, assertJobWorkers, bomJobWorkPlan, howMadeBlock, moJobWorkPlan, setOutsideProcesses } from '../services/moHowMade.service'
+import { applyMakePlan, assertHowMadeOpen, assertJobWorkers, bomJobWorkPlan, howMadeBlock, moJobWorkPlan, readAgainstRoute, setOutsideProcesses } from '../services/moHowMade.service'
 import { moJobWork } from '../services/moJobWork.service'
 import { checkSendSticker, checkSendStickerSchema, checkSendStickersInOrder, checkSendStickersSchema, jobWorkOutPlan, jobWorkOutSent, outsideKey, outsideMaterials, outsideSent, previewJobWorkOut, sendJobWorkOut, sendJobWorkOutSchema, sentKey } from '../services/moJobWorkOut.service'
 import { bomLabourPerPiece, routeForBom, routeForMo, routeForStyles, type RoutePreview } from '../services/moRoutePreview.service'
@@ -171,8 +171,10 @@ async function bomRateIfLeftOut(tx: Prisma.TransactionClient, moId: string, howM
 }
 
 /** Job work rates are costs: shown only to those who may see costs, as a BOM's costing is (masters.costing). */
-const planForViewer = <T extends { rate: number | null; rows: Array<{ rate: number | null }> }>(req: AuthRequest, plan: T): T =>
-  maySeeCosts(req.user) ? plan : { ...plan, rate: null, rows: plan.rows.map((r) => ({ ...r, rate: null })) }
+const planForViewer = <T extends { rate: number | null; rows: Array<{ rate: number | null }>; pair?: { rate: number | null } }>(req: AuthRequest, plan: T): T =>
+  maySeeCosts(req.user)
+    ? plan
+    : { ...plan, rate: null, rows: plan.rows.map((r) => ({ ...r, rate: null })), ...(plan.pair ? { pair: { ...plan.pair, rate: null } } : {}) }
 
 /** A route's stage rates are costs too: blank for those who may not see them. */
 const routeForViewer = (req: AuthRequest, route: RoutePreview): RoutePreview =>
@@ -761,7 +763,9 @@ router.get('/plan', requirePermission(MODULE, 'view'), async (req, res) => {
   const soId = text(req.query.soId)
   if (!soId) throw new AppError('Pick the sales order', 400, 'NO_ORDER')
   const { so, lines } = await orderForPlanning(prisma, soId, text(req.query.moId))
-  res.json({ success: true, data: { order: so, lines } })
+  // The order lines' job work charges are costs.
+  const shown = maySeeCosts((req as AuthRequest).user) ? lines : lines.map((l) => ({ ...l, jobWork: l.jobWork ? { ...l.jobWork, rate: null } : null }))
+  res.json({ success: true, data: { order: { ...so, lines: so.lines.map(({ jobWorkRate: _rate, jobWorker: _worker, ...l }) => l) }, lines: shown } })
 })
 
 /** GET /api/production/plannable — sales orders with pieces still to plan, for the picker. */
@@ -866,7 +870,9 @@ router.get('/orders/job-work-plan', requirePermission(MODULE, 'view'), async (re
   }
   const bomId = z.string().min(1, 'Say which BOM').parse(req.query.bomId)
   if (!(await prisma.bOM.count({ where: { id: bomId } }))) throw new AppError('BOM not found', 404, 'NOT_FOUND')
-  const [plan, route, labour] = await Promise.all([bomJobWorkPlan(prisma, bomId), routeForBom(prisma, bomId), bomLabourPerPiece(prisma, bomId)])
+  const [bomPlan, route, labour] = await Promise.all([bomJobWorkPlan(prisma, bomId), routeForBom(prisma, bomId), bomLabourPerPiece(prisma, bomId)])
+  // Job work on processes the route has no stage for is the whole garment at the job worker (31 Dec 2026).
+  const plan = readAgainstRoute(bomPlan, route.stages.map((s) => s.operationId))
   res.json({ success: true, data: { ...planForViewer(req, plan), route: routeForViewer(req, route), labour: maySeeCosts(req.user) ? labour : null } })
 })
 

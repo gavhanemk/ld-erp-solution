@@ -19,6 +19,7 @@ import { findBom, findDraftBom } from '../services/manufacturing.service'
 import { saleChargeSchema } from '../services/salesCharges'
 import { fabricItemWhere } from '../services/routing.service'
 import { ITEM_SHADE } from '../lib/fabric'
+import { bomJobWorkPlan } from '../services/moHowMade.service'
 
 /**
  * Quotations: a price offered before the customer orders.
@@ -322,6 +323,8 @@ async function bomFabric(db: typeof prisma, bomId: string, colour: string | null
  * GET /api/sales/quotations/bom-price?itemId=&styleCode=&color= — the guide
  * shown beside the rate, the line's BOMs to open, and the fabric its BOM has
  * for the colour (the approved BOM's, else the one waiting for approval).
+ * `jobWork`: the approved BOM's job worker and job work charge (31 Dec 2026),
+ * which the order line starts from; the charge for those who may see costs.
  */
 router.get('/bom-price', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const itemId = text(req.query.itemId)
@@ -332,8 +335,10 @@ router.get('/bom-price', requirePermission(MODULE, 'view'), async (req: AuthRequ
   ])
   const bom = links?.approved ?? links?.draft ?? null
   const fabric = bom ? await bomFabric(prisma, bom.id, links?.colour ?? null) : null
+  const pair = links?.approved ? (await bomJobWorkPlan(prisma, links.approved.id)).pair : null
+  const jobWork = pair && (pair.jobWorkerId || pair.rate != null) ? { ...pair, rate: maySeeCosts(req.user) ? pair.rate : null } : null
   // The price is the rate; what it is made of is for those who may see costs.
-  res.json({ success: true, data: found && !maySeeCosts(req.user) ? { ...found, cost: null, marginPercent: null } : found, links, fabric })
+  res.json({ success: true, data: found && !maySeeCosts(req.user) ? { ...found, cost: null, marginPercent: null } : found, links, fabric, jobWork })
 })
 
 /**
