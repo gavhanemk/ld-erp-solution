@@ -8,7 +8,7 @@ import { api, ApiError, can } from '@/lib/api'
 import { formatDate, formatRupees } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
 import { RouteSummary, RouteTable, routeTotals, type RouteRow } from '@/components/production/JobWorkRoute'
-import { MoJobWorkOutDialog } from '@/components/production/MoJobWorkOutDialog'
+import { RequestJobWorkOutDialog } from '@/components/production/RequestJobWorkOutDialog'
 import { ReceiveJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
 import { InspectDialog } from '@/components/inventory/jobWorkOrders/InspectDialog'
 import { MoGarmentsBackDialog } from '@/components/production/MoGarmentsBackDialog'
@@ -16,9 +16,9 @@ import { MoGarmentsBackDialog } from '@/components/production/MoGarmentsBackDial
 /**
  * A manufacturing order's job work, one row per process sent out (or one for a complete outsource),
  * split per job worker: what went, what came back, what QC passed, and what is still out
- * (job work design Part 2). Read from GET /production/orders/:id/job-work. Its materials go out from here on
- * the Job Work Out challan (Part 3, Send material), and come back here against it (Part 4, Receive), every receipt
- * held for QC until inspected (Inspect) — the Job Work Out windows themselves, opened for the row's order.
+ * (job work design Part 2). Read from GET /production/orders/:id/job-work. Its materials are asked for from here
+ * (Request Job Work Out, 31 Dec 2026: the store approves it and sends it out on Inventory → Job Work Out), and come
+ * back here against its challans (Part 4, Receive), every receipt held for QC until inspected (Inspect).
  */
 interface Qty {
   unit: string
@@ -108,8 +108,8 @@ export function MoJobWorkTab({
   const [data, setData] = useState<MoJobWork | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
-  /** Send material open: the order's Job Work Out window. */
-  const [sending, setSending] = useState(false)
+  /** Request Job Work Out open: what goes out, asked of the store. */
+  const [requesting, setRequesting] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   /** Receive back, or QC, open for a row. */
   const [receiving, setReceiving] = useState<JobWorkRow | null>(null)
@@ -117,6 +117,7 @@ export function MoJobWorkTab({
   /** Garments back from a complete outsource: Receive garments, or their Incoming QC. */
   const [garmentsMode, setGarmentsMode] = useState<'receive' | 'inspect' | null>(null)
   const mayReceive = can('inventory', 'create')
+  const mayRequest = can('production', 'create') || can('inventory', 'create')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -167,9 +168,9 @@ export function MoJobWorkTab({
             <button type="button" className="btn-ghost text-muted-foreground p-1.5" onClick={() => void load()} disabled={loading} aria-label="Read again" title="Read again">
               {loading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
             </button>
-            {rows.length > 0 && mode !== 'IN_HOUSE' && (
-              <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => (setNotice(null), setSending(true))} data-send-material>
-                <Send size={13} /> Send material
+            {rows.length > 0 && mode !== 'IN_HOUSE' && mayRequest && (
+              <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => (setNotice(null), setRequesting(true))} data-request-jwo>
+                <Send size={13} /> Request Job Work Out
               </button>
             )}
             {hub}
@@ -377,7 +378,7 @@ export function MoJobWorkTab({
         </Section>
       )}
       <p className="text-muted-foreground text-xs">
-        Send material sends this order&apos;s materials to the job worker on a Job Work Out challan — no requisition for outside work. Receive takes back what comes back against those challans; every receipt waits for QC (Inspect) before any of it can be used.
+        Request Job Work Out asks the store to send this order&apos;s materials to the job worker — no requisition for outside work. The store approves the request on Inventory → Job Work Out, then scans the materials and sends them out, on one challan or several. Receive takes back what comes back against those challans; every receipt waits for QC (Inspect) before any of it can be used.
         {mode === 'COMPLETE_OUTSOURCE' && ' On a complete outsource, the garments come back with Receive garments and pass Incoming QC onto our floor at Final QC; leftover material comes back with Leftover back.'}{' '}
         Settling is on Inventory → Job Work Out, where each job work order above opens.
       </p>
@@ -424,19 +425,7 @@ export function MoJobWorkTab({
           }}
         />
       )}
-      {sending && (
-        <MoJobWorkOutDialog
-          moId={moId}
-          onClose={() => {
-            setSending(false)
-            void load()
-          }}
-          onDone={(message) => {
-            setNotice(message)
-            void load()
-          }}
-        />
-      )}
+      {requesting && <RequestJobWorkOutDialog moId={moId} onClose={() => setRequesting(false)} />}
     </div>
   )
 }
@@ -480,8 +469,9 @@ function Orders({ r }: { r: JobWorkRow }) {
   return (
     <span className="mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5">
       {r.orders.map((o) => (
-        <Link key={o.id} href={`/inventory/job-work/orders/${o.id}`} className="text-primary font-mono text-xs hover:underline">
+        <Link key={o.id} href={`/inventory/job-work/orders/${o.id}`} className="text-primary font-mono text-xs hover:underline" data-jwo-order={o.orderNumber}>
           {o.orderNumber}
+          {o.status === 'DRAFT' && <span className="badge-warning ml-1 font-sans font-normal">waits for approval</span>}
         </Link>
       ))}
     </span>

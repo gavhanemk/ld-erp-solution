@@ -8,6 +8,7 @@ import { StickerFace, STICKER_FACE_CSS, type StickerPayload } from './BundleStic
 import { findBundle } from './BundleScanBox'
 import { QrCode } from '@/components/packages/QrCode'
 import { stickerLink } from '@/lib/stickerLink'
+import { NO_SCAN_OTHER as OTHER, NO_SCAN_REASONS } from '@/lib/noScanReasons'
 
 /**
  * A bundle's sticker on the screen (24 Dec 2026, the owner: "the sticker preview on the screen must match the
@@ -169,9 +170,8 @@ export function BundleStickerPreview({
   )
 }
 
-/** The reasons for adding a bundle without scanning (26 Dec 2026, the owner). Other opens a box. */
-export const NO_SCAN_REASONS = ['No scanner here', 'Scanner not working', 'Sticker damaged or missing', 'Urgent'] as const
-const OTHER = 'Other'
+/** The reasons for adding a bundle without scanning (26 Dec 2026, the owner), shared with the store's. Other opens a box. */
+export { NO_SCAN_REASONS }
 
 /**
  * Added without scanning (26 Dec 2026, the owner's "manual entry"): when there is no scanner or camera, or the sticker

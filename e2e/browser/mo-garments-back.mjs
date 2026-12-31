@@ -117,6 +117,9 @@ try {
   must(await A('POST', `/production/orders/${moId}/release`, {}), 'release')
   const out = must(await A('GET', `/production/orders/${moId}/job-work-out?target=complete`), 'job work out plan')
   const bLine = out.lines.find((l) => l.item.id === button.id)
+  // A send goes on an approved request (31 Dec 2026): asked for, approved, then sent.
+  const asked = must(await A('POST', `/production/orders/${moId}/job-work-out/request`, { target: 'complete', jobWorkerId: w1.id }), 'request the job work out')
+  if (asked.status === 'DRAFT') must(await A('POST', `/inventory/job-work/orders/${asked.id}/release`, {}), 'approve the request')
   const sent = must(await A('POST', `/production/orders/${moId}/job-work-out`, { target: 'complete', jobWorkerId: w1.id, eWayBillNo: EWAY, lines: [{ lineId: bLine.id, warehouseId: trims.id, issueQty: 800 }] }), 'send the buttons')
   for (const c of sent.challans) challanIds.push(c.id)
   console.log(`setup: ${mo.moNumber}, complete outsource to ${w1.name}, ${s1.code} 60 + ${s2.code} 40, 800 buttons out on ${sent.challans.map((c) => c.challanNumber).join(', ')}`)

@@ -35,7 +35,7 @@ import { itemShade, type ShadeFields } from '@/lib/items'
 import { FLOOR_NOTE, LIVE_MO, moStage } from './status'
 import { directFor } from '@/components/production/moCustomer'
 import { MoJobWorkTab } from './MoJobWorkTab'
-import { MoJobWorkOutDialog } from './MoJobWorkOutDialog'
+import { RequestJobWorkOutDialog } from './RequestJobWorkOutDialog'
 import type { MakeMode } from '@ld-erp/shared'
 
 interface MoDetail {
@@ -1308,7 +1308,7 @@ export function ManufacturingOrderDetailDialog({
                                                   <>
                                                     <td className="w-32 text-right">
                                                       {r.outside ? (
-                                                        // An outside process's material (Part 3): no requisition; the order's Job Work Out sends it.
+                                                        // An outside process's material (Part 3): no requisition; it is asked for on the order's Job Work Out request.
                                                         <div className="flex flex-col items-end gap-1" data-goes-outside={r.item.code}>
                                                           <span className="badge badge-info whitespace-nowrap" title={r.outside.jobWorker ? `To ${r.outside.jobWorker.name}` : undefined}>
                                                             Job Work Out · {r.outside.process}
@@ -1318,9 +1318,9 @@ export function ManufacturingOrderDetailDialog({
                                                               {qty(r.outside.sent!)} sent
                                                             </span>
                                                           )}
-                                                          {can('inventory', 'create') && (
+                                                          {(can('production', 'create') || can('inventory', 'create')) && (
                                                             <button type="button" className="text-primary text-[11px] font-medium hover:underline" onClick={() => setSendOut(r.outside!.key)} data-send-outside={r.item.code}>
-                                                              Send material
+                                                              Request Job Work Out
                                                             </button>
                                                           )}
                                                         </div>
@@ -1539,14 +1539,7 @@ export function ManufacturingOrderDetailDialog({
           }}
         />
       )}
-      {sendOut && mo && (
-        <MoJobWorkOutDialog
-          moId={mo.id}
-          startTarget={sendOut}
-          onClose={() => setSendOut(null)}
-          onDone={(msg) => void refresh(msg)}
-        />
-      )}
+      {sendOut && mo && <RequestJobWorkOutDialog moId={mo.id} startTarget={sendOut} onClose={() => setSendOut(null)} />}
       {processChange && mo && (
         <MaterialProcessDialog
           moId={mo.id}

@@ -3,13 +3,15 @@
 import { use, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { AlertCircle, ArrowLeft, Ban, Boxes, CheckCircle2, ClipboardCheck, Factory, History as HistoryIcon, Loader2, PackageCheck, Pencil, PencilLine, Printer, Receipt as ReceiptIcon, RefreshCw, Send, X } from 'lucide-react'
-import { api, apiErrorMessage, can } from '@/lib/api'
+import { api, apiErrorMessage, can, currentUser } from '@/lib/api'
+import { isAdminRole } from '@/lib/access'
 import { formatDate } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
 import { JobWorkOrderDialog } from '@/components/inventory/jobWorkOrders/JobWorkOrderDialog'
 import { AmendOrderDialog, CancelOrderDialog } from '@/components/inventory/jobWorkOrders/OrderDialogs'
 import { CancelInspectionDialog, InspectDialog } from '@/components/inventory/jobWorkOrders/InspectDialog'
 import { ReceiveJobWorkDialog, SendJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
+import { MoJobWorkOutDialog } from '@/components/production/MoJobWorkOutDialog'
 import { StickersReady } from '@/components/packages/StickersReady'
 import { SettleTab } from '@/components/inventory/jobWorkOrders/SettleTab'
 import { ScrapSection } from '@/components/inventory/jobWorkOrders/ScrapSection'
@@ -35,6 +37,10 @@ import {
  * amended, or cancelled while nothing has gone out on it. Its challans are
  * listed with it, and its receipts with their inspections; bills join this
  * page as those are tied to orders.
+ *
+ * An MO's Job Work Out request (31 Dec 2026, the owner) is one of these too: a draft that waits for approval
+ * (Inventory's approve right, never by the one who raised it, except the Admin), then sent out lot by lot through
+ * the MO's own picking — scan, Issue now, Add without scanning — each send a challan of its own.
  */
 
 type History = { id: string; at: string; by: string | null; what: string }
@@ -115,6 +121,10 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
   useEffect(() => {
     void load()
   }, [load])
+  // Just requested from the MO's Job work tab.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('asked')) setMessage('Requested. It waits for approval here; once approved, Send out scans and sends its materials.')
+  }, [])
 
   const release = async () => {
     setReleasing(true)
@@ -136,7 +146,11 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
     void load()
   }
 
-  const s = order ? ORDER_STATUS[order.status] : null
+  // An MO's Job Work Out request: approved, then sent through the MO's own picking.
+  const moRequest = !!order?.moScope && !!order.mo
+  const me = currentUser() as { id?: string; role?: string; superAdmin?: boolean } | null
+  const ownRequest = moRequest && !!me?.id && order?.createdBy.id === me.id && !me.superAdmin && !isAdminRole(me.role)
+  const s = order ? (moRequest && order.status === 'DRAFT' ? { label: 'Waiting for approval', cls: 'badge-warning' } : ORDER_STATUS[order.status]) : null
   // A Production Floor order (R58): its bundles go out and come back on the floor; here it is amended, settled and billed.
   const floor = order?.source === 'FLOOR'
   const open = order && !floor && ['RELEASED', 'IN_PROGRESS'].includes(order.status)
@@ -209,7 +223,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
               <PencilLine size={15} /> Amend
             </button>
           )}
-          {order?.status === 'DRAFT' && mayEdit && (
+          {order?.status === 'DRAFT' && mayEdit && !moRequest && (
             <>
               <button className="btn-secondary" onClick={() => setDialog('cancel')}>
                 <Ban size={15} /> Cancel
@@ -220,6 +234,27 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
               <button className="btn-primary" onClick={() => void release()} disabled={releasing}>
                 {releasing ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />} Release
               </button>
+            </>
+          )}
+          {/* The request's materials come from the MO: approved or cancelled here, never changed. */}
+          {order?.status === 'DRAFT' && moRequest && (
+            <>
+              {mayEdit && (
+                <button className="btn-secondary" onClick={() => setDialog('cancel')}>
+                  <Ban size={15} /> Cancel
+                </button>
+              )}
+              {can('inventory', 'approve') && (
+                <button
+                  className="btn-primary"
+                  onClick={() => void release()}
+                  disabled={releasing || ownRequest}
+                  title={ownRequest ? 'You raised this request, so somebody else approves it.' : 'Approve it: its materials can then be sent out'}
+                  data-jwo-approve
+                >
+                  {releasing ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />} Approve
+                </button>
+              )}
             </>
           )}
           {open && mayEdit && (
@@ -247,7 +282,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                   <PackageCheck size={15} /> Receive back
                 </button>
               )}
-              <button className="btn-primary" onClick={() => setDialog('send')}>
+              <button className="btn-primary" onClick={() => setDialog('send')} data-jwo-send-out>
                 <Send size={15} /> Send out
               </button>
             </>
@@ -351,7 +386,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                   <th style={{ width: 28 }}>#</th>
                   <th>Item</th>
                   <th>Whose stock</th>
-                  <th style={{ textAlign: 'right' }}>Planned</th>
+                  <th style={{ textAlign: 'right' }}>{moRequest ? 'Requested' : 'Planned'}</th>
                   <th style={{ textAlign: 'right' }}>Sent</th>
                   <th style={{ textAlign: 'right' }}>Still to send</th>
                   {order.mode === 'CONVERTS' && (
@@ -366,7 +401,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
               </thead>
               <tbody>
                 {order.lines.map((l) => (
-                  <tr key={l.id}>
+                  <tr key={l.id} data-jwo-line={l.inputItem.code}>
                     <td className="text-muted-foreground text-xs">{l.lineNo}</td>
                     <td className="text-sm">
                       {itemLabel(l.inputItem)}
@@ -376,8 +411,8 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                     <td className="whitespace-nowrap text-right text-sm tabular-nums">
                       {qty(l.plannedQty)} {l.inputItem.uom?.symbol}
                     </td>
-                    <td className="whitespace-nowrap text-right text-sm tabular-nums">{qty(l.sentQty)}</td>
-                    <td className={`whitespace-nowrap text-right text-sm tabular-nums ${l.toSendQty > 0 ? 'font-semibold' : 'text-muted-foreground'}`}>{qty(l.toSendQty)}</td>
+                    <td className="whitespace-nowrap text-right text-sm tabular-nums" data-jwo-sent-qty>{qty(l.sentQty)}</td>
+                    <td className={`whitespace-nowrap text-right text-sm tabular-nums ${l.toSendQty > 0 ? 'font-semibold' : 'text-muted-foreground'}`} data-jwo-to-send>{qty(l.toSendQty)}</td>
                     {order.mode === 'CONVERTS' && (
                       <>
                         <td className="text-sm">{itemLabel(l.outputItem)}</td>
@@ -500,7 +535,22 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
 
       {order && dialog === 'amend' && <AmendOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
       {order && dialog === 'cancel' && <CancelOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
-      {order && dialog === 'send' && (
+      {order && dialog === 'send' && moRequest && order.mo && (
+        <MoJobWorkOutDialog
+          moId={order.mo.id}
+          startTarget={order.moScope === 'COMPLETE' ? 'complete' : order.process ? `op:${order.process.id}` : null}
+          request={{ orderNumber: order.orderNumber, jobWorker: { id: order.jobWorker.id, name: order.jobWorker.name } }}
+          onClose={() => {
+            setDialog(null)
+            void load()
+          }}
+          onDone={(msg) => {
+            setMessage(msg)
+            void load()
+          }}
+        />
+      )}
+      {order && dialog === 'send' && !moRequest && (
         <SendJobWorkDialog
           orderId={order.id}
           onClose={() => setDialog(null)}

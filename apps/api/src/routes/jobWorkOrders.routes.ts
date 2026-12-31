@@ -543,8 +543,9 @@ router.get('/:id/history', requirePermission(MODULE, 'view'), async (req: AuthRe
   })
   const money = seesMoney(req)
   const said = (action: string, before: any, after: any): string => {
-    if (action === 'CREATE') return after?.status === 'RELEASED' ? 'Made and released' : 'Saved as a draft'
-    if (action === 'APPROVE') return 'Released: goods can go out on it'
+    // An MO's Job Work Out request (31 Dec 2026): requested from the order's Job work tab, then approved.
+    if (action === 'CREATE') return after?.target ? 'Requested from the order’s Job work tab' : after?.status === 'RELEASED' ? 'Made and released' : 'Saved as a draft'
+    if (action === 'APPROVE') return after?.moScope ? 'Approved: its materials can go out' : 'Released: goods can go out on it'
     if (after?.status === 'CANCELLED') return `Cancelled: ${after.cancelReason ?? ''}`.trim()
     const changes: string[] = []
     if (before && after) {
@@ -713,14 +714,14 @@ router.patch('/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest,
 })
 
 /** POST /:id/release */
-router.post('/:id/release', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+router.post('/:id/release', requireAnyPermission([[MODULE, 'edit'], [MODULE, 'approve']]), async (req: AuthRequest, res) => {
   // An MO's Job Work Out request is approved by the requisition's rule (31 Dec 2026); the hub's own order is released.
   const after = await run((tx) => approveJobWorkOutRequest(tx, req.params.id, req.user!))
-  await writeAuditLog(req, { module: MODULE, action: 'APPROVE', entityType: 'JobWorkOrder', entityId: after.id, after: { status: after.status, releasedAt: after.releasedAt } })
+  await writeAuditLog(req, { module: MODULE, action: 'APPROVE', entityType: 'JobWorkOrder', entityId: after.id, after: { status: after.status, releasedAt: after.releasedAt, moScope: after.moScope } })
   const order = await shaped(after, req)
   res.json({
     success: true,
-    message: `${after.orderNumber} released: goods can go out on it.${order.needsRate ? ' It still has no rate: set one before billing.' : ''}`,
+    message: `${after.orderNumber} ${after.moScope ? 'approved: scan its materials and send them out' : 'released: goods can go out on it'}.${order.needsRate ? ' It still has no rate: set one before billing.' : ''}`,
     data: order,
   })
 })

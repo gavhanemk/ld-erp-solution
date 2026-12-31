@@ -61,6 +61,8 @@ export interface JobWorkOrder {
   process: { id: string; code: string; name: string } | null
   mode: JobWorkMode
   mo: { id: string; moNumber: string } | null
+  /** Made from an MO's Job Work Out request (31 Dec 2026): one outside process, or the complete outsource. */
+  moScope?: 'COMPLETE' | 'PROCESS' | null
   /** A Production Floor order's MO step, and where its sends and returns are done (R58). */
   step: { id: string; name: string } | null
   floorLink: string | null

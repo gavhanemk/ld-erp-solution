@@ -14,6 +14,7 @@ import { SheetFit } from '@/components/print/preview/PreviewConfirmDialog'
 import { MaterialIssueDocument, type MaterialIssuePrint } from '@/components/print/docs/MaterialIssueDocument'
 import { pickQuery, type LooseStock, type RackSticker, type Receivers } from './IssueLines'
 import { r3, type PlanRow } from './processPlan'
+import { NO_SCAN_OTHER, NO_SCAN_REASONS } from '@/lib/noScanReasons'
 import type { IssueCart, IssueWay, Pick } from './issueCart'
 import { StickerScreenQr } from './StickerScreenQr'
 
@@ -191,7 +192,8 @@ export function IssueChoose({
   /** Gives the scan box the cursor back after a sticker was added or taken off. */
   const [focusKey, setFocusKey] = useState(0)
   /** Add without scanning, open for a material: how much, and why (asked for an item issued by scanning). */
-  const [noScan, setNoScan] = useState<{ lineId: string; qty: string; reason: string; tried: boolean } | null>(null)
+  // `why`: the reason picked from the list (31 Dec 2026, the owner); Other, and `reason` is typed.
+  const [noScan, setNoScan] = useState<{ lineId: string; qty: string; why: string; reason: string; tried: boolean } | null>(null)
   /** Issue now, as typed for each material and not yet applied to its list. */
   const [issueNow, setIssueNow] = useState<Record<string, string>>({})
   /** Every sticker in store shown for a material, not the first few. */
@@ -442,7 +444,8 @@ export function IssueChoose({
   const word = packWord(r)
   const noScanOpen = noScan?.lineId === r.l.id
   const openNoScan = (qty?: number) =>
-    setNoScan({ lineId: r.l.id, qty: String(roundDownToPlaces(r3(Math.min(qty ?? toGo, r.free)), r.places)), reason: '', tried: false })
+    setNoScan({ lineId: r.l.id, qty: String(roundDownToPlaces(r3(Math.min(qty ?? toGo, r.free)), r.places)), why: '', reason: '', tried: false })
+  const noScanWhy = !noScan ? '' : noScan.why === NO_SCAN_OTHER ? noScan.reason.trim() : noScan.why
   const noScanQty = noScanOpen ? num(noScan!.qty) : 0
   const noScanProblem = !noScanOpen
     ? null
@@ -450,9 +453,11 @@ export function IssueChoose({
       ? 'Type how much to add.'
       : noScanQty > toGo + 1e-9
         ? `Only ${fmt(toGo)} ${r.unit} is still needed.`
-        : needsWhy && noScan!.reason.trim().length < 3
-          ? `Say why it is added without scanning — ${r.l.item.name.trim()} is issued by scanning its ${word}.`
-          : null
+        : needsWhy && !noScan!.why
+          ? `Pick why it is added without scanning — ${r.l.item.name.trim()} is issued by scanning its ${word}.`
+          : needsWhy && noScanWhy.length < 3
+            ? 'Say why, in a few words.'
+            : null
   // Issue now (29 Dec 2026, the owner: "enters 2,000 PCS … the system should automatically select stickers from oldest
   // to newest (FIFO) until the entered quantity is fulfilled"): Going out made up to the quantity typed — the oldest
   // stickers not on it yet added, each as Add does it (picked on screen, through the same check as a scan), the last
@@ -550,7 +555,7 @@ export function IssueChoose({
     if (noScanProblem) return setNoScan({ ...noScan, tried: true })
     setFilling(r.l.id)
     try {
-      await cart.fill(r.l.id, inStore.map((x) => x.id), r3(noScanQty), { via: 'noscan', unscannedReason: noScan.reason.trim() || null })
+      await cart.fill(r.l.id, inStore.map((x) => x.id), r3(noScanQty), { via: 'noscan', unscannedReason: noScanWhy || null })
       onSkip(r.l.id, false)
       setNoScan(null)
       setFocusKey((k) => k + 1)
@@ -741,15 +746,29 @@ export function IssueChoose({
           </span>
         </label>
         {needsWhy && (
-          <label className="block min-w-[14rem] flex-1">
+          <label className="block min-w-[12rem]">
             <span className="mb-1 block text-xs font-medium text-muted-foreground">Why without scanning</span>
+            <select className="form-input h-9 w-full text-sm" value={noScan!.why} onChange={(ev) => setNoScan({ ...noScan!, why: ev.target.value })} data-no-scan-why>
+              <option value="">Pick a reason</option>
+              {[...NO_SCAN_REASONS, NO_SCAN_OTHER].map((w) => (
+                <option key={w} value={w}>
+                  {w}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {needsWhy && noScan!.why === NO_SCAN_OTHER && (
+          <label className="block min-w-[14rem] flex-1">
+            <span className="mb-1 block text-xs font-medium text-muted-foreground">Say why</span>
             <input
               className="form-input h-9 w-full text-sm"
               value={noScan!.reason}
               maxLength={200}
+              autoFocus
               onChange={(ev) => setNoScan({ ...noScan!, reason: ev.target.value })}
               onKeyDown={(ev) => ev.key === 'Enter' && void addWithoutScanning()}
-              placeholder="Sticker torn, scanner not working…"
+              placeholder="In a few words"
               data-no-scan-reason
             />
           </label>

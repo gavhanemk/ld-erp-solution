@@ -1,18 +1,22 @@
-// Part 3 of Job Work (docs/superpowers/specs/2026-12-30-job-work-from-orders-design.md): an order's Job Work Out in a
-// browser, on the DEMO only (E2E_WEB, E2E_API, lderp_demo). Signs in as E2E_EMAIL / E2E_PASSWORD.
+// Job Work Out from an order (docs/superpowers/specs/2026-12-31-material-source-and-job-work-out-request-design.md): the
+// MO asks, the store approves, then scans and sends, lot by lot. In a browser, on the DEMO only (E2E_WEB, E2E_API,
+// lderp_demo). Signs in as E2E_EMAIL / E2E_PASSWORD (the demo's Admin, who may approve their own request).
 //
 // LD-SH-2605 Indigo gets, for the run, a finished item and an approved BOM whose buttons are for Kaj Button, done by
 // a demo supplier in another state (marked Job worker) at ₹4 a piece, and a released stock order for 100 pieces made
-// Some processes outside, its stages from RT-SH-WASH.
-//   · The order's Materials tab: the buttons say Job Work Out · Kaj Button, with Send material, and cannot be asked
-//     for on a requisition; the thread is asked for as before.
-//   · Send material opens the Job Work Out window on Kaj Button, to that job worker: 500 buttons typed, Check
-//     challan shows one challan from the trims store, an e-way bill needed (another state), nothing saved yet.
-//   · Send out without the e-way bill is stopped; with it, the challan is made: the job work order for the order's
-//     process at ₹4 a piece, every piece back held for QC, 500 buttons gone from the trims store.
-//   · The Materials tab then says 500 sent; the Job work tab has Send material too.
-// After: the challan is cancelled (the buttons come back), then everything the run made is deleted and the
-// suppliers' Job worker ticks are put back. Screenshots to E2E_SHOTS.
+// Some processes outside, its stages from RT-SH-WASH. The buttons go out by their stickers for the run: two boxes of
+// 400 in the trims store, the older one first.
+//   · The order's Materials tab: the buttons say Job Work Out · Kaj Button, with Request Job Work Out, and cannot be
+//     asked for on a requisition; the thread is asked for as before.
+//   · Request Job Work Out shows Kaj Button to that job worker, asking for the 800 buttons; Request opens the request
+//     on Inventory → Job Work Out: waiting for approval, 800 requested, nothing to send yet.
+//   · Approve; Send out opens the order's picking on Kaj Button, its job worker fixed. Issue now 400 picks the older
+//     box; Check challan shows one challan from the trims store with an e-way bill needed; without it Send out stops,
+//     with it the challan is made. The request then reads 400 sent, 400 still to send.
+//   · Send out again: Add without scanning asks for a reason from the list; No scanner here adds the newer box, and
+//     the second challan says it went without scanning, and why. The request reads 800 sent, none left, two challans.
+// After: the challans are cancelled (the buttons come back), then everything the run made is deleted and the
+// category's issue way and the suppliers' Job worker ticks are put back. Screenshots to E2E_SHOTS.
 import { createRequire } from 'node:module'
 import { mkdirSync } from 'node:fs'
 import { WEB, API, demoDb, adminLogin, exit } from '../lib/demo.mjs'
@@ -49,6 +53,8 @@ if ((await q(`SELECT 1 FROM bom WHERE "styleId" = $1 AND color = $2`, [style.id,
 const routing = (await q(`SELECT id FROM routings WHERE code = $1`, [ROUTING]))[0]
 const itemOf = async (code) => (await q(`SELECT id, name FROM items WHERE code = $1`, [code]))[0]
 const [denim, button, thread, polybag] = await Promise.all(['FAB-DEN-001', 'BTN-PLY-001', 'THR-PC-001', 'PKG-POLY-001'].map(itemOf))
+/** The buttons' category: its issue way is put back after the run. */
+const cat = (await q(`SELECT c.id, c."issueMode"::text AS mode FROM items i JOIN item_categories c ON c.id = i."categoryId" WHERE i.id = $1`, [button.id]))[0]
 const kaj = (await q(`SELECT id FROM operations WHERE code = 'OP-KAJ'`))[0]
 const trims = (await q(`SELECT id, name FROM warehouses WHERE code = 'WH-TRIM'`))[0]
 const size = (await q(`SELECT id FROM sizes WHERE "sizeGroupId" = $1 ORDER BY sequence LIMIT 1`, [style.sizeGroupId]))[0]
@@ -79,9 +85,19 @@ const shot = async (name) => SHOTS && (await page.screenshot({ path: `${SHOTS}/$
 const shotOf = async (name, locator) => SHOTS && (await locator.screenshot({ path: `${SHOTS}/${name}.png` }).catch(() => {}))
 const visible = (loc, timeout = 30_000) => loc.first().waitFor({ timeout }).then(() => true, () => false)
 const textOf = async (loc) => ((await loc.first().innerText().catch(() => '')) || '').trim()
+/** Waits for a figure on the page to read `want` (the page reads the order again after each send). */
+const reads = async (loc, want) => {
+  for (let i = 0; i < 40; i++) {
+    if ((await textOf(loc)) === want) return true
+    await page.waitForTimeout(500)
+  }
+  return false
+}
 
 let itemId = null, bomId = null, moId = null
 const challanIds = []
+/** The two boxes of buttons made for the run. */
+const boxes = []
 try {
   // ── Setup: the colour's finished item, its BOM (buttons for Kaj Button, outside at ₹4), a released order ──
   itemId = `zzjo${stamp.toLowerCase()}`
@@ -109,6 +125,14 @@ try {
   must(await A('POST', `/production/orders/${moId}/release`, {}), 'release')
   console.log(`setup: ${mo.moNumber}, Kaj Button outside to ${w2.name} at ₹4, 100 pcs (800 buttons)`)
 
+  // The buttons by their stickers for the run: two boxes in the trims store, the older one first.
+  await q(`UPDATE item_categories SET "issueMode" = 'SCAN' WHERE id = $1`, [cat.id])
+  for (const [k, days] of [[1, 10], [2, 2]]) {
+    const id = `zzjobox${stamp.toLowerCase()}${k}`
+    await q(`INSERT INTO stock_packages (id, code, "itemId", "warehouseId", "initialQty", qty, "sourceType", "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, 400, 400, 'STOCK', now() - ($5 || ' days')::interval, now())`, [id, `PK-ZZJO-${stamp}-${k}`, button.id, trims.id, String(days)])
+    boxes.push({ id, code: `PK-ZZJO-${stamp}-${k}` })
+  }
+
   // ── The Materials tab: the buttons go on the Job Work Out, not a requisition ──
   await page.goto(`${WEB}/production/orders?open=${moId}`)
   const matTab = page.locator('[role="tab"][data-tab="materials"]')
@@ -120,66 +144,111 @@ try {
   const box = buttonRow.locator('input[type="checkbox"]')
   check('…and cannot be ticked for a requisition', (await box.count()) === 0 || (await box.first().isDisabled()))
   check('…the thread, made here, still has its quantity to ask for', await visible(page.locator('tr').filter({ hasText: 'THR-PC-001' }).locator('[data-ask-row]')))
+  const askLink = page.locator(`[data-send-outside="BTN-PLY-001"]`)
+  check('…with Request Job Work Out', (await textOf(askLink)) === 'Request Job Work Out', await textOf(askLink))
   await shot('jo1-materials-tab')
 
-  // ── Send material: the Job Work Out window, on Kaj Button, to that job worker ──
-  await page.locator(`[data-send-outside="BTN-PLY-001"]`).click()
-  const win = page.locator('[data-mo-job-work-out]')
-  check('Send material opens the Job Work Out window', await visible(win, 60_000))
-  const what = page.locator('[data-jwo-target]')
-  check('…on Kaj Button', await visible(what) && (await textOf(what)).includes('Kaj Button'), await textOf(what))
-  const worker = page.locator('[data-jwo-worker]')
-  check('…to the order’s job worker', (await worker.inputValue().catch(() => '')) === w2.id, await worker.inputValue().catch(() => ''))
-  const qtyBox = page.getByLabel(`${button.name} quantity to send`, { exact: true })
-  check('…with the buttons to type, 800 still to send', await visible(qtyBox) && (await textOf(win)).includes('800'))
-  check('…and only the buttons: no denim, thread or poly bag', !(await textOf(win)).includes(thread.name) && !(await textOf(win)).includes(denim.name))
-  await shot('jo2-window-choose')
-  await qtyBox.fill('500')
-  await page.waitForTimeout(600)
-  check('…500 typed, the list says 300 left after this', /300 pcs left/.test(await textOf(page.locator('[data-issue-list]'))), await textOf(page.locator('[data-issue-list]')))
-  await page.locator('[data-jwo-check-challan]').click()
+  // ── Request Job Work Out: Kaj Button to that job worker, the buttons asked for ──
+  await askLink.click()
+  const ask = page.locator('[data-jwo-request]')
+  check('Request Job Work Out opens on the order', await visible(ask, 60_000))
+  check('…to the order’s job worker', (await page.locator('[data-jwo-request-worker]').inputValue().catch(() => '')) === w2.id)
+  const askLine = page.locator('[data-jwo-request-line="BTN-PLY-001"]')
+  check('…asking for the 800 buttons, and only them', await visible(askLine) && /800/.test(await textOf(askLine)) && (await page.locator('[data-jwo-request-line]').count()) === 1, await textOf(ask))
+  await shotOf('jo2-request', page.locator('[role="dialog"]').filter({ has: ask }))
+  await page.locator('[data-jwo-request-send]').first().click()
 
-  // ── Check challan: one challan from the trims store, an e-way bill needed, nothing saved ──
-  const checkView = page.locator('[data-jwo-check]')
-  check('Check challan shows the challan as it will go', await visible(checkView, 60_000))
-  const fromTrims = page.locator(`[data-jwo-challan="${trims.name}"]`)
-  check(`…one challan, from ${trims.name}, 500 buttons`, (await page.locator('[data-jwo-challan]').count()) === 1 && /500/.test(await textOf(fromTrims)), await textOf(checkView))
-  check('…an e-way bill is needed: the job worker is in another state', await visible(page.locator(`[data-jwo-eway="${trims.name}"]`)))
-  check('…nothing saved yet', (await q(`SELECT count(*)::int AS n FROM job_work_challans WHERE "moId" = $1`, [moId]))[0].n === 0)
-  await shot('jo3-check-challan')
-  await page.locator('[data-jwo-send]').click()
-  await page.waitForTimeout(800)
-  check('Send out without the e-way bill is stopped, saying why', (await q(`SELECT count(*)::int AS n FROM job_work_challans WHERE "moId" = $1`, [moId]))[0].n === 0 && await visible(page.getByText(/Type its e-way bill number to send it/), 5_000))
-  await page.locator(`[data-jwo-eway="${trims.name}"]`).fill(EWAY)
-  await page.locator('[data-jwo-send]').click()
+  // ── The request on Inventory → Job Work Out: waiting for approval ──
+  await page.waitForURL(/\/inventory\/job-work\/orders\/[^/?]+/, { timeout: 60_000 })
+  const orderId = page.url().match(/orders\/([^/?]+)/)?.[1] ?? ''
+  const reqRow = (await q(`SELECT status::text AS status, "moScope"::text AS scope, "vendorId" AS vendor, rate::float AS rate, "inspectionRequired" AS qc FROM job_work_orders WHERE id = $1`, [orderId]))[0]
+  check('Request opens the request on Inventory → Job Work Out', !!reqRow && reqRow.status === 'DRAFT' && reqRow.scope === 'PROCESS' && reqRow.vendor === w2.id && reqRow.rate === 4 && reqRow.qc === true, reqRow)
+  const title = page.locator('.page-title')
+  check('…it says it waits for approval', await visible(title.getByText('Waiting for approval')), await textOf(title))
+  const line = page.locator('[data-jwo-line="BTN-PLY-001"]')
+  check('…800 requested, none sent, 800 still to send', await visible(line) && /800/.test(await textOf(line.locator('td').nth(3))) && (await textOf(line.locator('[data-jwo-sent-qty]'))) === '0' && (await textOf(line.locator('[data-jwo-to-send]'))) === '800', await textOf(line))
+  check('…its column says Requested', await visible(page.locator('th', { hasText: 'Requested' })))
+  check('…no Send out, and no Change, until it is approved', (await page.locator('[data-jwo-send-out]').count()) === 0 && (await page.getByRole('button', { name: 'Change' }).count()) === 0)
+  await shot('jo3-request-page')
 
-  // ── Sent: the challan, its job work order, the stock gone from the trims store ──
-  const done = page.locator('[data-jwo-done]')
-  check('with the e-way bill, it sends: the challans to print', await visible(done, 60_000))
-  const sentRows = page.locator('[data-jwo-sent]')
-  const number = (await sentRows.first().getAttribute('data-jwo-sent').catch(() => '')) ?? ''
-  check('…one challan number', (await sentRows.count()) === 1 && !!number, number)
-  await shot('jo4-sent')
-  const ch = await q(`SELECT c.id, c.status::text AS status, c."eWayBillNo" AS eway, o."moScope"::text AS scope, o.rate::float AS rate, o."rateBasis"::text AS basis, o."inspectionRequired" AS qc, o."vendorId" AS vendor, o."plannedQty"::float AS planned FROM job_work_challans c JOIN job_work_orders o ON o.id = c."orderId" WHERE c."moId" = $1`, [moId])
-  for (const c of ch) challanIds.push(c.id)
-  check('…saved, with its e-way bill', ch.length === 1 && ch[0].eway === EWAY && ['SENT', 'PENDING_APPROVAL'].includes(ch[0].status), ch)
-  check('…on a job work order for the order’s process, to that job worker, ₹4 a piece, 100 pieces, held for QC', ch[0]?.scope === 'PROCESS' && ch[0].vendor === w2.id && ch[0].rate === 4 && ch[0].basis === 'PER_PIECE' && ch[0].planned === 100 && ch[0].qc === true, ch[0])
-  if (ch[0]?.status === 'SENT') check('…500 buttons gone from the trims store', Math.abs((await buttonsInTrims()) - (before - 500)) < 1e-6, { before, now: await buttonsInTrims() })
-  check('…and Send more, 300 still to go', await visible(page.locator('[data-jwo-more]')))
-  await page.locator('[role="dialog"]').filter({ has: page.locator('[data-mo-job-work-out]') }).getByRole('button', { name: 'Close' }).first().click()
+  // ── Approve, then Send out the first lot: Issue now picks the older box ──
+  await page.locator('[data-jwo-approve]').click()
+  check('Approve: it is released', await visible(page.locator('[data-jwo-send-out]'), 30_000) && (await q(`SELECT status::text AS s FROM job_work_orders WHERE id = $1`, [orderId]))[0].s === 'RELEASED')
+  const sendLot = async (n, add) => {
+    await page.locator('[data-jwo-send-out]').click()
+    const win = page.locator('[data-mo-job-work-out]')
+    await win.waitFor({ timeout: 60_000 })
+    await add(win)
+    await page.locator('[data-jwo-check-challan]').click()
+    const checkView = page.locator('[data-jwo-check]')
+    await checkView.waitFor({ timeout: 60_000 })
+    const fromTrims = page.locator(`[data-jwo-challan="${trims.name}"]`)
+    check(`lot ${n}: Check challan shows one challan from ${trims.name}, 400 buttons, an e-way bill needed`, (await page.locator('[data-jwo-challan]').count()) === 1 && /400/.test(await textOf(fromTrims)) && (await visible(page.locator(`[data-jwo-eway="${trims.name}"]`))), await textOf(checkView))
+    await shot(`jo${n === 1 ? 5 : 8}-check-challan`)
+    if (n === 1) {
+      await page.locator('[data-jwo-send]').click()
+      await page.waitForTimeout(800)
+      check('…Send out without the e-way bill is stopped, saying why', (await q(`SELECT count(*)::int AS n FROM job_work_challans WHERE "moId" = $1`, [moId]))[0].n === 0 && await visible(page.getByText(/Type its e-way bill number to send it/), 5_000))
+    }
+    await page.locator(`[data-jwo-eway="${trims.name}"]`).fill(EWAY)
+    await page.locator('[data-jwo-send]').click()
+    const done = page.locator('[data-jwo-done]')
+    const ok = await visible(done, 60_000)
+    const number = (await page.locator('[data-jwo-sent]').first().getAttribute('data-jwo-sent').catch(() => '')) ?? ''
+    check(`lot ${n}: sent, one challan to print`, ok && (await page.locator('[data-jwo-sent]').count()) === 1 && !!number, number)
+    await page.locator('[role="dialog"]').filter({ has: win }).getByRole('button', { name: 'Close' }).first().click()
+    await page.waitForTimeout(1200)
+    return number
+  }
+  const lot1 = await sendLot(1, async (win) => {
+    check('Send out opens the order’s picking on Kaj Button', (await textOf(page.locator('[data-jwo-target]'))).includes('Kaj Button'))
+    const worker = page.locator('[data-jwo-worker]')
+    check('…its job worker fixed, as the request asks', (await worker.inputValue().catch(() => '')) === w2.id && (await worker.isDisabled()))
+    check('…the buttons only, by their stickers: Issue now offered', !(await textOf(win)).includes(thread.name) && (await visible(page.locator('[data-issue-now-qty]'))))
+    await shot('jo4-send-choose')
+    await page.locator('[data-issue-now-qty]').fill('400')
+    await page.locator('[data-issue-now-apply]').click()
+    const going = page.locator(`[data-going="${boxes[0].code}"]`)
+    check('…Issue now 400 picks the older box, picked on screen', await visible(going, 30_000) && (await page.locator('[data-going]').count()) === 1 && /scan to check/.test(await textOf(going)), await textOf(page.locator('[data-going-out]')))
+  })
+  const after1 = await q(`SELECT c.id, c."challanNumber" AS no, c."eWayBillNo" AS eway, c.notes FROM job_work_challans c WHERE c."orderId" = $1 ORDER BY c."createdAt"`, [orderId])
+  for (const c of after1) challanIds.push(c.id)
+  check('…on the request, with its e-way bill', after1.length === 1 && after1[0].no === lot1 && after1[0].eway === EWAY, after1)
+  check('the request reads 400 sent, 400 still to send', (await reads(line.locator('[data-jwo-sent-qty]'), '400')) && (await reads(line.locator('[data-jwo-to-send]'), '400')), await textOf(line))
+  await shot('jo6-request-after-lot-1')
 
-  // ── Back on the order: the Materials tab says what went; the Job work tab sends too ──
-  // The material out, the order opens on its next step, as after an issue: back to Materials by hand.
-  await matTab.click()
-  const sentNote = page.locator(`[data-sent-outside="BTN-PLY-001"]`)
-  check('the Materials tab then says 500 sent', await visible(sentNote, 60_000) && /500/.test(await textOf(sentNote)), await textOf(sentNote))
-  await shot('jo5-materials-after')
+  // ── The second lot: added without scanning, a reason from the list ──
+  const lot2 = await sendLot(2, async () => {
+    await page.locator('[data-no-scan-open]').click()
+    const why = page.locator('[data-no-scan-why]')
+    const options = await why.locator('option').allInnerTexts().catch(() => [])
+    check('Add without scanning asks why, from the list', ['No scanner here', 'Scanner not working', 'Sticker damaged or missing', 'Urgent', 'Other'].every((o) => options.includes(o)), options)
+    await page.locator('[data-no-scan-add]').click()
+    check('…not added until a reason is picked', (await page.locator('[data-going]').count()) === 0 && await visible(page.getByText(/Pick why it is added without scanning/), 5_000))
+    await why.selectOption('No scanner here')
+    await shot('jo7-no-scan')
+    await page.locator('[data-no-scan-add]').click()
+    const going = page.locator(`[data-going="${boxes[1].code}"]`)
+    check('…No scanner here adds the newer box, marked so', await visible(going, 30_000) && /Without scanning: No scanner here/.test(await textOf(going)), await textOf(page.locator('[data-going-out]')))
+  })
+  const after2 = await q(`SELECT c.id, c."challanNumber" AS no, c.notes FROM job_work_challans c WHERE c."orderId" = $1 ORDER BY c."createdAt"`, [orderId])
+  for (const c of after2) if (!challanIds.includes(c.id)) challanIds.push(c.id)
+  check('…a second challan on the same request', after2.length === 2 && after2[1].no === lot2, after2)
+  check('…its note says the box went without scanning, and why', (after2[1]?.notes ?? '').includes(`Sent without scanning: ${boxes[1].code} (No scanner here)`), after2[1]?.notes)
+  check('the request reads 800 sent, none left', (await reads(line.locator('[data-jwo-sent-qty]'), '800')) && (await reads(line.locator('[data-jwo-to-send]'), '0')), await textOf(line))
+  check('…both challans listed on it', [lot1, lot2].every((n) => n) && (await visible(page.getByText(lot1))) && (await visible(page.getByText(lot2))))
+  check('…and both boxes went to the job worker', (await q(`SELECT count(*)::int AS n FROM stock_packages p JOIN warehouses w ON w.id = p."warehouseId" WHERE p.id = ANY($1::text[]) AND w.kind::text = 'JOB_WORK'`, [boxes.map((b) => b.id)]))[0].n === 2)
+  await shot('jo9-request-after-lot-2')
+
+  // ── Back on the order: the Job work tab asks too, and shows the request ──
+  await page.goto(`${WEB}/production/orders?open=${moId}`)
+  await page.getByRole('tab', { name: /Job work/ }).waitFor({ timeout: 120_000 })
   await page.getByRole('tab', { name: /Job work/ }).click()
   const jwPanel = page.getByRole('tabpanel', { name: 'Job work' })
-  check('the Job work tab has Send material too', await visible(jwPanel.locator('[data-send-material]')))
+  check('the Job work tab has Request Job Work Out', await visible(jwPanel.locator('[data-request-jwo]'), 60_000))
   const kajRow = jwPanel.locator('table[data-mo-job-work] tbody tr').filter({ hasText: 'Kaj Button' }).first()
   check('…and Kaj Button is no longer Not sent yet', (await visible(kajRow)) && !/Not sent yet/.test(await kajRow.innerText()), await kajRow.innerText().catch(() => ''))
-  await shotOf('jo6-job-work-tab', jwPanel)
+  await shotOf('jo10-job-work-tab', jwPanel)
   check('no page errors', errors.length === 0, errors.join(' | '))
 } catch (e) {
   check('the run finished', false, e.message)
@@ -208,14 +277,21 @@ try {
         await q(`DELETE FROM manufacturing_orders WHERE id = $1`, [moId])
       }
     }
+    if (boxes.length) {
+      const ids = boxes.map((b) => b.id)
+      await q(`UPDATE stock_packages SET "parentId" = NULL WHERE "parentId" = ANY($1::text[])`, [ids])
+      await q(`DELETE FROM stock_packages WHERE id = ANY($1::text[])`, [ids])
+    }
     if (bomId) await q(`DELETE FROM bom WHERE id = $1`, [bomId])
     if (itemId) await q(`DELETE FROM items WHERE id = $1`, [itemId])
   } catch (e) {
     check('cleanup', false, e.message)
   }
   for (const w of [w1, w2]) await q(`UPDATE suppliers SET "isJobWorker" = $2 WHERE id = $1`, [w.id, w.isJobWorker])
-  const left = await q(`SELECT (SELECT count(*) FROM bom WHERE "styleId" = $1 AND color = $2)::int AS boms, (SELECT count(*) FROM items WHERE "styleId" = $1 AND color = $2)::int AS items, (SELECT count(*) FROM manufacturing_orders WHERE id = $3)::int AS mos, (SELECT count(*) FROM job_work_challans WHERE id = ANY($4::text[]))::int AS challans`, [style.id, COLOUR, moId ?? '', challanIds])
-  check('nothing left behind', left[0].boms + left[0].items + left[0].mos + left[0].challans === 0 && Math.abs((await buttonsInTrims()) - before) < 1e-6, left[0])
+  await q(`UPDATE item_categories SET "issueMode" = $2::"IssueMode" WHERE id = $1`, [cat.id, cat.mode])
+  const left = await q(`SELECT (SELECT count(*) FROM bom WHERE "styleId" = $1 AND color = $2)::int AS boms, (SELECT count(*) FROM items WHERE "styleId" = $1 AND color = $2)::int AS items, (SELECT count(*) FROM manufacturing_orders WHERE id = $3)::int AS mos, (SELECT count(*) FROM job_work_challans WHERE id = ANY($4::text[]))::int AS challans, (SELECT count(*) FROM stock_packages WHERE code LIKE $5)::int AS boxes`, [style.id, COLOUR, moId ?? '', challanIds, `PK-ZZJO-${stamp}-%`])
+  const catNow = (await q(`SELECT "issueMode"::text AS mode FROM item_categories WHERE id = $1`, [cat.id]))[0]
+  check('nothing left behind', left[0].boms + left[0].items + left[0].mos + left[0].challans + left[0].boxes === 0 && Math.abs((await buttonsInTrims()) - before) < 1e-6 && catNow.mode === cat.mode, { ...left[0], mode: catNow.mode })
   await browser.close()
   await db.end()
   console.log(`\n${pass} passed, ${fail} failed`)

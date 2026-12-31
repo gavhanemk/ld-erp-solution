@@ -22,7 +22,8 @@ import { planRows, type FulfilData, type ProcessLine } from '@/components/invent
  *   2 Check challan   — each store's challan as it will go, run and rolled back on the server; transport, e-way bill
  *   3 Sent            — the challans, to print
  *
- * The server makes the order's job work order the first time and one challan per store it leaves from.
+ * It sends on the order's approved Job Work Out request (31 Dec 2026, the owner: the MO asks, the store approves,
+ * then scans and sends), opened from that request's page; each send is its own challan, one per store it leaves from.
  */
 
 interface Target {
@@ -64,7 +65,7 @@ interface Preview {
 interface SendBody {
   target: string
   jobWorkerId: string
-  stickers: Array<{ packageId: string; lineId: string; qty: number; fifoReason?: string | null }>
+  stickers: Array<{ packageId: string; lineId: string; qty: number; fifoReason?: string | null; unscanned?: boolean; unscannedReason?: string | null }>
   lines: Array<{ lineId: string; warehouseId: string; issueQty: number }>
 }
 interface Sent {
@@ -81,12 +82,15 @@ const twelveDigits = (v: string) => /^\d{12}$/.test(v.replace(/\s/g, ''))
 export function MoJobWorkOutDialog({
   moId,
   startTarget,
+  request,
   onClose,
   onDone,
 }: {
   moId: string
   /** The process to open on (`op:<id>` or `complete`); else the first. */
   startTarget?: string | null
+  /** The approved request it sends on: its process and job worker are fixed. */
+  request?: { orderNumber: string; jobWorker: { id: string; name: string } } | null
   onClose: () => void
   /** After a send, so the order behind reads again. The window stays open on Sent. */
   onDone: (message: string) => void
@@ -123,14 +127,14 @@ export function MoJobWorkOutDialog({
         const res = await api.get<{ data: OutData }>(`/production/orders/${moId}/job-work-out${key ? `?target=${encodeURIComponent(key)}` : ''}`, { fresh: true })
         setData(res.data)
         setTargetKey(res.data.target?.key ?? null)
-        if (!opts.keepWorker) setJobWorkerId(res.data.target?.jobWorker?.id ?? '')
+        if (!opts.keepWorker) setJobWorkerId(request?.jobWorker.id ?? res.data.target?.jobWorker?.id ?? '')
       } catch (err) {
         setError(err instanceof ApiError ? err.message : 'Could not open the Job Work Out for this order.')
       } finally {
         setLoading(false)
       }
     },
-    [moId],
+    [moId, request?.jobWorker.id],
   )
   useEffect(() => {
     void read(startTarget ?? null)
@@ -207,7 +211,13 @@ export function MoJobWorkOutDialog({
     const wrong = blockedWhy || (!going.length ? 'Nothing added yet: type a quantity, or scan or add a sticker, for at least one material.' : cart.problemOf(going, wayOf)?.text)
     if (wrong) return setError(wrong)
     const b = cart.body(going, wayOf)
-    const body: SendBody = { target: target.key, jobWorkerId, stickers: b.stickers.map((s) => ({ packageId: s.packageId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null })), lines: b.lines }
+    const body: SendBody = {
+      target: target.key,
+      jobWorkerId,
+      // Added without scanning, and why: kept on the challan's note.
+      stickers: b.stickers.map((s) => ({ packageId: s.packageId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null, ...(s.unscanned ? { unscanned: true, unscannedReason: s.unscannedReason ?? null } : {}) })),
+      lines: b.lines,
+    }
     setBusy(true)
     try {
       const res = await api.post<{ data: Preview }>(`/production/orders/${moId}/job-work-out/preview`, { ...body, ...dispatch() })
@@ -258,7 +268,7 @@ export function MoJobWorkOutDialog({
   const header = data && target && (
     <Section icon={Factory} title="What goes out">
       <div className="space-y-3" data-jwo-target>
-        {data.targets.length > 1 && (
+        {data.targets.length > 1 && !request && (
           <div className="flex flex-wrap gap-2" role="tablist" aria-label="Outside process">
             {data.targets.map((t) => (
               <button
@@ -288,7 +298,7 @@ export function MoJobWorkOutDialog({
           </div>
           <label className="block min-w-0">
             <span className="form-label">Job worker</span>
-            <select className="form-input" value={jobWorkerId} onChange={(e) => setJobWorkerId(e.target.value)} disabled={step !== 'choose'} aria-label="Job worker" data-jwo-worker>
+            <select className="form-input" value={jobWorkerId} onChange={(e) => setJobWorkerId(e.target.value)} disabled={step !== 'choose' || !!request} aria-label="Job worker" data-jwo-worker>
               <option value="">Pick the job worker</option>
               {data.jobWorkers.map((w) => (
                 <option key={w.id} value={w.id}>
@@ -297,7 +307,8 @@ export function MoJobWorkOutDialog({
                 </option>
               ))}
             </select>
-            {target.jobWorker && jobWorkerId && jobWorkerId !== target.jobWorker.id && (
+            {request && <span className="text-muted-foreground mt-1 block text-[11px]">As {request.orderNumber} asks.</span>}
+            {!request && target.jobWorker && jobWorkerId && jobWorkerId !== target.jobWorker.id && (
               <span className="warn-text mt-1 block text-[11px] leading-snug">
                 The order names {target.jobWorker.name}. Sending to {worker?.name ?? 'another'} splits the work: their job work order carries no rate until one is set.
               </span>
@@ -318,7 +329,7 @@ export function MoJobWorkOutDialog({
             {preview.data.challans.length === 1 ? 'One challan' : `${preview.data.challans.length} challans, one for each store`} to {preview.data.jobWorker}, for {preview.data.process} of {preview.data.moNumber}
           </p>
           <p className="text-muted-foreground">
-            {preview.data.order.isNew ? 'A job work order is made for it, every piece back held for QC.' : `On ${preview.data.order.number}, the job work order already open for it.`} Nothing has left the store yet.
+            On {preview.data.order.number ?? request?.orderNumber}, the approved request: this send is a challan of its own. Nothing has left the store yet.
           </p>
         </div>
       </div>
@@ -451,12 +462,14 @@ export function MoJobWorkOutDialog({
           </li>
         ))}
       </ul>
-      <p className="text-sm">
-        <Link href={`/inventory/job-work/orders/${sent.doc.order.id}`} className="text-primary font-medium hover:underline">
-          Open {sent.doc.order.orderNumber}
-        </Link>
-        <span className="text-muted-foreground"> — receiving back, QC and settling are done there.</span>
-      </p>
+      {!request && (
+        <p className="text-sm">
+          <Link href={`/inventory/job-work/orders/${sent.doc.order.id}`} className="text-primary font-medium hover:underline">
+            Open {sent.doc.order.orderNumber}
+          </Link>
+          <span className="text-muted-foreground"> — receiving back, QC and settling are done there.</span>
+        </p>
+      )}
     </div>
   )
 

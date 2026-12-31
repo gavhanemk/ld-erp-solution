@@ -623,6 +623,9 @@ export async function approveJobWorkOutRequest(tx: Prisma.TransactionClient, ord
   if (o.moScope) {
     if (!userCan(user, 'inventory', 'approve')) throw new AppError(`Approving ${o.orderNumber} needs Inventory's approve right.`, 403, 'FORBIDDEN')
     if (o.createdById === user.id && !(user.superAdmin || isAdmin(user))) throw new AppError('You raised this request, so somebody else has to approve it.', 403, 'SELF_APPROVAL')
+  } else if (!userCan(user, 'inventory', 'edit')) {
+    // The hub's own order: released by whoever may change job work orders, as before.
+    throw new AppError(`Releasing ${o.orderNumber} needs Inventory's edit right.`, 403, 'FORBIDDEN')
   }
   return releaseOrder(tx, orderId, user.id)
 }
