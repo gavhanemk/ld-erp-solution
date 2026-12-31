@@ -366,7 +366,8 @@ export function SendOnDialog({
     if (!to) return
     setOutside(to.execution === 'OUTSOURCED')
     setDueTouched(false)
-    setVendorId(to.workstation?.supplier?.id ?? '')
+    // The job worker the order names for this stage (job work design Part 2), else the routing's unit.
+    setVendorId(to.jobWorkerId ?? to.workstation?.supplier?.id ?? '')
     setValues({})
     // Only when the destination changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -96,6 +96,14 @@ export function CutterReceiveDialog({
         if (!alive) return
         const line = res.data.lines.find((l) => l.id === d.card.moLineId) ?? null
         const list = ownFirst(res.data.fabrics.filter((f) => f.issued > 0), line)
+        // A lay cut by a job worker: its fabric went to them on the Job Work Out challan, not issued to the
+        // order, so it is not in the list. It is still the fabric the lay went with: shown, not "Pick the fabric".
+        const laid = issue.fabricItem
+        if (laid && !list.some((f) => f.itemId === laid.id)) {
+          const { id, uom, ...rest } = laid
+          const given = Number(issue.fabricIssued) || 0
+          list.unshift({ ...rest, itemId: id, uom: uom?.symbol ?? null, fabric: true, issued: given, left: given })
+        }
         setCutLine(line)
         setFabrics(list)
         const own = line?.ownFabrics ? list.find((f) => line.ownFabrics!.includes(f.itemId)) : undefined

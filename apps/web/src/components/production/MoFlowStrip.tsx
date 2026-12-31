@@ -243,11 +243,11 @@ export function MoFlowStrip({
         : { text: `With ${who}. Someone in production sets up the stages, so the garments have our Final QC and Packing to come back into.`, action: go('stages', 'Stages') }
     } else if (jw.due > 0 || jw.received <= 0) {
       next = {
-        text: `With ${who}: ${jw.due > 0 ? `${jw.due} pcs` : 'the garments'} still to come back. Receive them on Inventory → Job Work Receive; they wait at Incoming QC.`,
+        text: `With ${who}: ${jw.due > 0 ? `${jw.due} pcs` : 'the garments'} still to come back. Count them in with Receive garments on Job work; they wait at Incoming QC.`,
         action: toJobWork,
       }
     } else if (jw.atQc > 0) {
-      next = { text: `${jw.atQc} pcs back from ${who} wait at Incoming QC.`, action: toJobWork }
+      next = { text: `${jw.atQc} pcs back from ${who} wait at Incoming QC: check them with Inspect on Job work.`, action: toJobWork }
     } else {
       next = {
         text: 'All back from the job worker. Final QC and packing on our floor.',

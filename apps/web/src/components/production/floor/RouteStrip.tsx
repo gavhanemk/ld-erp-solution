@@ -45,6 +45,13 @@ export function stripNote(s: StripStep, withCutters = 0): { lines: string[]; ton
   if (f.state === 'DONE') return { lines: [`✓ ${pcs(f.completed || f.received)} done`], tone: 'done' }
   const through = f.sentOn + f.packed
   if (through) return { lines: [`${pcs(through)} through`], tone: 'done' }
+  // A stage the job worker does as part of the whole garment (complete outsource): nothing passes our floor
+  // there, so it says what came back from them and what is still with them, not "0 of 100 cut".
+  const o = f.outside
+  if (o && (o.sent || o.back)) {
+    const said = [o.back ? `${pcs(o.back)} back` : '', o.pending ? `${pcs(o.pending)} with the job worker` : ''].filter(Boolean)
+    return { lines: said, tone: o.pending ? 'here' : 'done' }
+  }
   return { lines: ['—'], tone: 'idle' }
 }
 
