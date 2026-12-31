@@ -45,7 +45,8 @@ async function main() {
   const admin = await prisma.user.findFirstOrThrow({ where: { email: 'admin@ldcottonmills.com' }, select: { id: true, email: true, name: true, roleId: true, role: { select: { name: true } } } })
   // The seed admin, as the sign-in reads them: Super Admin, every screen.
   const user = { id: admin.id, email: admin.email, name: admin.name, roleId: admin.roleId, role: admin.role?.name ?? 'Super Admin', superAdmin: true, permissions: [] }
-  const [w1, w2] = await prisma.supplier.findMany({ where: { isActive: true }, orderBy: { code: 'asc' }, take: 2, select: { id: true, name: true } })
+  // Two of the demo's suppliers with their state set (the e-way bill reads it), not one added by hand while testing.
+  const [w1, w2] = await prisma.supplier.findMany({ where: { isActive: true, state: { not: null } }, orderBy: { code: 'asc' }, take: 2, select: { id: true, name: true } })
   const fabricStore = await prisma.warehouse.findUniqueOrThrow({ where: { code: 'WH-FAB' }, select: { id: true } })
   const trimStore = await prisma.warehouse.findUniqueOrThrow({ where: { code: 'WH-TRIM' }, select: { id: true } })
   const size = style.sizeGroup?.sizes.sort((a, b) => a.sequence - b.sequence)[0]

@@ -171,7 +171,8 @@ async function databaseChecks() {
 
   const style = await prisma.style.findFirstOrThrow({ where: { isActive: true, stage: 'PRODUCTION', colors: { isEmpty: false } }, select: { id: true, colors: true } })
   const embroidery = await prisma.operation.findFirstOrThrow({ where: { name: 'Embroidery' }, select: { id: true, departmentId: true } })
-  const [worker, other] = await prisma.supplier.findMany({ where: { isActive: true }, orderBy: { code: 'asc' }, take: 2, select: { id: true, name: true, isJobWorker: true } })
+  // The demo's own suppliers, their state set (the e-way bill reads it): not one added by hand while testing.
+  const [worker, other] = await prisma.supplier.findMany({ where: { isActive: true, state: { not: null } }, orderBy: { code: 'asc' }, take: 2, select: { id: true, name: true, isJobWorker: true } })
   const wasJobWorker = new Map([[worker.id, worker.isJobWorker], [other.id, other.isJobWorker]])
   await prisma.supplier.update({ where: { id: worker.id }, data: { isJobWorker: true } })
   await prisma.supplier.update({ where: { id: other.id }, data: { isJobWorker: false } })

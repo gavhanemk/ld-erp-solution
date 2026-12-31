@@ -50,7 +50,8 @@ const routing = (await q(`SELECT id FROM routings WHERE code = $1`, [ROUTING]))[
 const fabric = (await q(`SELECT id FROM items WHERE code = $1`, [FABRIC]))[0]
 const size = (await q(`SELECT id FROM sizes WHERE "sizeGroupId" = $1 ORDER BY sequence LIMIT 1`, [style.sizeGroupId]))[0]
 const customer = (await q(`SELECT id FROM customers WHERE "isActive" ORDER BY code LIMIT 1`))[0]
-const [w1, w2] = await q(`SELECT id, name, "isJobWorker" FROM suppliers WHERE "isActive" ORDER BY code LIMIT 2`)
+// The demo's own suppliers, their state set (the e-way bill reads it): not one added by hand while testing.
+const [w1, w2] = await q(`SELECT id, name, "isJobWorker" FROM suppliers WHERE "isActive" AND state IS NOT NULL ORDER BY code LIMIT 2`)
 await q(`UPDATE suppliers SET "isJobWorker" = true WHERE id = ANY($1::text[])`, [[w1.id, w2.id]])
 const stamp = Date.now().toString(36).toUpperCase()
 

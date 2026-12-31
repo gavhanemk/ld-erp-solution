@@ -53,7 +53,8 @@ const [denim, button, thread, polybag] = await Promise.all(['FAB-DEN-001', 'BTN-
 const trims = (await q(`SELECT id, name FROM warehouses WHERE code = 'WH-TRIM'`))[0]
 const [s1, s2] = await q(`SELECT id, code FROM sizes WHERE "sizeGroupId" = $1 ORDER BY sequence LIMIT 2`, [style.sizeGroupId])
 const brand = style.brandId ?? (await q(`SELECT id FROM brands WHERE "isActive" AND type::text = 'LD_COTTON_MILLS' LIMIT 1`))[0]?.id
-const [w1] = await q(`SELECT id, name, "isJobWorker" FROM suppliers WHERE "isActive" ORDER BY code LIMIT 1`)
+// The demo's own suppliers, their state set (the e-way bill reads it): not one added by hand while testing.
+const [w1] = await q(`SELECT id, name, "isJobWorker" FROM suppliers WHERE "isActive" AND state IS NOT NULL ORDER BY code LIMIT 1`)
 await q(`UPDATE suppliers SET "isJobWorker" = true WHERE id = $1`, [w1.id])
 const buttonCat = (await q(`SELECT c.id, c."issueMode"::text AS mode FROM item_categories c JOIN items i ON i."categoryId" = c.id WHERE i.id = $1`, [button.id]))[0]
 await q(`UPDATE item_categories SET "issueMode" = 'QUANTITY' WHERE id = $1`, [buttonCat.id])

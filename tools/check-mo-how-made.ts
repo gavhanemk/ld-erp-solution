@@ -91,7 +91,8 @@ async function databaseChecks() {
   const fabric = await prisma.item.findUniqueOrThrow({ where: { code: 'FAB-DEN-001' } })
   const kaj = await prisma.operation.findFirstOrThrow({ where: { code: 'OP-KAJ' }, select: { id: true } })
   const user = await prisma.user.findFirstOrThrow({ where: { email: 'admin@ldcottonmills.com' }, select: { id: true } })
-  const [w1, w2] = await prisma.supplier.findMany({ where: { isActive: true }, orderBy: { code: 'asc' }, take: 2, select: { id: true, name: true } })
+  // The demo's own suppliers, their state set (the e-way bill reads it): not one added by hand while testing.
+  const [w1, w2] = await prisma.supplier.findMany({ where: { isActive: true, state: { not: null } }, orderBy: { code: 'asc' }, take: 2, select: { id: true, name: true } })
   const size = style.sizeGroup?.sizes.sort((a, b) => a.sequence - b.sequence)[0]
   const stamp = Date.now().toString(36).toUpperCase()
   const brand = await prisma.brand.findFirstOrThrow({ where: { isActive: true, type: 'LD_COTTON_MILLS' }, select: { id: true } })

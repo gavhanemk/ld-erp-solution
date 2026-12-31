@@ -54,7 +54,8 @@ const trims = (await q(`SELECT id, name FROM warehouses WHERE code = 'WH-TRIM'`)
 const size = (await q(`SELECT id FROM sizes WHERE "sizeGroupId" = $1 ORDER BY sequence LIMIT 1`, [style.sizeGroupId]))[0]
 const brand = style.brandId ?? (await q(`SELECT id FROM brands WHERE "isActive" AND type::text = 'LD_COTTON_MILLS' LIMIT 1`))[0]?.id
 // The second demo supplier is in another state (07): its challan needs an e-way bill whatever the value.
-const [w1, w2] = await q(`SELECT id, name, "isJobWorker" FROM suppliers WHERE "isActive" ORDER BY code LIMIT 2`)
+// The demo's own suppliers, their state set (the e-way bill reads it): not one added by hand while testing.
+const [w1, w2] = await q(`SELECT id, name, "isJobWorker" FROM suppliers WHERE "isActive" AND state IS NOT NULL ORDER BY code LIMIT 2`)
 await q(`UPDATE suppliers SET "isJobWorker" = true WHERE id = ANY($1::text[])`, [[w1.id, w2.id]])
 const stamp = Date.now().toString(36).toUpperCase()
 /** Buttons in the trims store, by the ledger. */

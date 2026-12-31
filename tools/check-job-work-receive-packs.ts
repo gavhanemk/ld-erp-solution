@@ -41,7 +41,8 @@ async function main() {
   const [denim, button, thread, polybag] = await Promise.all([item('FAB-DEN-001'), item('BTN-PLY-001'), item('THR-PC-001'), item('PKG-POLY-001')])
   const admin = await prisma.user.findFirstOrThrow({ where: { email: 'admin@ldcottonmills.com' }, select: { id: true, email: true, name: true, roleId: true, role: { select: { name: true } } } })
   const user = { id: admin.id, email: admin.email, name: admin.name, roleId: admin.roleId, role: admin.role?.name ?? 'Super Admin', superAdmin: true, permissions: [] }
-  const [w1] = await prisma.supplier.findMany({ where: { isActive: true }, orderBy: { code: 'asc' }, take: 1, select: { id: true, name: true } })
+  // The demo's own suppliers, their state set (the e-way bill reads it): not one added by hand while testing.
+  const [w1] = await prisma.supplier.findMany({ where: { isActive: true, state: { not: null } }, orderBy: { code: 'asc' }, take: 1, select: { id: true, name: true } })
   const trimStore = await prisma.warehouse.findUniqueOrThrow({ where: { code: 'WH-TRIM' }, select: { id: true } })
   const sizes = (style.sizeGroup?.sizes ?? []).sort((a, b) => a.sequence - b.sequence)
   const [s1, s2] = sizes

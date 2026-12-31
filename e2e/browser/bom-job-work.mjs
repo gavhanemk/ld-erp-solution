@@ -39,7 +39,8 @@ if ((await q(`SELECT 1 FROM bom WHERE "styleId" = $1 AND color = $2`, [style.id,
   await exit(2)
 }
 const snap = (await q(`SELECT "standardRate"::float AS rate FROM items WHERE code = $1`, [SNAP]))[0]
-const worker = (await q(`SELECT id, name, "isJobWorker" FROM suppliers WHERE "isActive" ORDER BY code LIMIT 1`))[0]
+// The demo's own suppliers, their state set (the e-way bill reads it): not one added by hand while testing.
+const worker = (await q(`SELECT id, name, "isJobWorker" FROM suppliers WHERE "isActive" AND state IS NOT NULL ORDER BY code LIMIT 1`))[0]
 await q(`UPDATE suppliers SET "isJobWorker" = true WHERE id = $1`, [worker.id])
 
 const session = await (await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: process.env.E2E_EMAIL, password: process.env.E2E_PASSWORD }) })).json()
