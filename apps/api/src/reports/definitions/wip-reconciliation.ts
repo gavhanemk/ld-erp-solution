@@ -102,7 +102,7 @@ export const wipReconciliation: ReportDefinition = {
     // reversal already took its pieces off the places.
     const wip = await tx.$queryRaw<Array<{ moId: string; bucket: string; qty: number; cut: number }>>`
       SELECT n."moId", n.bucket::text AS bucket, SUM(n.qty)::int AS qty,
-             COALESCE(SUM(n.qty) FILTER (WHERE n."eventType"::text IN ('CUT', 'OPENING') AND n.qty > 0 AND e."reversedAt" IS NULL), 0)::int AS cut
+             COALESCE(SUM(n.qty) FILTER (WHERE n."eventType"::text IN ('CUT', 'OPENING', 'JOB_WORK_IN') AND n.qty > 0 AND e."reversedAt" IS NULL), 0)::int AS cut
       FROM ld_erp.wip_entries n
       JOIN ld_erp.wip_events e ON e.id = n."eventId"
       WHERE n."moId" IN (${Prisma.join(ids)})

@@ -1450,7 +1450,7 @@ export async function bundleStickers(db: Prisma.TransactionClient | typeof prism
       sizeChangeIn: { select: { undoneAt: true } },
       moLine: { select: { color: true, style: { select: { code: true, name: true } } } },
       // An opening cut record ties opening pieces to the order: the sticker says "Opening" and the date.
-      cuttingOrder: { select: { cutOrderNumber: true, cutDate: true, lotNo: true, status: true, isOpening: true } },
+      cuttingOrder: { select: { cutOrderNumber: true, cutDate: true, lotNo: true, status: true, isOpening: true, madeOutside: true } },
       // The batch or bundle reference the opening row came with.
       oldRef: true,
       // Its plies across the lay, and how often its sticker has been printed (docs/16 R13, R19).

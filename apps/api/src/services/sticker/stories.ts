@@ -16,6 +16,7 @@ type Db = Prisma.TransactionClient | PrismaClient
 const EVENT: Record<WipEventType, { title: string; phase: Phase; minor?: boolean }> = {
   CUT: { title: 'Cut', phase: 'cutting' },
   OPENING: { title: 'Opening stock', phase: 'cutting' },
+  JOB_WORK_IN: { title: 'Back from the job worker, passed Incoming QC', phase: 'production' },
   DISPATCH: { title: 'Sent on', phase: 'production' },
   RECEIVE: { title: 'Received', phase: 'production' },
   SHORT: { title: 'Short when received', phase: 'production' },
@@ -180,6 +181,7 @@ export async function layStory(db: Db, cuttingOrderId: string): Promise<{ steps:
       cutterName: true,
       plannedPieces: true,
       isOpening: true,
+      madeOutside: true,
       createdBy: { select: { name: true } },
       bundles: { select: { id: true, code: true, qty: true, size: { select: { code: true } } }, orderBy: { bundleNo: 'asc' } },
     },
@@ -189,7 +191,8 @@ export async function layStory(db: Db, cuttingOrderId: string): Promise<{ steps:
       at: c.createdAt,
       phase: 'cutting',
       // An opening cut record: no lay was made — opening stock was put on the floor (spec 2026-12-15 §7).
-      title: c.isOpening ? 'Opening stock put on the floor' : c.cutterName ? `Given to ${c.cutterName} to cut` : 'Cutting order made',
+      // Made outside (job work Part 4): the job worker's garments, put on the floor as they passed Incoming QC.
+      title: c.madeOutside ? 'Made by the job worker, put on the floor after Incoming QC' : c.isOpening ? 'Opening stock put on the floor' : c.cutterName ? `Given to ${c.cutterName} to cut` : 'Cutting order made',
       detail: c.plannedPieces ? `${pcs(c.plannedPieces)} ${c.isOpening ? 'placed' : 'planned'}` : null,
       ref: c.cutOrderNumber,
       by: c.createdBy?.name ?? null,

@@ -177,6 +177,8 @@ export interface PendingLine {
   outputItem: BackItem
   /** What comes back is fabric or pieces: which loss reasons apply to damage on it. */
   kind: 'FABRIC' | 'PIECES'
+  /** The packs what comes back may be counted in (a box of 20), from its item's units (job work Part 4). */
+  packs?: Array<{ uomId: string; symbol: string; factor: number; decimalPlaces: number; isDefault: boolean }>
   /** "Ours", or "Raymond's". */
   whose: string
   yieldPerInput: number

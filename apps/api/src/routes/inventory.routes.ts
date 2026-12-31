@@ -73,6 +73,7 @@ import { assertOwnersFitOrder } from '../services/ownership.service'
 import { firstChallanOf, markOrderSent, markOrderUnsent, orderForChallan, unitStoreFor } from '../services/jobWork/sendOut'
 import { cleanEWayNo, eWayFor } from '../services/jobWork/eway'
 import { gstReturnByOf } from '../services/jobWork/figures'
+import { isInspected } from '../services/jobWork/inspected'
 import { assertOurStore } from '../services/jobWork/ourStore'
 import { assertTheirChallanNew } from '../services/jobWork/theirChallan'
 import { lockChallans } from '../services/jobWork/locks'
@@ -7010,6 +7011,11 @@ type JobWorkReturnIn = Omit<z.infer<typeof createJobWorkReturnSchema>, 'lines'> 
       byCountReason?: JobWorkByCountReason | null
       /** Came back by sticker: what happens to the line's stickers, carried out after the stock is written. */
       stickerPlan?: { plan: StickerPlan; line: StickerLine }
+      /** Counted in a pack (job work Part 4): the pack and what one holds, for the print. */
+      uomId?: string | null
+      uomFactor?: number | null
+      /** Short in transit, and why (Part 4). */
+      shortReasonId?: string | null
     }
   >
 }
@@ -7023,12 +7029,13 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
   await lockChallans(tx, [data.challanId])
   const challan = await tx.jobWorkChallan.findUnique({
     where: { id: data.challanId },
-    include: { lines: { include: { item: { select: { name: true } } } }, jobWorker: true, order: { select: { inspectionRequired: true } } },
+    include: { lines: { include: { item: { select: { name: true } } } }, jobWorker: true, order: { select: { inspectionRequired: true, moScope: true } } },
   })
   if (!challan) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
   // On an order that is inspected, what comes back waits in the hold — stock grade Q,
   // "To inspect" — until inspected (docs/15 §3, R24). Nothing issues, moves or sells it.
-  const hold = challan.order?.inspectionRequired === true
+  // An order's own job work is always inspected (job work Part 4).
+  const hold = isInspected(challan.order)
   if (challan.cancelledAt) {
     throw new AppError(
       `${challan.challanNumber} was cancelled, so nothing can come back against it.`,
@@ -7127,6 +7134,9 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
           inspectionStatus: hold && l.receivedQty > 0 ? 'TO_INSPECT' : 'NOT_REQUIRED',
           byCountQty: l.byCountQty ?? 0,
           byCountReason: l.byCountReason ?? null,
+          uomId: l.uomId ?? null,
+          uomFactor: l.uomFactor ?? null,
+          shortReasonId: l.shortReasonId ?? null,
         })),
       },
     },
@@ -7850,6 +7860,11 @@ export async function cancelJobWorkReturn(tx: Prisma.TransactionClient, id: stri
   const inspected = await tx.jobWorkInspection.findFirst({ where: { returnId: before.id, cancelledAt: null }, select: { inspectionNumber: true } })
   if (inspected) {
     throw new AppError(`${before.returnNumber} has been inspected (${inspected.inspectionNumber}), so it cannot be cancelled. Cancel the inspection first.`, 409, 'INSPECTED')
+  }
+  // Garments back from a complete outsource (job work Part 4): once through Incoming QC they are bundles on the floor.
+  const onFloor = await tx.jobWorkPiecesLine.count({ where: { returnId: before.id, inspectionStatus: { not: 'TO_INSPECT' } } })
+  if (onFloor) {
+    throw new AppError(`The garments on ${before.returnNumber} have been through Incoming QC and are on the floor as bundles, so it cannot be cancelled.`, 409, 'INSPECTED')
   }
   const rework = await tx.jobWorkChallan.findFirst({ where: { reworkOfReturnId: before.id, status: { not: 'CANCELLED' } }, select: { challanNumber: true } })
   if (rework) throw new AppError(`Rework from ${before.returnNumber} went back on ${rework.challanNumber}. Cancel that challan first.`, 409, 'REWORK_SENT')

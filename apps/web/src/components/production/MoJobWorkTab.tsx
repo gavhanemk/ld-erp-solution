@@ -2,20 +2,23 @@
 
 import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
-import { AlertCircle, ArrowRight, ClipboardList, Loader2, Lock, RefreshCw, Route, Send, Truck } from 'lucide-react'
+import { AlertCircle, ArrowRight, ClipboardCheck, ClipboardList, Loader2, Lock, PackageOpen, RefreshCw, Route, Send, Shirt, Truck } from 'lucide-react'
 import { MAKE_MODE_LABEL, type MakeMode } from '@ld-erp/shared'
-import { api, ApiError } from '@/lib/api'
+import { api, ApiError, can } from '@/lib/api'
 import { formatDate, formatRupees } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
 import { RouteSummary, RouteTable, routeTotals, type RouteRow } from '@/components/production/JobWorkRoute'
 import { MoJobWorkOutDialog } from '@/components/production/MoJobWorkOutDialog'
+import { ReceiveJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
+import { InspectDialog } from '@/components/inventory/jobWorkOrders/InspectDialog'
+import { MoGarmentsBackDialog } from '@/components/production/MoGarmentsBackDialog'
 
 /**
  * A manufacturing order's job work, one row per process sent out (or one for a complete outsource),
  * split per job worker: what went, what came back, what QC passed, and what is still out
  * (job work design Part 2). Read from GET /production/orders/:id/job-work. Its materials go out from here on
- * the Job Work Out challan (Part 3, Send material); receiving, QC and settling stay on Job Work Out, where each
- * order here opens.
+ * the Job Work Out challan (Part 3, Send material), and come back here against it (Part 4, Receive), every receipt
+ * held for QC until inspected (Inspect) — the Job Work Out windows themselves, opened for the row's order.
  */
 interface Qty {
   unit: string
@@ -29,7 +32,8 @@ interface JobWorkRow {
   jobWorker: { id: string; name: string } | null
   rate: number | null
   orders: Array<{ id: string; orderNumber: string; source: 'STORE' | 'FLOOR'; status: string }>
-  challans: Array<{ id: string; number: string; date: string }>
+  /** `from`: the store it left from; Receive back's Into store starts there. */
+  challans: Array<{ id: string; number: string; date: string; from?: { id: string; name: string } }>
   sent: Qty[]
   received: Qty[]
   toInspect: Qty[]
@@ -39,6 +43,8 @@ interface JobWorkRow {
   pending: Qty[]
   short: Qty[]
   status: RowStatus
+  receiveOrderId: string | null
+  toInspectReceipts: Array<{ id: string; number: string }>
 }
 interface RouteStage {
   sequence: number
@@ -59,6 +65,8 @@ interface MoJobWork {
   routeFrom: 'ORDER' | 'ROUTING' | 'SUGGESTED' | null
   labour: number | null
   seesCosts: boolean
+  /** A complete outsource: the garments back so far, in pieces (Part 4). */
+  garments: { planned: number; received: number; atQc: number; passed: number; rework: number; rejected: number; due: number } | null
 }
 
 const STATUS: Record<RowStatus, { label: string; cls: string }> = {
@@ -103,6 +111,12 @@ export function MoJobWorkTab({
   /** Send material open: the order's Job Work Out window. */
   const [sending, setSending] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  /** Receive back, or QC, open for a row. */
+  const [receiving, setReceiving] = useState<JobWorkRow | null>(null)
+  const [inspecting, setInspecting] = useState<JobWorkRow | null>(null)
+  /** Garments back from a complete outsource: Receive garments, or their Incoming QC. */
+  const [garmentsMode, setGarmentsMode] = useState<'receive' | 'inspect' | null>(null)
+  const mayReceive = can('inventory', 'create')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -256,6 +270,7 @@ export function MoJobWorkTab({
                       ))}
                       <td className="px-3 py-2">
                         <span className={`${STATUS[r.status].cls} whitespace-nowrap`}>{STATUS[r.status].label}</span>
+                        {mayReceive && <RowActions r={r} onReceive={() => (setNotice(null), setReceiving(r))} onInspect={() => (setNotice(null), setInspecting(r))} />}
                       </td>
                     </tr>
                   ))}
@@ -289,12 +304,56 @@ export function MoJobWorkTab({
                     <Challans r={r} />
                     <Orders r={r} />
                   </div>
+                  {mayReceive && <RowActions r={r} onReceive={() => (setNotice(null), setReceiving(r))} onInspect={() => (setNotice(null), setInspecting(r))} />}
                 </li>
               ))}
             </ol>
           </>
         ) : null}
       </Section>
+
+      {/* A complete outsource: the garments it makes, back by colour and size, through Incoming QC onto our floor. */}
+      {data?.garments && completeRow && completeRow.challans.length > 0 && (
+        <Section
+          icon={Shirt}
+          title="Garments back"
+          actions={
+            mayReceive && (
+              <span className="flex items-center gap-2">
+                {data.garments.atQc > 0 && (
+                  <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => (setNotice(null), setGarmentsMode('inspect'))} data-garments-qc-open>
+                    <ClipboardCheck size={13} /> Incoming QC ({data.garments.atQc.toLocaleString('en-IN')} pcs)
+                  </button>
+                )}
+                {completeRow.receiveOrderId && (
+                  <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => (setNotice(null), setGarmentsMode('receive'))} data-garments-receive-open>
+                    <PackageOpen size={13} /> Receive garments
+                  </button>
+                )}
+              </span>
+            )
+          }
+        >
+          <dl className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6" data-garments-summary>
+            {(
+              [
+                ['Ordered', data.garments.planned, 'Pieces this order makes'],
+                ['Back', data.garments.received, 'Counted in at our gate'],
+                ['At Incoming QC', data.garments.atQc, 'Back, waiting to be checked'],
+                ['Passed', data.garments.passed, 'On our floor at Final QC (B-grade included)'],
+                ['Rejected', data.garments.rejected, 'Rejected or damaged at Incoming QC, held on the floor'],
+                ['Still due', data.garments.due, 'Not back yet, or gone back for rework'],
+              ] as const
+            ).map(([label, v, hint]) => (
+              <div key={label} className="border-border bg-secondary/40 rounded-lg border px-3 py-2" title={hint} data-garments-figure={label}>
+                <dt className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wide">{label}</dt>
+                <dd className={`mt-0.5 font-semibold tabular-nums ${label === 'Still due' && v > 0 ? 'warn-text' : 'text-foreground'}`}>{v.toLocaleString('en-IN')} pcs</dd>
+              </div>
+            ))}
+          </dl>
+          {data.garments.rework > 0 && <p className="text-muted-foreground mt-2 text-xs">{data.garments.rework.toLocaleString('en-IN')} {data.garments.rework === 1 ? 'piece' : 'pieces'} went back to the job worker for rework, counted as still due.</p>}
+        </Section>
+      )}
 
       {/* The whole route: what stays on our floor and what goes out, with pieces and costs. */}
       {data && routeRows.length > 0 && (
@@ -318,8 +377,53 @@ export function MoJobWorkTab({
         </Section>
       )}
       <p className="text-muted-foreground text-xs">
-        Send material sends this order&apos;s materials to the job worker on a Job Work Out challan — no requisition for outside work. Receiving back, QC and settling are done on Inventory → Job Work Out: each job work order above opens there.
+        Send material sends this order&apos;s materials to the job worker on a Job Work Out challan — no requisition for outside work. Receive takes back what comes back against those challans; every receipt waits for QC (Inspect) before any of it can be used.
+        {mode === 'COMPLETE_OUTSOURCE' && ' On a complete outsource, the garments come back with Receive garments and pass Incoming QC onto our floor at Final QC; leftover material comes back with Leftover back.'}{' '}
+        Settling is on Inventory → Job Work Out, where each job work order above opens.
       </p>
+      {garmentsMode && (
+        <MoGarmentsBackDialog
+          moId={moId}
+          mode={garmentsMode}
+          onClose={() => {
+            setGarmentsMode(null)
+            void load()
+          }}
+          onSaved={(message) => {
+            setGarmentsMode(null)
+            setNotice(message)
+            void load()
+          }}
+        />
+      )}
+      {receiving?.receiveOrderId && receiving.jobWorker && (
+        <ReceiveJobWorkDialog
+          jobWorker={receiving.jobWorker}
+          orderId={receiving.receiveOrderId}
+          sentFrom={Object.fromEntries(receiving.challans.flatMap((c) => (c.from ? [[c.number, c.from] as const] : [])))}
+          onClose={() => {
+            setReceiving(null)
+            void load()
+          }}
+          onSaved={(message) => {
+            setReceiving(null)
+            setNotice(message)
+            void load()
+          }}
+        />
+      )}
+      {inspecting && inspecting.toInspectReceipts.length > 0 && (
+        <InspectDialog
+          returnIds={inspecting.toInspectReceipts.map((x) => x.id)}
+          jobWorkerId={inspecting.jobWorker?.id}
+          onClose={() => setInspecting(null)}
+          onSaved={(message) => {
+            setInspecting(null)
+            setNotice(message)
+            void load()
+          }}
+        />
+      )}
       {sending && (
         <MoJobWorkOutDialog
           moId={moId}
@@ -334,6 +438,27 @@ export function MoJobWorkTab({
         />
       )}
     </div>
+  )
+}
+
+/** Receive against the row's challans while anything is still out; Inspect what waits for QC. */
+function RowActions({ r, onReceive, onInspect }: { r: JobWorkRow; onReceive: () => void; onInspect: () => void }) {
+  const canReceive = !!r.receiveOrderId && !!r.jobWorker && any(r.pending)
+  const qc = r.toInspectReceipts.length
+  if (!canReceive && !qc) return null
+  return (
+    <span className="mt-1.5 flex flex-wrap gap-1.5">
+      {canReceive && (
+        <button type="button" className="btn-secondary h-7 px-2 text-[11px]" onClick={onReceive} data-receive-row={r.process}>
+          <PackageOpen size={12} /> {r.key.startsWith('complete') ? 'Leftover back' : 'Receive'}
+        </button>
+      )}
+      {qc > 0 && (
+        <button type="button" className="btn-secondary h-7 px-2 text-[11px]" onClick={onInspect} data-inspect-row={r.process} title={r.toInspectReceipts.map((x) => x.number).join(', ')}>
+          <ClipboardCheck size={12} /> Inspect{qc > 1 ? ` (${qc})` : ''}
+        </button>
+      )}
+    </span>
   )
 }
 

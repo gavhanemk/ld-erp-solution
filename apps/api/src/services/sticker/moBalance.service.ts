@@ -38,16 +38,19 @@ const PLACE_OF: Record<string, string> = {
 export interface MoBalance {
   cut: number
   opening: number
+  /** Garments made outside and brought onto the floor after Incoming QC (job work Part 4). */
+  fromJobWork: number
   places: Array<{ key: string; label: string; qty: number }>
   total: number
-  /** Pieces in (cut + opening) less pieces shown somewhere: nought when it adds up. */
+  /** Pieces in (cut + opening + from job work) less pieces shown somewhere: nought when it adds up. */
   difference: number
 }
 
 export async function moBalance(db: Db, moId: string): Promise<MoBalance> {
-  const [cuts, opening, rows] = await Promise.all([
+  const [cuts, opening, outside, rows] = await Promise.all([
     db.cuttingOrder.aggregate({ where: { moId, status: { not: 'CANCELLED' }, isOpening: false }, _sum: { actualPieces: true } }),
     db.wipEntry.aggregate({ where: { moId, eventType: 'OPENING', qty: { gt: 0 }, event: { reversedAt: null } }, _sum: { qty: true } }),
+    db.wipEntry.aggregate({ where: { moId, eventType: 'JOB_WORK_IN', qty: { gt: 0 }, event: { reversedAt: null } }, _sum: { qty: true } }),
     db.wipEntry.groupBy({ by: ['bucket', 'vendorId'], where: { moId }, _sum: { qty: true } }),
   ])
   const at = new Map<string, number>()
@@ -61,5 +64,6 @@ export async function moBalance(db: Db, moId: string): Promise<MoBalance> {
   const total = places.reduce((s, p) => s + p.qty, 0)
   const cut = cuts._sum.actualPieces ?? 0
   const open = opening._sum.qty ?? 0
-  return { cut, opening: open, places, total, difference: cut + open - total }
+  const fromJobWork = outside._sum.qty ?? 0
+  return { cut, opening: open, fromJobWork, places, total, difference: cut + open + fromJobWork - total }
 }

@@ -30,7 +30,8 @@ export interface MoJobWorkRow {
   /** ₹ per piece agreed for this work (the order's complete outsource rate, or the stage's); null when not known. */
   rate: number | null
   orders: Array<{ id: string; orderNumber: string; source: 'STORE' | 'FLOOR'; status: string }>
-  challans: Array<{ id: string; number: string; date: Date }>
+  /** `from`: the store it left from, where Receive back's Into store starts (Part 4). */
+  challans: Array<{ id: string; number: string; date: Date; from: { id: string; name: string } }>
   sent: Qty[]
   received: Qty[]
   toInspect: Qty[]
@@ -40,6 +41,10 @@ export interface MoJobWorkRow {
   pending: Qty[]
   short: Qty[]
   status: JobWorkRowStatus
+  /** Receive back here (Part 4): the store order things come back on, while it is open. */
+  receiveOrderId: string | null
+  /** Receipts on its orders still waiting for QC, oldest first: Inspect opens them. */
+  toInspectReceipts: Array<{ id: string; number: string }>
 }
 
 const DONE = ['COMPLETED', 'CLOSED', 'SHORT_CLOSED']
@@ -107,12 +112,20 @@ export async function moJobWork(db: Db, moId: string) {
       operation: { select: { name: true } },
       vendor: { select: { id: true, name: true } },
       lines: { select: { id: true, inputItem: { select: { uom: { select: { symbol: true } } } }, outputItem: { select: { uom: { select: { symbol: true } } } } } },
-      challans: { where: { status: { not: 'CANCELLED' } }, orderBy: { challanDate: 'asc' }, select: { id: true, challanNumber: true, challanDate: true } },
+      challans: { where: { status: { not: 'CANCELLED' } }, orderBy: { challanDate: 'asc' }, select: { id: true, challanNumber: true, challanDate: true, fromWarehouse: { select: { id: true, name: true } } } },
     },
   })
-  const [byLine, byFloorOrder] = await Promise.all([
-    orderLineFigures(db, orders.filter((o) => o.source === 'STORE').map((o) => o.id)),
+  const storeOrderIds = orders.filter((o) => o.source === 'STORE').map((o) => o.id)
+  const [byLine, byFloorOrder, waitingQc] = await Promise.all([
+    orderLineFigures(db, storeOrderIds),
     floorOrderFigures(db, { moId }),
+    storeOrderIds.length
+      ? db.jobWorkReturn.findMany({
+          where: { cancelledAt: null, challan: { orderId: { in: storeOrderIds } }, lines: { some: { inspectionStatus: 'TO_INSPECT' } } },
+          orderBy: [{ returnDate: 'asc' }, { returnNumber: 'asc' }],
+          select: { id: true, returnNumber: true, challan: { select: { orderId: true } } },
+        })
+      : Promise.resolve([]),
   ])
 
   const mode: MakeMode = (mo.makeMode as MakeMode | null) ?? makeModeOf(mo.steps, null)
@@ -167,7 +180,7 @@ export async function moJobWork(db: Db, moId: string) {
         jobWorker: v ?? null,
         rate: g.rate,
         orders: its.map((o) => ({ id: o.id, orderNumber: o.orderNumber, source: o.source, status: o.status })),
-        challans: its.flatMap((o) => o.challans.map((c) => ({ id: c.id, number: c.challanNumber, date: c.challanDate }))),
+        challans: its.flatMap((o) => o.challans.map((c) => ({ id: c.id, number: c.challanNumber, date: c.challanDate, from: c.fromWarehouse }))),
         sent: [],
         received: [],
         toInspect: [],
@@ -177,6 +190,8 @@ export async function moJobWork(db: Db, moId: string) {
         pending: [],
         short: [],
         status: 'NOT_SENT',
+        receiveOrderId: its.find((o) => o.source === 'STORE' && !DONE.includes(o.status))?.id ?? null,
+        toInspectReceipts: waitingQc.filter((w) => its.some((o) => o.id === w.challan.orderId)).map((w) => ({ id: w.id, number: w.returnNumber })),
       }
       const count = (f: LineFigures, input: string, output: string) => {
         add(row.sent, input, f.sent)
@@ -221,7 +236,28 @@ export async function moJobWork(db: Db, moId: string) {
       rows.push({ ...emptyRow(`plan-${st.sequence}`, st.name, st.jobWorker), rate: st.rate })
     }
   }
-  return { mode, pieces: mo.totalPlannedQty ?? 0, rows, route, routing, routeFrom: from, labour }
+  return { mode, pieces: mo.totalPlannedQty ?? 0, rows, route, routing, routeFrom: from, labour, garments: mode === 'COMPLETE_OUTSOURCE' ? await garmentsBack(db, moId, mo.totalPlannedQty ?? 0) : null }
+}
+
+/** Garments back on a complete outsource (Part 4), in pieces: the tab's summary; the window has them by colour and size. */
+async function garmentsBack(db: Db, moId: string, planned: number) {
+  const s = await db.jobWorkPiecesLine.aggregate({
+    where: { moId, jobWorkReturn: { cancelledAt: null } },
+    _sum: { receivedQty: true, passedQty: true, bGradeQty: true, reworkQty: true, rejectedQty: true, damagedQty: true },
+  })
+  const atQc = await db.jobWorkPiecesLine.aggregate({ where: { moId, jobWorkReturn: { cancelledAt: null }, inspectionStatus: 'TO_INSPECT' }, _sum: { receivedQty: true } })
+  const n = (x: number | null | undefined) => x ?? 0
+  const received = n(s._sum.receivedQty)
+  const rework = n(s._sum.reworkQty)
+  return {
+    planned,
+    received,
+    atQc: n(atQc._sum.receivedQty),
+    passed: n(s._sum.passedQty) + n(s._sum.bGradeQty),
+    rework,
+    rejected: n(s._sum.rejectedQty) + n(s._sum.damagedQty),
+    due: Math.max(0, planned - received + rework),
+  }
 }
 
 const emptyRow = (key: string, process: string, jobWorker: { id: string; name: string } | null): MoJobWorkRow => ({
@@ -241,6 +277,8 @@ const emptyRow = (key: string, process: string, jobWorker: { id: string; name: s
   pending: [],
   short: [],
   status: 'NOT_SENT',
+  receiveOrderId: null,
+  toInspectReceipts: [],
 })
 
 /** An order's route as planned now — where each stage is done, by whom, at what rate — for its Job Work Out (Part 3). */

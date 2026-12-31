@@ -814,14 +814,14 @@ export async function workStarted(db: Db, moIds: string[]): Promise<Map<string, 
       where: { id: { in: moIds }, OR: [{ totalPackedQty: { gt: 0 } }, { totalCutQty: { gt: 0 } }, { fgReceipts: { some: { cancelledAt: null } } }] },
       select: { id: true, totalPackedQty: true },
     }),
-    db.cuttingOrder.findMany({ where: { moId: { in: moIds }, ...liveCutting }, select: { moId: true, cutOrderNumber: true, isOpening: true }, orderBy: { isOpening: 'asc' } }),
+    db.cuttingOrder.findMany({ where: { moId: { in: moIds }, ...liveCutting }, select: { moId: true, cutOrderNumber: true, isOpening: true, madeOutside: true }, orderBy: { isOpening: 'asc' } }),
     db.materialRequisition.findMany({ where: { moId: { in: moIds }, ...issuedMr }, select: { moId: true, mrNumber: true } }),
   ])
   const realCut = new Set(cut.filter((c) => !c.isOpening).map((c) => c.moId))
   const openingOnly = (moId: string) => !realCut.has(moId) && cut.some((c) => c.moId === moId && c.isOpening)
   for (const m of made) out.set(m.id, m.totalPackedQty > 0 ? 'pieces packed' : openingOnly(m.id) ? 'opening stock placed' : 'pieces cut')
   // Real cutting first (ordered so), then an opening cut record.
-  for (const c of cut) if (!out.has(c.moId)) out.set(c.moId, c.isOpening ? 'opening stock placed' : `cutting on ${c.cutOrderNumber}`)
+  for (const c of cut) if (!out.has(c.moId)) out.set(c.moId, c.madeOutside ? 'garments back from the job worker' : c.isOpening ? 'opening stock placed' : `cutting on ${c.cutOrderNumber}`)
   for (const r of issued) if (r.moId && !out.has(r.moId)) out.set(r.moId, `material issued on ${r.mrNumber}`)
   return out
 }

@@ -760,6 +760,11 @@ export async function updateCutterIssue(
 async function refuseOpeningCut(tx: Db, cut: { isOpening: boolean; cutOrderNumber: string; moId: string }, what: 'cancel' | 'lay') {
   if (!cut.isOpening) return
   const mo = await tx.manufacturingOrder.findUnique({ where: { id: cut.moId }, select: { moNumber: true } })
+  // Garments made by a job worker hang from a record of their own (job work Part 4): no lay either.
+  const outside = (await tx.cuttingOrder.findFirst({ where: { cutOrderNumber: cut.cutOrderNumber }, select: { madeOutside: true } }))?.madeOutside
+  if (outside) {
+    throw new AppError(`${cut.cutOrderNumber} is the record of garments the job worker made for ${mo?.moNumber ?? 'its order'}: it is not cut or given fabric here.`, 409, 'MADE_OUTSIDE')
+  }
   const record = `${cut.cutOrderNumber} is the opening stock record of ${mo?.moNumber ?? 'its order'}.`
   throw new AppError(
     what === 'cancel' ? `${record} Take the opening rows back on the Opening Stock page instead.` : `${record} Opening stock is not cut or given fabric.`,

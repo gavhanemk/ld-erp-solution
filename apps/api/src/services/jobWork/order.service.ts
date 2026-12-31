@@ -459,7 +459,7 @@ async function prepare(tx: Tx, data: OrderInput, opts: { fromMoPlan?: boolean } 
 /** A store order, locked, for an action that changes it. `floorToo`: a Production Floor order is let through (its rate and due date, Phase 5). */
 async function storeOrder(tx: Tx, orderId: string, opts: { floorToo?: boolean } = {}) {
   await lockRow(tx, 'jobWorkOrder', orderId)
-  const o = await tx.jobWorkOrder.findUnique({ where: { id: orderId }, select: { id: true, orderNumber: true, source: true, status: true, createdById: true, rate: true, rateBasis: true } })
+  const o = await tx.jobWorkOrder.findUnique({ where: { id: orderId }, select: { id: true, orderNumber: true, source: true, status: true, createdById: true, rate: true, rateBasis: true, moScope: true } })
   if (!o) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
   if (o.source !== 'STORE' && !(opts.floorToo && o.source === 'FLOOR')) {
     throw new AppError(`${o.orderNumber} is the Production Floor's. Change it from the MO's stage on the Production Floor.`, 409, 'NOT_STORE_ORDER')
@@ -569,6 +569,10 @@ export async function amendOrder(
   }
   if ((data.lossNormPct !== undefined || data.inspectionRequired !== undefined) && o.status !== 'DRAFT') {
     throw new AppError(`${o.orderNumber} is ${STATUS_WORDS[o.status]}: its loss norm and inspection are fixed once it is released.`, 409, 'FIXED_ON_RELEASE')
+  }
+  // An order's own job work is always inspected (job work Part 4): its inspection cannot be switched off.
+  if (data.inspectionRequired === false && o.moScope != null) {
+    throw new AppError(`${o.orderNumber} is a production order's job work: everything that comes back on it is inspected.`, 409, 'ALWAYS_INSPECTED')
   }
   const update: Prisma.JobWorkOrderUpdateInput = {}
   if (data.rate !== undefined) {

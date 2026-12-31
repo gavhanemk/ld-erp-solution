@@ -7,7 +7,7 @@ import { AppError } from '../middleware/errorHandler'
 import { assertOneBrand } from '../lib/brandRules'
 import { isAdmin, maySeeCosts, requireAnyPermission, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { moCostSheet } from '../services/moCostSheet.service'
-import { assertNotSavedAlready, createOnce, requestIdOf } from '../lib/onceFor'
+import { assertNotSavedAlready, createOnce, onceFor, requestIdOf } from '../lib/onceFor'
 import { dryRun } from '../lib/dryRun'
 import { PREVIEW_NUMBER } from '@ld-erp/shared'
 import { approveExtra, listExtras, raiseExtra, rejectExtra, withdrawExtra } from '../services/materialExtra.service'
@@ -27,6 +27,8 @@ import { applyMakePlan, assertHowMadeOpen, assertJobWorkers, bomJobWorkPlan, how
 import { moJobWork } from '../services/moJobWork.service'
 import { checkSendSticker, checkSendStickerSchema, checkSendStickersInOrder, checkSendStickersSchema, jobWorkOutPlan, jobWorkOutSent, outsideKey, outsideMaterials, outsideSent, previewJobWorkOut, sendJobWorkOut, sendJobWorkOutSchema, sentKey } from '../services/moJobWorkOut.service'
 import { bomLabourPerPiece, routeForBom, routeForMo, type RoutePreview } from '../services/moRoutePreview.service'
+import { garmentsBackPlan, inspectGarments, inspectGarmentsSchema, receiveGarments, receiveGarmentsSchema } from '../services/moGarmentsBack.service'
+import { lossReasonsFor } from '../services/jobWork/lossReasons'
 import floorRoutes from './productionFloor.routes'
 import washLotRoutes from './washLots.routes'
 import paperCardRoutes from './paperCards.routes'
@@ -716,13 +718,15 @@ export async function moListBlocks(
   const [issuedTo, cutOn, packedOn] = ids.length
     ? await Promise.all([
         db.materialRequisition.findMany({ where: { moId: { in: ids }, lines: { some: { issuedQty: { gt: 0 } } } }, select: { moId: true }, distinct: ['moId'] }),
-        db.cuttingOrder.findMany({ where: { moId: { in: ids }, status: { not: 'CANCELLED' } }, select: { moId: true, isOpening: true }, distinct: ['moId', 'isOpening'] }),
+        db.cuttingOrder.findMany({ where: { moId: { in: ids }, status: { not: 'CANCELLED' } }, select: { moId: true, isOpening: true, madeOutside: true }, distinct: ['moId', 'isOpening', 'madeOutside'] }),
         db.manufacturingOrder.findMany({ where: { id: { in: ids }, fgReceipts: { some: { cancelledAt: null } } }, select: { id: true } }),
       ])
     : [[], [], []]
   const issued = new Set(issuedTo.map((m) => m.moId))
   const cut = new Set(cutOn.filter((c) => !c.isOpening).map((c) => c.moId))
-  const opened = new Set(cutOn.filter((c) => c.isOpening).map((c) => c.moId))
+  const opened = new Set(cutOn.filter((c) => c.isOpening && !c.madeOutside).map((c) => c.moId))
+  // Garments a job worker made, on the floor after Incoming QC (job work Part 4).
+  const outside = new Set(cutOn.filter((c) => c.madeOutside).map((c) => c.moId))
   const packed = new Set(packedOn.map((m) => m.id))
   return new Map(
     orders.map((mo) => [
@@ -737,9 +741,11 @@ export async function moListBlocks(
               ? 'Cutting is recorded on it'
               : opened.has(mo.id)
                 ? 'Opening stock is on the floor for it'
-                : packed.has(mo.id)
-                  ? 'Pieces of it are packed'
-                  : null,
+                : outside.has(mo.id)
+                  ? 'Garments back from its job worker are on the floor'
+                  : packed.has(mo.id)
+                    ? 'Pieces of it are packed'
+                    : null,
     ]),
   )
 }
@@ -959,6 +965,67 @@ router.post('/orders/:id/job-work-out', requirePermission('inventory', 'create')
         .filter(Boolean)
         .join(' '),
     data: doc,
+    repeat,
+  })
+})
+
+/*
+ * Garments back from the order's complete outsource (job work design Part 4, 31 Dec 2026): counted at the gate onto
+ * a receipt against its challan, held at Incoming QC, then onto our floor at the stage after the outside work (Final
+ * QC). The store takes them in, so both need Inventory's create, as Receive back and inspection do.
+ */
+router.get('/orders/:id/job-work/garments', requireAnyPermission([[MODULE, 'view'], ['inventory', 'view']]), async (req: AuthRequest, res) => {
+  const [plan, reasons] = await Promise.all([garmentsBackPlan(prisma, req.params.id), lossReasonsFor(prisma, 'PIECES')])
+  res.json({ success: true, data: { ...plan, reasons, mayReceive: userCan(req.user, 'inventory', 'create') } })
+})
+
+const runLong = <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>) => prisma.$transaction(fn, { timeout: 120_000, maxWait: 20_000 })
+
+router.post('/orders/:id/job-work/garments', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
+  const data = receiveGarmentsSchema.parse(req.body)
+  const userId = req.user?.id ?? null
+  const { result, repeat } = await runLong((tx) =>
+    onceFor(tx, requestIdOf(req.body), 'MO_GARMENTS_BACK', userId, async () => (await receiveGarments(tx, req.params.id, data, userId)) as unknown as Prisma.InputJsonValue),
+  )
+  const r = result as unknown as Awaited<ReturnType<typeof receiveGarments>>
+  if (!repeat) await writeAuditLog(req, { module: 'inventory', action: 'CREATE', entityType: 'JobWorkReturn', entityId: r.id, after: { ...r, moId: req.params.id, lines: data.lines } })
+  res.status(repeat ? 200 : 201).json({
+    success: true,
+    message:
+      `${r.returnNumber}: ${r.pieces.toLocaleString('en-IN')} pcs back from ${r.jobWorker}, against ${r.challanNumber}. They wait at Incoming QC before they go onto the floor.` +
+      (r.short.length ? ` ${r.short.join('; ')}: the rest is still due from them.` : '') +
+      (repeat ? ' (That was the same request again: nothing more was saved.)' : ''),
+    data: r,
+    repeat,
+  })
+})
+
+router.post('/orders/:id/job-work/garments/inspect', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
+  const data = inspectGarmentsSchema.parse(req.body)
+  const userId = req.user!.id
+  const { result, repeat } = await runLong((tx) =>
+    onceFor(tx, requestIdOf(req.body), 'MO_GARMENTS_QC', userId, async () => (await inspectGarments(tx, req.params.id, data, userId)) as unknown as Prisma.InputJsonValue),
+  )
+  const q = result as unknown as Awaited<ReturnType<typeof inspectGarments>>
+  if (!repeat) await writeAuditLog(req, { module: 'inventory', action: 'UPDATE', entityType: 'JobWorkPiecesLine', entityId: req.params.id, after: { ...q, lines: data.lines } })
+  const n = (x: number) => x.toLocaleString('en-IN')
+  const said = [
+    q.passed && `${n(q.passed)} passed`,
+    q.bGrade && `${n(q.bGrade)} B-grade`,
+    q.rejected && `${n(q.rejected)} rejected`,
+    q.damaged && `${n(q.damaged)} damaged`,
+  ].filter(Boolean)
+  res.status(repeat ? 200 : 201).json({
+    success: true,
+    message:
+      [
+        said.length ? `${said.join(', ')}: on the floor at ${q.stage} as ${q.bundles.length} bundle${q.bundles.length === 1 ? '' : 's'}. Print their stickers and scan them on.` : null,
+        q.rework ? `${n(q.rework)} for rework: still due from ${q.jobWorker ?? 'the job worker'}.` : null,
+        repeat ? '(That was the same request again: nothing more was saved.)' : null,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    data: q,
     repeat,
   })
 })
@@ -1195,7 +1262,9 @@ export async function moEditBlock(db: Prisma.TransactionClient | typeof prisma, 
     select: { mrNumber: true },
   })
   if (issued) return `The store has issued material to ${mo.moNumber} (${issued.mrNumber}), so its plan can no longer be changed.`
-  const cut = await db.cuttingOrder.findFirst({ where: { moId: mo.id, status: { not: 'CANCELLED' } }, select: { cutOrderNumber: true, isOpening: true }, orderBy: { isOpening: 'asc' } })
+  const cut = await db.cuttingOrder.findFirst({ where: { moId: mo.id, status: { not: 'CANCELLED' } }, select: { cutOrderNumber: true, isOpening: true, madeOutside: true }, orderBy: { isOpening: 'asc' } })
+  // Garments made by its job worker are on the floor (job work Part 4): the plan they were made to is fixed.
+  if (cut?.madeOutside) return `Garments back from ${mo.moNumber}'s job worker are on the floor: its plan is fixed.`
   // An opening cut record is no cutting: its pieces were put on the floor at their stage (opening stock).
   if (cut?.isOpening) return `${mo.moNumber} has opening pieces on the floor: its plan is fixed.`
   if (cut) return `Cutting is recorded on ${mo.moNumber} (${cut.cutOrderNumber}), so its plan can no longer be changed.`

@@ -301,7 +301,8 @@ export async function destinationsOf<T extends RouteStep>(db: Tx | PrismaClient,
       where: { transfer: { moId: mo.id, isRework: false, status: { not: 'CANCELLED' } } },
       select: { bundleId: true, dispatchedQty: true, transfer: { select: { toStepId: true } } },
     }),
-    db.wipEntry.groupBy({ by: ['bundleId', 'stepId'], where: { moId: mo.id, eventType: 'OPENING', event: { reversedAt: null } }, _sum: { qty: true } }),
+    // Garments back from job work (Part 4) were made through every stage before theirs, outside: the same.
+    db.wipEntry.groupBy({ by: ['bundleId', 'stepId'], where: { moId: mo.id, eventType: { in: ['OPENING', 'JOB_WORK_IN'] }, event: { reversedAt: null } }, _sum: { qty: true } }),
   ])
   // Short pieces settled as "never sent" went back to the sender (settleShort): they were not sent after all,
   // and may go again (24 Dec 2026, audit G1). Read from the settlements themselves.
@@ -2223,7 +2224,7 @@ export async function joinableAt(db: Tx | PrismaClient, moId: string, stepId: st
     }),
     // The entry that last put pieces in hand there, for who holds them.
     db.wipEntry.findMany({
-      where: { moId, bundleId: { in: ids }, stepId, vendorId: null, bucket: 'WIP', qty: { gt: 0 }, event: { reversedAt: null, type: { in: ['RECEIVE', 'EXCESS', 'OPENING', 'SETTLE'] } } },
+      where: { moId, bundleId: { in: ids }, stepId, vendorId: null, bucket: 'WIP', qty: { gt: 0 }, event: { reversedAt: null, type: { in: ['RECEIVE', 'EXCESS', 'OPENING', 'SETTLE', 'JOB_WORK_IN'] } } },
       orderBy: { createdAt: 'desc' },
       select: { bundleId: true, event: { select: { contractorId: true, contractorSource: true, contractor: { select: { name: true } } } } },
     }),
@@ -2678,7 +2679,9 @@ export function figuresFrom(steps: FigureStep[], planned: number, held: Array<Pi
     const openedPast = sum(opened.filter((r) => (seqOf.get(r.stepId) ?? -Infinity) > s.sequence), (r) => r.qty)
     const openedHere = sum(opened.filter((r) => r.stepId === s.id), (r) => r.qty)
     const cut = s.kind === 'CUTTING' ? inOf(s.id, 'DONE', ['CUT']) + openedAll : 0
-    const received = s.kind === 'CUTTING' ? cut : inOf(s.id, 'WIP', ['RECEIVE', 'EXCESS', 'SETTLE', 'DISPATCH']) + openedHere + openedPast
+    // Garments back from a job worker (job work Part 4) are received at the stage they were put at, and nowhere
+    // before it: the stages before were the job worker's, never ours.
+    const received = s.kind === 'CUTTING' ? cut : inOf(s.id, 'WIP', ['RECEIVE', 'EXCESS', 'SETTLE', 'DISPATCH', 'JOB_WORK_IN']) + openedHere + openedPast
     // A working step sends pieces on, and packs them, straight from in hand:
     // those were done there too.
     const straightOn = outOf(s.id, 'WIP', ['DISPATCH', 'EXCESS', 'PACK'])
@@ -2756,10 +2759,12 @@ export async function syncProgress(tx: Tx, moId: string) {
   const figs = figuresFrom(mo.steps, mo.totalPlannedQty, held, flows)
   const byId = new Map(figs.map((f) => [f.stepId, f]))
   const cut = sum(mo.steps.filter((s) => s.kind === 'CUTTING'), (s) => byId.get(s.id)!.received)
+  // Pieces on the order: those cut here, and garments made outside and brought onto the floor (job work Part 4).
+  const started = cut + sum(flows.ins.filter((r) => r.eventType === 'JOB_WORK_IN'), (r) => r.qty)
   const flags = new Set(figs.flatMap((f) => f.flags))
   const onFloor = sum(figs, (f) => f.inTransit + f.inHand + f.atVendor + f.inRework + f.waiting + f.damagedNow + f.rejectedNow + f.short + f.bGradeNow)
   const progress =
-    cut === 0
+    started === 0
       ? 'NOT_STARTED'
       : flags.has('DISCREPANCY')
         ? 'DISCREPANCY'
@@ -2767,7 +2772,7 @@ export async function syncProgress(tx: Tx, moId: string) {
           ? 'REWORK'
           : flags.has('QC_PENDING')
             ? 'QC_PENDING'
-            : onFloor === 0 && cut >= mo.totalPlannedQty
+            : onFloor === 0 && started >= mo.totalPlannedQty
               ? 'DONE'
               : 'IN_PROGRESS'
   const lastIds = new Set(mo.steps.filter((s) => isLastStep(mo.steps, s.id)).map((s) => s.id))
@@ -2778,7 +2783,7 @@ export async function syncProgress(tx: Tx, moId: string) {
       ? (await tx.wipEvent.aggregate({ where: { moId, type: 'OPENING', reversedAt: null }, _min: { eventDate: true } }))._min.eventDate
       : null
   const startedOn =
-    openedOn && (!mo.actualStartDate || openedOn < mo.actualStartDate) ? openedOn : cut > 0 && !mo.actualStartDate ? new Date() : null
+    openedOn && (!mo.actualStartDate || openedOn < mo.actualStartDate) ? openedOn : started > 0 && !mo.actualStartDate ? new Date() : null
   await tx.manufacturingOrder.update({
     where: { id: moId },
     data: {
