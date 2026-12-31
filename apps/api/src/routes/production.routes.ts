@@ -1034,8 +1034,9 @@ router.post('/orders/:id/job-work-out', requirePermission('inventory', 'create')
     userId: req.user!.id,
     // From the phone: its list claimed first (sent once, and only as the desk made it), and what it made kept on it.
     make: async (tx) => {
-      if (body.pickListId) await claimSendList(tx, req.params.id, body.pickListId, body)
-      const sent = await sendJobWorkOut(tx, req.params.id, body, req.user!)
+      // The values the desk typed go as it typed them: the phone has no box for them.
+      const kept = body.pickListId ? await claimSendList(tx, req.params.id, body.pickListId, body) : null
+      const sent = await sendJobWorkOut(tx, req.params.id, kept?.values.length ? { ...body, values: kept.values } : body, req.user!)
       if (body.pickListId) await recordSendList(tx, body.pickListId, req.user!.id, sent)
       return sent
     },

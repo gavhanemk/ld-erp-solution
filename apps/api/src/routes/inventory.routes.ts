@@ -6284,6 +6284,8 @@ export async function createJobWorkChallan(
         `${it.name}: no value is known for it — ${theirs ? "the customer's receipt gives none" : 'our stock carries it at nothing'}. Type its material unit value; the challan will then wait for a manager to approve it before the goods leave.`,
         400,
         'VALUE_MISSING',
+        // Which material, so a window can open the box for its value (the order's Job Work Out, 31 Dec 2026).
+        { itemId: l.itemId, theirs },
       )
     }
     planned.push({

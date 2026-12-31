@@ -547,6 +547,14 @@ export const sendJobWorkOutSchema = z.object({
     )
     .max(200)
     .default([]),
+  /**
+   * A material's value per unit, typed where none is known (a customer's receipt gave none, or ours is carried at
+   * nothing): the challan's own rule — it then waits for a manager to approve it before the goods leave.
+   */
+  values: z
+    .array(z.object({ lineId: z.string().min(1), unitValue: z.number().positive('A value is more than zero').max(99_999_999, 'That value looks like a typo') }))
+    .max(200)
+    .default([]),
   challanDate: z.coerce.date().optional(),
   expectedBackOn: z.coerce.date().optional().nullable(),
   vehicleNo: optText(20),
@@ -848,7 +856,16 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
     // One line an item (the challan's rule): its stickers, and with them what goes from the stock with none.
     const challanLines = [...going.entries()].map(([lineId, g]) => {
       const l = lineOf.get(lineId)!
-      return { itemId: l.itemId, qty: round3(g.rolls.reduce((t, r) => t + r.qty, 0) + g.loose), ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, rolls: g.rolls.length ? g.rolls : undefined, loose: g.loose }
+      const typed = body.values.find((v) => v.lineId === lineId)?.unitValue
+      return {
+        itemId: l.itemId,
+        qty: round3(g.rolls.reduce((t, r) => t + r.qty, 0) + g.loose),
+        ownership: l.ownership,
+        ownerCustomerId: l.ownerCustomerId,
+        ...(typed != null ? { declaredUnitValue: typed } : {}),
+        rolls: g.rolls.length ? g.rolls : undefined,
+        loose: g.loose,
+      }
     })
     const reasons = [...new Set([...going.values()].flatMap((g) => g.reasons))]
     // Sent without scanning, and why: kept on the challan's note, as the issue keeps it on the sticker's move.
@@ -946,6 +963,8 @@ interface SendListBody {
   jobWorkerId: string
   stickers: Array<{ packageId: string; lineId: string; qty: number; fifoReason: string | null }>
   lines: Array<{ lineId: string; warehouseId: string; issueQty: number; unscannedReason: string | null }>
+  /** Values typed at the desk for materials with none known: the phone sends them as the desk typed them. */
+  values?: Array<{ lineId: string; unitValue: number }>
   dispatch: Pick<SendJobWorkOut, 'challanDate' | 'expectedBackOn' | 'vehicleNo' | 'transporter' | 'lrNumber' | 'lrDate' | 'eWayBillNo' | 'eWayBillDate' | 'eWayBills' | 'notes'>
 }
 
@@ -958,6 +977,7 @@ export async function saveSendList(moId: string, body: SendJobWorkOut, user: Non
     jobWorkerId: body.jobWorkerId,
     stickers: body.stickers.map((s) => ({ packageId: s.packageId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null })),
     lines: body.lines.map((l) => ({ lineId: l.lineId, warehouseId: l.warehouseId, issueQty: l.issueQty, unscannedReason: l.unscannedReason ?? null })),
+    values: body.values,
     dispatch: {
       challanDate: body.challanDate,
       expectedBackOn: body.expectedBackOn ?? null,
@@ -1058,6 +1078,7 @@ export async function claimSendList(tx: Prisma.TransactionClient, moId: string, 
     throw new AppError("That is not the desk's list as it was made. Scan the QR on the desk again.", 409, 'LIST_CHANGED')
   }
   await tx.issuePickList.update({ where: { id }, data: { issuedAt: new Date() } })
+  return { values: kept.values ?? [] }
 }
 
 /** What the phone's Send made, kept on the list with who pressed it: the desk's window reads it to show the challans. */

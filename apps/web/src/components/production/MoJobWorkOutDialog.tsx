@@ -72,6 +72,8 @@ interface SendBody {
   jobWorkerId: string
   stickers: Array<{ packageId: string; lineId: string; qty: number; fifoReason?: string | null; unscanned?: boolean; unscannedReason?: string | null }>
   lines: Array<{ lineId: string; warehouseId: string; issueQty: number; unscannedReason?: string | null }>
+  /** A value per unit typed for a material with none known: the challan then waits for a manager's approval. */
+  values?: Array<{ lineId: string; unitValue: number }>
 }
 interface Sent {
   id: string
@@ -115,6 +117,10 @@ export function MoJobWorkOutDialog({
   const [active, setActive] = useState<string | null>(null)
   const [phoneItem, setPhoneItem] = useState(false)
   const [skipped, setSkipped] = useState<Set<string>>(new Set())
+  // A material with no value known (a customer's receipt gave none, or ours is carried at nothing): its value is typed
+  // here, once Check challan has said so (31 Dec 2026).
+  const [askValue, setAskValue] = useState<string[]>([])
+  const [valueOf, setValueOf] = useState<Record<string, string>>({})
   // Dispatch, as Send out asks it.
   const [expectedBackOn, setExpectedBackOn] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
@@ -202,6 +208,8 @@ export function MoJobWorkOutDialog({
     if (key === targetKey) return
     cart.reset()
     setSkipped(new Set())
+    setAskValue([])
+    setValueOf({})
     setActive(null)
     setPreview(null)
     void read(key)
@@ -230,6 +238,8 @@ export function MoJobWorkOutDialog({
       blockedWhy ||
       (!going.length ? 'Nothing added yet: type a quantity, or scan or add a sticker, for at least one material.' : cart.problemOf(going, wayOf, { typedNeedsWhy: (r) => byQuantity.has(r.l.id), phone: opts.phone })?.text)
     if (wrong) return setError(wrong)
+    const untyped = going.find((r) => askValue.includes(r.l.id) && !(Number(valueOf[r.l.id]) > 0))
+    if (untyped) return setError(`Type the value per unit of ${untyped.l.item.name}, under What goes out.`)
     const b = cart.body(going, wayOf)
     const unchecked = cart.picks.filter((p) => p.via === 'pick' && b.stickers.some((s) => s.packageId === p.packageId)).length
     const body: SendBody = {
@@ -238,6 +248,7 @@ export function MoJobWorkOutDialog({
       // Added without scanning, and why: kept on the challan's note.
       stickers: b.stickers.map((s) => ({ packageId: s.packageId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null, ...(s.unscanned ? { unscanned: true, unscannedReason: s.unscannedReason ?? null } : {}) })),
       lines: b.lines,
+      values: going.filter((r) => askValue.includes(r.l.id) && Number(valueOf[r.l.id]) > 0).map((r) => ({ lineId: r.l.id, unitValue: Number(valueOf[r.l.id]) })),
     }
     setBusy(true)
     try {
@@ -245,6 +256,14 @@ export function MoJobWorkOutDialog({
       setPreview({ data: res.data, body, unchecked, phone: !!opts.phone })
       setStep('check')
     } catch (err) {
+      // No value known for a material: its box opens under What goes out, for the value to be typed.
+      const missing = err instanceof ApiError && err.code === 'VALUE_MISSING' ? (err.data as { itemId?: string; theirs?: boolean } | undefined) : undefined
+      const asked = missing?.itemId ? going.filter((r) => r.l.item.id === missing.itemId && (r.l.ownership === 'CUSTOMER_OWNED') === !!missing.theirs) : []
+      if (asked.length) {
+        setAskValue((xs) => [...new Set([...xs, ...asked.map((r) => r.l.id)])])
+        setError(`${err instanceof ApiError ? err.message : ''} Type it under What goes out, then press Check challan again.`.trim())
+        return
+      }
       setError(err instanceof ApiError ? err.message : 'Could not prepare the challan.')
       // The stock may have moved since the window read it.
       void read(target.key, { keepWorker: true })
@@ -399,6 +418,42 @@ export function MoJobWorkOutDialog({
             )}
           </label>
         </div>
+        {askValue.length > 0 && (
+          <div className="border-border space-y-2 border-t pt-3" data-jwo-values>
+            <p className="text-muted-foreground text-xs">
+              No value is known for {askValue.length === 1 ? 'this material' : 'these materials'}. Type its value per unit for the challan: the challan then waits for a manager to approve it before the goods leave.
+            </p>
+            {rows
+              .filter((r) => askValue.includes(r.l.id))
+              .map((r) => (
+                <label key={r.l.id} className="flex flex-wrap items-center gap-3">
+                  <span className="text-foreground min-w-0 flex-1 text-sm">
+                    {r.l.item.name}{' '}
+                    <span className="text-muted-foreground text-xs">
+                      {r.l.item.code}
+                      {r.l.ownership === 'CUSTOMER_OWNED' ? ` · ${r.l.ownerCustomer?.name ?? 'the customer'}'s` : ''}
+                    </span>
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="text-muted-foreground text-sm">₹</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      inputMode="decimal"
+                      className="form-input h-9 w-32 text-right tabular-nums"
+                      value={valueOf[r.l.id] ?? ''}
+                      onChange={(e) => setValueOf((v) => ({ ...v, [r.l.id]: e.target.value }))}
+                      disabled={step !== 'choose'}
+                      aria-label={`Value per ${r.l.item.uom.symbol} of ${r.l.item.name}`}
+                      data-jwo-value={r.l.item.code}
+                    />
+                    <span className="text-muted-foreground text-sm">per {r.l.item.uom.symbol}</span>
+                  </span>
+                </label>
+              ))}
+          </div>
+        )}
       </div>
     </Section>
   )
