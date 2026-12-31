@@ -652,6 +652,33 @@ function BalanceLine({ b }: { b: NonNullable<Flow['balance']> }) {
   )
 }
 
+/** An outside stage's state, from its job work: not sent, with the job worker, or all back. */
+function outsideState(o: NonNullable<StepFigures['outside']> | null) {
+  if (!o || o.sent === 0) return { label: 'Not sent', cls: 'badge-neutral' }
+  if (o.pending > 0) return { label: 'With the job worker', cls: 'badge-info' }
+  return { label: 'Back', cls: 'badge-success' }
+}
+
+/** An outside stage's figures from its job work (Part 6), in one line: sent, back, accepted, rejected, pending. */
+function OutsideFigures({ o }: { o: NonNullable<StepFigures['outside']> }) {
+  const parts: Array<[string, number, string?]> = [
+    ['Sent', o.sent],
+    ['Back', o.back],
+    ['Accepted', o.accepted],
+    ...(o.rejected + o.damaged > 0 ? ([['Rejected', o.rejected + o.damaged, 'text-red-500']] as Array<[string, number, string]>) : []),
+    ['Pending', o.pending, o.pending > 0 ? 'warn-text font-semibold' : undefined],
+  ]
+  return (
+    <span className="inline-flex flex-wrap justify-end gap-x-3 gap-y-0.5 text-xs">
+      {parts.map(([label, v, cls]) => (
+        <span key={label} className="whitespace-nowrap">
+          <span className="text-muted-foreground">{label}</span> <span className={cn('tabular-nums text-foreground', cls)}>{n(v)}</span>
+        </span>
+      ))}
+    </span>
+  )
+}
+
 function StageProgress({
   steps,
   onRecord,
@@ -694,7 +721,9 @@ function StageProgress({
       // Damaged pieces later written off are counted once, as damaged (scrapped is what was decided about them).
       waste: (f?.damaged ?? 0) + (f?.rejected ?? 0) + (s.kind === 'CUTTING' ? (f?.scrapped ?? 0) : 0),
       coming: f?.inTransit ?? 0,
-      state: waitsForMaterial(s) ? WAITING_MATERIAL : (STATE[state] ?? STATE.NOT_STARTED),
+      // An outside stage (job work Part 6): its job work, never our done.
+      out: s.execution === 'OUTSOURCED' ? (f?.outside ?? null) : null,
+      state: s.execution === 'OUTSOURCED' && !s.skippedAt ? outsideState(f?.outside ?? null) : waitsForMaterial(s) ? WAITING_MATERIAL : (STATE[state] ?? STATE.NOT_STARTED),
     }
   })
   return (
@@ -724,13 +753,21 @@ function StageProgress({
                   {r.coming > 0 && <div className="text-muted-foreground text-xs">{n(r.coming)} on the way to it</div>}
                 </td>
                 <td className="text-muted-foreground px-3 py-2.5">{holderOf(r.s)}</td>
-                <td className="text-foreground px-3 py-2.5 text-right tabular-nums">{n(r.received)}</td>
-                <td className="text-foreground px-3 py-2.5 text-right tabular-nums">{n(r.inHand)}</td>
-                <td className="text-foreground px-3 py-2.5 text-right tabular-nums">
-                  {n(r.passed)}
-                  {r.s.last && r.passed > 0 && <span className="text-muted-foreground text-xs"> packed</span>}
-                </td>
-                <td className={cn('px-3 py-2.5 text-right tabular-nums', r.waste > 0 ? 'text-red-500' : 'text-foreground')}>{n(r.waste)}</td>
+                {r.out ? (
+                  <td colSpan={4} className="px-3 py-2.5 text-right" data-outside-figures={r.s.name}>
+                    <OutsideFigures o={r.out} />
+                  </td>
+                ) : (
+                  <>
+                    <td className="text-foreground px-3 py-2.5 text-right tabular-nums">{n(r.received)}</td>
+                    <td className="text-foreground px-3 py-2.5 text-right tabular-nums">{n(r.inHand)}</td>
+                    <td className="text-foreground px-3 py-2.5 text-right tabular-nums">
+                      {n(r.passed)}
+                      {r.s.last && r.passed > 0 && <span className="text-muted-foreground text-xs"> packed</span>}
+                    </td>
+                    <td className={cn('px-3 py-2.5 text-right tabular-nums', r.waste > 0 ? 'text-red-500' : 'text-foreground')}>{n(r.waste)}</td>
+                  </>
+                )}
                 {material && (
                   <td className="px-3 py-2.5">
                     <MaterialCell st={materialOf(r.s)} onOpen={(st) => onMaterial?.(st)} />
@@ -757,6 +794,11 @@ function StageProgress({
               </div>
               <span className={cn(r.state.cls, 'shrink-0')}>{r.state.label}</span>
             </div>
+            {r.out ? (
+              <div className="mt-2">
+                <OutsideFigures o={r.out} />
+              </div>
+            ) : (
             <div className="mt-2 grid grid-cols-4 gap-2 text-center">
               {(
                 [
@@ -772,6 +814,7 @@ function StageProgress({
                 </div>
               ))}
             </div>
+            )}
             {material && (
               <div className="mt-2">
                 <MaterialCell st={materialOf(r.s)} onOpen={(st) => onMaterial?.(st)} />

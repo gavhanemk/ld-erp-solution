@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
-import { AlertCircle, ArrowRight, ClipboardCheck, ClipboardList, Loader2, Lock, PackageOpen, RefreshCw, Route, Send, Shirt, Truck } from 'lucide-react'
+import { AlertCircle, ArrowRight, ClipboardCheck, ClipboardList, FileText, Loader2, Lock, PackageOpen, RefreshCw, Route, Scale, Send, Shirt, Truck } from 'lucide-react'
 import { MAKE_MODE_LABEL, type MakeMode } from '@ld-erp/shared'
 import { api, ApiError, can } from '@/lib/api'
 import { formatDate, formatRupees } from '@/lib/utils'
@@ -12,6 +12,7 @@ import { RequestJobWorkOutDialog } from '@/components/production/RequestJobWorkO
 import { ReceiveJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
 import { InspectDialog } from '@/components/inventory/jobWorkOrders/InspectDialog'
 import { MoGarmentsBackDialog } from '@/components/production/MoGarmentsBackDialog'
+import { MoSettleDialog } from '@/components/production/MoSettleDialog'
 
 /**
  * A manufacturing order's job work, one row per process sent out (or one for a complete outsource),
@@ -45,6 +46,10 @@ interface JobWorkRow {
   status: RowStatus
   receiveOrderId: string | null
   toInspectReceipts: Array<{ id: string; number: string }>
+  /** The order Settle opens on (Part 5): its materials, used by the pieces back, and what is left. */
+  settleOrderId: string | null
+  /** The Service Purchase Order behind this job work: the job worker's bill is booked on it. */
+  servicePo: { id: string; poNumber: string; status: string } | null
 }
 interface RouteStage {
   sequence: number
@@ -116,6 +121,8 @@ export function MoJobWorkTab({
   const [inspecting, setInspecting] = useState<JobWorkRow | null>(null)
   /** Garments back from a complete outsource: Receive garments, or their Incoming QC. */
   const [garmentsMode, setGarmentsMode] = useState<'receive' | 'inspect' | null>(null)
+  /** Settle open for a row (Part 5). */
+  const [settling, setSettling] = useState<JobWorkRow | null>(null)
   const mayReceive = can('inventory', 'create')
   const mayRequest = can('production', 'create') || can('inventory', 'create')
 
@@ -271,7 +278,7 @@ export function MoJobWorkTab({
                       ))}
                       <td className="px-3 py-2">
                         <span className={`${STATUS[r.status].cls} whitespace-nowrap`}>{STATUS[r.status].label}</span>
-                        {mayReceive && <RowActions r={r} onReceive={() => (setNotice(null), setReceiving(r))} onInspect={() => (setNotice(null), setInspecting(r))} />}
+                        {mayReceive && <RowActions r={r} onReceive={() => (setNotice(null), setReceiving(r))} onInspect={() => (setNotice(null), setInspecting(r))} onSettle={() => (setNotice(null), setSettling(r))} />}
                       </td>
                     </tr>
                   ))}
@@ -305,7 +312,7 @@ export function MoJobWorkTab({
                     <Challans r={r} />
                     <Orders r={r} />
                   </div>
-                  {mayReceive && <RowActions r={r} onReceive={() => (setNotice(null), setReceiving(r))} onInspect={() => (setNotice(null), setInspecting(r))} />}
+                  {mayReceive && <RowActions r={r} onReceive={() => (setNotice(null), setReceiving(r))} onInspect={() => (setNotice(null), setInspecting(r))} onSettle={() => (setNotice(null), setSettling(r))} />}
                 </li>
               ))}
             </ol>
@@ -380,8 +387,24 @@ export function MoJobWorkTab({
       <p className="text-muted-foreground text-xs">
         Request Job Work Out asks the store to send this order&apos;s materials to the job worker — no requisition for outside work. The store approves the request on Inventory → Job Work Out, then scans the materials and sends them out, on one challan or several. Receive takes back what comes back against those challans; every receipt waits for QC (Inspect) before any of it can be used.
         {mode === 'COMPLETE_OUTSOURCE' && ' On a complete outsource, the garments come back with Receive garments and pass Incoming QC onto our floor at Final QC; leftover material comes back with Leftover back.'}{' '}
-        Settling is on Inventory → Job Work Out, where each job work order above opens.
+        Settle, on each row, books what the pieces back used by the BOM and splits what is left: returned, consumed beyond the allowance, or short. The job worker&apos;s bill is booked on the
+        row&apos;s service purchase order, and debit notes raised, on its job work order (Bill and debit notes).
       </p>
+      {settling?.settleOrderId && (
+        <MoSettleDialog
+          moId={moId}
+          orderId={settling.settleOrderId}
+          onClose={() => {
+            setSettling(null)
+            void load()
+          }}
+          onSaved={(message) => {
+            setSettling(null)
+            setNotice(message)
+            void load()
+          }}
+        />
+      )}
       {garmentsMode && (
         <MoGarmentsBackDialog
           moId={moId}
@@ -431,10 +454,12 @@ export function MoJobWorkTab({
 }
 
 /** Receive against the row's challans while anything is still out; Inspect what waits for QC. */
-function RowActions({ r, onReceive, onInspect }: { r: JobWorkRow; onReceive: () => void; onInspect: () => void }) {
+function RowActions({ r, onReceive, onInspect, onSettle }: { r: JobWorkRow; onReceive: () => void; onInspect: () => void; onSettle: () => void }) {
   const canReceive = !!r.receiveOrderId && !!r.jobWorker && any(r.pending)
   const qc = r.toInspectReceipts.length
-  if (!canReceive && !qc) return null
+  // Settle once anything has gone out on a challan (Part 5): what is used, back and left, any time after a receipt.
+  const canSettle = !!r.settleOrderId && r.challans.length > 0 && r.status !== 'SETTLED'
+  if (!canReceive && !qc && !canSettle) return null
   return (
     <span className="mt-1.5 flex flex-wrap gap-1.5">
       {canReceive && (
@@ -445,6 +470,11 @@ function RowActions({ r, onReceive, onInspect }: { r: JobWorkRow; onReceive: () 
       {qc > 0 && (
         <button type="button" className="btn-secondary h-7 px-2 text-[11px]" onClick={onInspect} data-inspect-row={r.process} title={r.toInspectReceipts.map((x) => x.number).join(', ')}>
           <ClipboardCheck size={12} /> Inspect{qc > 1 ? ` (${qc})` : ''}
+        </button>
+      )}
+      {canSettle && (
+        <button type="button" className="btn-secondary h-7 px-2 text-[11px]" onClick={onSettle} data-settle-row={r.process}>
+          <Scale size={12} /> Settle
         </button>
       )}
     </span>
@@ -468,6 +498,12 @@ function Orders({ r }: { r: JobWorkRow }) {
   if (!r.orders.length) return null
   return (
     <span className="mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5">
+      {r.servicePo && (
+        <Link href={`/purchase/orders?q=${encodeURIComponent(r.servicePo.poNumber)}`} className="text-muted-foreground hover:text-primary inline-flex items-center gap-0.5 font-mono text-xs" title="The service purchase order: the job worker's bill is booked on it" data-spo={r.servicePo.poNumber}>
+          <FileText size={11} />
+          {r.servicePo.poNumber}
+        </Link>
+      )}
       {r.orders.map((o) => (
         <Link key={o.id} href={`/inventory/job-work/orders/${o.id}`} className="text-primary font-mono text-xs hover:underline" data-jwo-order={o.orderNumber}>
           {o.orderNumber}

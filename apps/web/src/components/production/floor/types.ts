@@ -31,6 +31,11 @@ export interface StepFigures {
   /** Size by size only: pieces made as this size here (in) or as another size (out) by a size change at stitching. */
   sizeIn?: number
   sizeOut?: number
+  /**
+   * An outside stage's job work (job work Part 6): sent to the unit, back from it, accepted, rejected, damaged, still
+   * with them. Null for a stage of ours. An outside stage is never our done.
+   */
+  outside?: { sent: number; back: number; accepted: number; rejected: number; damaged: number; pending: number } | null
 }
 
 export interface FlowStep {
@@ -584,7 +589,7 @@ export function fabricRecordLines(list: FabricRecord[]): Array<{ key: string; fa
 
 /** Who does a stage's work: its outside unit, its contractor, else its department (owner's review, 22 Dec 2026). */
 export const holderOf = (s: FlowStep) =>
-  s.execution === 'OUTSOURCED' ? (s.workstation?.supplier?.name ?? 'Outside unit') : (s.contractor?.name ?? s.department.name)
+  s.execution === 'OUTSOURCED' ? `Outside · ${s.jobWorker?.name ?? s.workstation?.supplier?.name ?? 'job worker'}` : (s.contractor?.name ?? s.department.name)
 
 /** GET /production/orders/:id/material (26 Dec 2026): each stage's material, as materialReady.service works it out. */
 export interface MaterialItem {
