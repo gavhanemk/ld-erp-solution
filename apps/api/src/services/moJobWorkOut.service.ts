@@ -15,7 +15,8 @@ import { plannedRoute, type MoRouteStage } from './moJobWork.service'
 import { assertNotCancelling } from './orderCancel.service'
 import { checkFifo, lockPackage, packageRules, positionOf, round3, scanWhere } from './package.service'
 import { guessProcess, processesForMo } from './processGuess.service'
-import { assertShare, assertStickerGoes, usableShares, type StickerCheck } from './requisitionIssue.service'
+import { assertShare, assertStickerGoes, listRef, usableShares, type StickerCheck } from './requisitionIssue.service'
+import { printedQr } from './sticker/resolve'
 
 /**
  * An order's Job Work Out (job work design Part 3, 31 Dec 2026, the owner: "no internal requisition for outsourced
@@ -519,6 +520,8 @@ export const sendJobWorkOutSchema = z.object({
     .default([]),
   notes: optText(1000),
   requestId: z.string().optional(),
+  /** Sent from the store phone: the desk's send list it sends, once (One QR for all, 31 Dec 2026). */
+  pickListId: z.string().min(1).max(40).optional(),
 })
 export type SendJobWorkOut = z.infer<typeof sendJobWorkOutSchema>
 
@@ -839,4 +842,140 @@ export async function previewJobWorkOut(moId: string, body: SendJobWorkOut, user
     }
     return { moNumber: mo.moNumber, process: target?.process ?? '', jobWorker: sent.order.vendor.name, order: before ? { number: before.orderNumber, isNew: false } : { number: null, isNew: true }, challans }
   })
+}
+
+// ── One QR for all: the send list for the store phone ────────────────────────
+
+/*
+ * One QR for all on a Job Work Out (31 Dec 2026, the owner: "Generate one combined QR. Scanning it should process all
+ * selected stickers together, just like scanning each sticker individually"). The desk keeps its checked send — the
+ * process, the job worker, each sticker and typed quantity, and the dispatch — as a list on the server, the
+ * requisition's own issue list; the QR carries only its id. On the phone each box is checked (scanned, or ticked by
+ * hand with a reason) and Send is pressed: the send runs then, with every rule above, and the list sends once.
+ * Whether the desk scanned a sticker is not kept: the phone checks each box itself.
+ */
+interface SendListBody {
+  kind: 'JOB_WORK_OUT'
+  target: string
+  jobWorkerId: string
+  stickers: Array<{ packageId: string; lineId: string; qty: number; fifoReason: string | null }>
+  lines: Array<{ lineId: string; warehouseId: string; issueQty: number; unscannedReason: string | null }>
+  dispatch: Pick<SendJobWorkOut, 'challanDate' | 'expectedBackOn' | 'vehicleNo' | 'transporter' | 'lrNumber' | 'lrDate' | 'eWayBillNo' | 'eWayBillDate' | 'eWayBills' | 'notes'>
+}
+
+/** The desk's send, checked in full (run and rolled back), kept for the phone. A send the phone could not make is refused here. */
+export async function saveSendList(moId: string, body: SendJobWorkOut, user: NonNullable<User>) {
+  const checked = await previewJobWorkOut(moId, body, user)
+  const kept: SendListBody = {
+    kind: 'JOB_WORK_OUT',
+    target: body.target,
+    jobWorkerId: body.jobWorkerId,
+    stickers: body.stickers.map((s) => ({ packageId: s.packageId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null })),
+    lines: body.lines.map((l) => ({ lineId: l.lineId, warehouseId: l.warehouseId, issueQty: l.issueQty, unscannedReason: l.unscannedReason ?? null })),
+    dispatch: {
+      challanDate: body.challanDate,
+      expectedBackOn: body.expectedBackOn ?? null,
+      vehicleNo: body.vehicleNo ?? null,
+      transporter: body.transporter ?? null,
+      lrNumber: body.lrNumber ?? null,
+      lrDate: body.lrDate ?? null,
+      eWayBillNo: body.eWayBillNo ?? null,
+      eWayBillDate: body.eWayBillDate ?? null,
+      eWayBills: body.eWayBills,
+      notes: body.notes ?? null,
+    },
+  }
+  const list = await prisma.issuePickList.create({ data: { moId, body: kept as unknown as Prisma.InputJsonValue, createdById: user.id }, select: { id: true } })
+  // What each sticker's label carries, so the desk can show it on the screen exactly as printed.
+  const [labels, company] = await Promise.all([
+    prisma.stockPackage.findMany({ where: { id: { in: kept.stickers.map((s) => s.packageId) } }, select: { id: true, code: true, printedLinkAddress: true, printCount: true } }),
+    prisma.company.findFirst({ select: { stickerLinkAddress: true } }),
+  ])
+  const qr = Object.fromEntries(labels.map((p) => [p.id, printedQr(p, company?.stickerLinkAddress)]))
+  return { id: list.id, ref: listRef(list.id), moNumber: checked.moNumber, stickers: kept.stickers.length, lines: kept.lines.length, qr }
+}
+
+/** What the phone's Send of a list did: its job work order and challans, once sent. */
+type SendListResult = { order: { id: string; orderNumber: string; vendor: { name: string } }; challans: Array<{ id: string; challanNumber: string; status: string; from: string | null; lines: number }> }
+
+/** Whether the phone has sent the list yet, for the desk's QR window to watch. */
+export async function sendListState(db: Db, moId: string, id: string) {
+  const list = await db.issuePickList.findFirst({ where: { id, moId }, select: { issuedAt: true, result: true } })
+  if (!list) throw new AppError('This send list was not found. Make a new QR on the desk.', 404, 'NOT_FOUND')
+  return { issuedAt: list.issuedAt, result: (list.result as SendListResult | null) ?? null }
+}
+
+/** The list as the phone reads it: each sticker with its code, rack and store; each material's name; the dispatch. */
+export async function readSendList(db: Db, moId: string, id: string) {
+  const list = await db.issuePickList.findFirst({ where: { id, moId } })
+  if (!list) throw new AppError('This send list was not found. Scan the QR on the desk again.', 404, 'NOT_FOUND')
+  const body = list.body as unknown as SendListBody
+  const lineIds = [...new Set([...body.stickers.map((s) => s.lineId), ...body.lines.map((l) => l.lineId)])]
+  const [mo, packs, people, worker, items, stores] = await Promise.all([
+    db.manufacturingOrder.findUnique({ where: { id: moId }, select: { moNumber: true, so: { select: { customer: { select: { name: true } } } } } }),
+    db.stockPackage.findMany({ where: { id: { in: body.stickers.map((s) => s.packageId) } }, select: { id: true, code: true, rack: true, warehouse: { select: { name: true } } } }),
+    db.user.findMany({ where: { id: { in: [list.createdById, list.issuedById].filter((x): x is string => !!x) } }, select: { id: true, name: true } }),
+    db.supplier.findUnique({ where: { id: body.jobWorkerId }, select: { id: true, name: true } }),
+    db.item.findMany({ where: { id: { in: lineIds.map((k) => k.split('|')[0]) } }, select: { id: true, code: true, name: true, uom: { select: { symbol: true } } } }),
+    db.warehouse.findMany({ where: { id: { in: body.lines.map((l) => l.warehouseId) } }, select: { id: true, name: true } }),
+  ])
+  // Which materials go by quantity (checked in one tap) and the process's name, read as the phone opens the list.
+  const plan = list.issuedAt ? null : await jobWorkOutPlan(db, moId, body.target).catch(() => null)
+  const who = new Map(people.map((u) => [u.id, u.name]))
+  const pack = new Map(packs.map((p) => [p.id, p]))
+  const item = new Map(items.map((i) => [i.id, i]))
+  const store = new Map(stores.map((w) => [w.id, w.name]))
+  return {
+    id: list.id,
+    ref: listRef(list.id),
+    moId,
+    moNumber: mo?.moNumber ?? '',
+    customer: mo?.so?.customer.name ?? null,
+    process: plan?.target?.process ?? null,
+    target: body.target,
+    jobWorker: worker ?? { id: body.jobWorkerId, name: '' },
+    createdAt: list.createdAt,
+    createdBy: who.get(list.createdById) ?? null,
+    issuedAt: list.issuedAt,
+    issuedBy: list.issuedById ? (who.get(list.issuedById) ?? null) : null,
+    result: (list.result as SendListResult | null) ?? null,
+    stickers: body.stickers.map((s) => ({ ...s, code: pack.get(s.packageId)?.code ?? '', rack: pack.get(s.packageId)?.rack ?? null, store: pack.get(s.packageId)?.warehouse.name ?? null })),
+    lines: body.lines.map((l) => ({ ...l, store: store.get(l.warehouseId) ?? null })),
+    items: Object.fromEntries(
+      lineIds.map((k) => {
+        const it = item.get(k.split('|')[0])
+        return [k, { code: it?.code ?? '', name: it?.name.trim() ?? '', unit: it?.uom?.symbol ?? '', theirs: k.split('|')[1] === 'CUSTOMER_OWNED' }]
+      }),
+    ),
+    byQuantity: plan?.view?.data.stickers.byQuantity ?? [],
+    dispatch: body.dispatch,
+  }
+}
+
+const stickerSig = (xs: Array<{ packageId: string; lineId: string; qty: number }>) => xs.map((s) => `${s.packageId}:${s.lineId}:${round3(s.qty)}`).sort().join(',')
+const lineSig = (xs: Array<{ lineId: string; warehouseId: string; issueQty: number }>) => xs.map((l) => `${l.lineId}:${l.warehouseId}:${round3(l.issueQty)}`).sort().join(',')
+
+/**
+ * The phone's Send of a list: sent once, and only the desk's list — the same stickers and quantities, to the same job
+ * worker. Inside the send's own transaction, so a refused send leaves the list open to send again.
+ */
+export async function claimSendList(tx: Prisma.TransactionClient, moId: string, id: string, sent: SendJobWorkOut) {
+  await tx.$queryRaw`SELECT id FROM ld_erp.issue_pick_lists WHERE id = ${id} FOR UPDATE`
+  const list = await tx.issuePickList.findUnique({ where: { id }, select: { moId: true, issuedAt: true, body: true } })
+  if (!list || list.moId !== moId) throw new AppError('This send list was not found. Scan the QR on the desk again.', 404, 'NOT_FOUND')
+  if (list.issuedAt) {
+    const when = list.issuedAt.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })
+    throw new AppError(`This list was already sent, on ${when}. Nothing more went out.`, 409, 'LIST_ISSUED')
+  }
+  const kept = list.body as unknown as SendListBody
+  if (kept.target !== sent.target || kept.jobWorkerId !== sent.jobWorkerId || stickerSig(kept.stickers) !== stickerSig(sent.stickers) || lineSig(kept.lines) !== lineSig(sent.lines)) {
+    throw new AppError("That is not the desk's list as it was made. Scan the QR on the desk again.", 409, 'LIST_CHANGED')
+  }
+  await tx.issuePickList.update({ where: { id }, data: { issuedAt: new Date() } })
+}
+
+/** What the phone's Send made, kept on the list with who pressed it: the desk's window reads it to show the challans. */
+export async function recordSendList(tx: Prisma.TransactionClient, id: string, userId: string, sent: Awaited<ReturnType<typeof sendJobWorkOut>>) {
+  const result: SendListResult = { order: { id: sent.order.id, orderNumber: sent.order.orderNumber, vendor: { name: sent.order.vendor.name } }, challans: sent.challans }
+  await tx.issuePickList.update({ where: { id }, data: { issuedById: userId, result: result as unknown as Prisma.InputJsonValue } })
 }

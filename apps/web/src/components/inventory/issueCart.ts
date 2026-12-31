@@ -281,7 +281,12 @@ export function useIssueCart(mrId: string, checks?: CartChecks) {
    * authorised manual issue with a selected reason") a sticker picked on the screen is scanned before it goes, or
    * marked as going without scanning, with a reason; the phone's issue QR checks each box there instead.
    */
-  const problemOf = (rows: PlanRow[], wayOf: (r: PlanRow) => IssueWay, opts: { typedNeedsWhy?: (r: PlanRow) => boolean } = {}): { text: string; lineId?: string } | null => {
+  const problemOf = (
+    rows: PlanRow[],
+    wayOf: (r: PlanRow) => IssueWay,
+    /** phone: the list goes to the store phone (One QR for all), which checks each box there, so a picked sticker may wait. */
+    opts: { typedNeedsWhy?: (r: PlanRow) => boolean; phone?: boolean } = {},
+  ): { text: string; lineId?: string } | null => {
     const go = going(rows)
     if (!go.length) return { text: 'Tick what to issue now, then type its quantity or scan its stickers.' }
     const out: Array<{ text: string; lineId: string }> = []
@@ -307,7 +312,7 @@ export function useIssueCart(mrId: string, checks?: CartChecks) {
       if (bad) no(num(bad.qty) > bad.max + 1e-9 ? `${bad.code} holds only ${fmt(bad.max)} ${bad.unit}.` : `${bad.code}: type how much of it goes, or take it off the list.`)
       else {
         const stickers = mine.reduce((t, p) => t + num(p.qty), 0)
-        const unchecked = mine.filter((p) => p.via === 'pick').length
+        const unchecked = opts.phone ? 0 : mine.filter((p) => p.via === 'pick').length
         if (stickers > r.owed + 1e-9) no(`${name}: the stickers on the list come to ${fmt(r3(stickers))} ${r.unit}; only ${fmt(r.owed)} ${r.unit} is still needed. Lower one of them.`)
         else if (unchecked)
           no(

@@ -2,12 +2,12 @@
 
 import Link from 'next/link'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Check, CheckCheck, CheckCircle2, Hand, Loader2, MapPin, PackageCheck, ScanLine } from 'lucide-react'
+import { AlertTriangle, Check, CheckCheck, CheckCircle2, Hand, Loader2, MapPin, PackageCheck, Printer, ScanLine, Truck } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { newRequestId } from '@/lib/utils'
 import { Scanner } from '@/components/packages/Scanner'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
-import type { PickList } from '@/components/inventory/issuePickLink'
+import type { PickList, SendList, SendListResult } from '@/components/inventory/issuePickLink'
 import { IssueListsBlock } from '@/components/inventory/IssueListsBlock'
 import { NoScanWhy, noWhy, whyOf, whyProblem, type Why } from '@/components/inventory/NoScanWhy'
 
@@ -18,6 +18,10 @@ import { NoScanWhy, noWhy, whyOf, whyProblem, type Why } from '@/components/inve
  * A material issued by quantity (buttons, trims) is checked in one tap, "All collected"; a roll or other scan-each
  * item is scanned box by box, or ticked by hand with a reason. Issue runs the desk's own issue: stock goes down only
  * then, each quantity off its own sticker, and the list is issued once.
+ *
+ * A Job Work Out's send list opens here too (`?mo=…&p=…`, One QR for all, 31 Dec 2026, the owner: "Scanning it should
+ * process all selected stickers together, just like scanning each sticker individually"): the same boxes checked the
+ * same way, then Send makes the order's challans to the job worker, once, with the desk's dispatch details.
  */
 
 interface MrDetail {
@@ -35,8 +39,13 @@ const ownNumber = (code: string, itemCode: string) => (code.startsWith(`${itemCo
 const whenText = (d: string) => new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
 
 export default function IssuePickPage() {
-  const [ids, setIds] = useState<{ mrId: string; listId: string } | null>(null)
+  const [ids, setIds] = useState<{ mrId: string | null; moId: string | null; listId: string } | null>(null)
   const [list, setList] = useState<PickList | null>(null)
+  /** A Job Work Out's send list, instead of a requisition's issue list. */
+  const [send, setSend] = useState<SendList | null>(null)
+  /** The vehicle at the door: the desk's, changed here if another one came. */
+  const [vehicleNo, setVehicleNo] = useState('')
+  const [sentDoc, setSentDoc] = useState<SendListResult | null>(null)
   const [mr, setMr] = useState<MrDetail | null>(null)
   const [byQuantity, setByQuantity] = useState<Set<string>>(new Set())
   const [racks, setRacks] = useState<Record<string, string | null>>({})
@@ -59,29 +68,49 @@ export default function IssuePickPage() {
   useEffect(() => {
     const q = new URLSearchParams(window.location.search)
     const mrId = q.get('mr')
+    const moId = q.get('mo')
     const listId = q.get('p')
-    if (!mrId || !listId) {
+    if ((!mrId && !moId) || !listId) {
       setProblem('This link is not complete. Scan the QR on the desk again.')
       return
     }
-    setIds({ mrId, listId })
+    setIds({ mrId, moId: mrId ? null : moId, listId })
   }, [])
+
+  // A Job Work Out's send list: everything the phone needs comes with it (names, racks, by quantity, dispatch).
+  useEffect(() => {
+    if (!ids?.moId) return
+    const moId = ids.moId
+    void (async () => {
+      try {
+        const s = await api.get<{ data: SendList }>(`/production/orders/${moId}/job-work-out/pick-lists/${ids.listId}`)
+        setSend(s.data)
+        setByQuantity(new Set(s.data.byQuantity))
+        setRacks(Object.fromEntries(s.data.stickers.map((x) => [x.code, x.rack])))
+        setVehicleNo(s.data.dispatch.vehicleNo ?? '')
+        if (s.data.issuedAt) setAlready(s.data.issuedAt)
+      } catch (e) {
+        setProblem(e instanceof ApiError ? e.message : 'Could not read this send. Check the connection and scan the QR again.')
+      }
+    })()
+  }, [ids])
 
   // The list, the requisition, which items go by quantity, and each sticker's rack (the slip's own preview: nothing is issued).
   useEffect(() => {
-    if (!ids) return
+    if (!ids?.mrId) return
+    const mrId = ids.mrId
     void (async () => {
       try {
         const [l, m, f] = await Promise.all([
-          api.get<{ data: PickList }>(`/inventory/requisitions/${ids.mrId}/pick-lists/${ids.listId}`),
-          api.get<{ data: MrDetail }>(`/inventory/requisitions/${ids.mrId}`),
-          api.get<{ data: { stickers?: { byQuantity?: string[] } } }>(`/inventory/requisitions/${ids.mrId}/fulfil`),
+          api.get<{ data: PickList }>(`/inventory/requisitions/${mrId}/pick-lists/${ids.listId}`),
+          api.get<{ data: MrDetail }>(`/inventory/requisitions/${mrId}`),
+          api.get<{ data: { stickers?: { byQuantity?: string[] } } }>(`/inventory/requisitions/${mrId}/fulfil`),
         ])
         setMr(m.data)
         setList(l.data)
         setByQuantity(new Set(f.data.stickers?.byQuantity ?? []))
         if (l.data.issuedAt) return setAlready(l.data.issuedAt)
-        const pv = await api.post<{ data: { pickList?: Array<{ code: string; rack?: string | null }> } }>(`/inventory/requisitions/${ids.mrId}/issue-all/preview`, {
+        const pv = await api.post<{ data: { pickList?: Array<{ code: string; rack?: string | null }> } }>(`/inventory/requisitions/${mrId}/issue-all/preview`, {
           stickers: l.data.stickers.map(({ code: _c, ...s }) => s),
           lines: l.data.lines,
         })
@@ -92,13 +121,35 @@ export default function IssuePickPage() {
     })()
   }, [ids])
 
-  const lineOf = (lineId: string) => mr?.lines.find((l) => l.id === lineId)
+  const lineOf = (lineId: string) => {
+    if (!send) return mr?.lines.find((l) => l.id === lineId)
+    const it = send.items[lineId]
+    return it ? { id: lineId, item: { code: it.code, name: it.name, uom: { symbol: it.unit } } } : undefined
+  }
+  // The boxes, the same for an issue list and a send list: each sticker, and each quantity with no sticker.
+  const src = useMemo(
+    () =>
+      list
+        ? { stickers: list.stickers.map((x) => ({ packageId: x.packageId, lineId: x.lineId, code: x.code, qty: x.qty })), lines: list.lines }
+        : send
+          ? { stickers: send.stickers.map((x) => ({ packageId: x.packageId, lineId: x.lineId, code: x.code, qty: x.qty })), lines: send.lines }
+          : null,
+    [list, send],
+  )
   const rows = useMemo(() => {
-    if (!list) return []
-    const s = list.stickers.map((x) => ({ key: x.packageId, kind: 'sticker' as const, lineId: x.lineId, code: x.code, qty: x.qty, why: null as string | null }))
-    const t = list.lines.map((x, i) => ({ key: `t:${i}`, kind: 'typed' as const, lineId: x.lineId, code: '', qty: x.issueQty, why: x.unscannedReason ?? null }))
+    if (!src) return []
+    const s = src.stickers.map((x) => ({ key: x.packageId, kind: 'sticker' as const, lineId: x.lineId, code: x.code, qty: x.qty, why: null as string | null }))
+    const t = src.lines.map((x, i) => ({ key: `t:${i}`, kind: 'typed' as const, lineId: x.lineId, code: '', qty: x.issueQty, why: x.unscannedReason ?? null }))
     return [...s, ...t]
-  }, [list])
+  }, [src])
+  // Its words: Issue for a requisition, Send for a Job Work Out.
+  const v = send ? { Verb: 'Send', past: 'sent', done: 'Sent', already: 'Already sent' } : { Verb: 'Issue', past: 'issued', done: 'Issued', already: 'Already issued' }
+  /** Scanned on the phone is a real scan; ticked by hand, or collected with its material, goes as without scanning. */
+  const markOf = (packageId: string) => {
+    const m = marks[packageId]
+    const why = m?.by === 'hand' ? m.reason || null : m?.by === 'collected' ? 'Collected, checked on the phone' : null
+    return m && m.by !== 'scan' ? { unscanned: true, unscannedReason: why } : {}
+  }
   const groups = useMemo(() => {
     const m = new Map<string, typeof rows>()
     for (const r of rows) m.set(r.lineId, [...(m.get(r.lineId) ?? []), r])
@@ -120,37 +171,86 @@ export default function IssuePickPage() {
   }
 
   const issue = async () => {
-    if (!list || !ids) return
+    if ((!list && !send) || !ids) return
     if (missing.length) return setTried(true)
     setSaving(true)
     setProblem(null)
     try {
+      if (send && ids.moId) {
+        // The desk's send, as it was made, with each box as checked here; the vehicle as typed here.
+        const { challanDate, ...dispatch } = send.dispatch
+        const res = await api.post<{ message?: string; data?: SendListResult }>(`/production/orders/${ids.moId}/job-work-out`, {
+          requestId: requestId.current,
+          pickListId: send.id,
+          target: send.target,
+          jobWorkerId: send.jobWorker.id,
+          stickers: send.stickers.map((s) => ({ packageId: s.packageId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason, ...markOf(s.packageId) })),
+          lines: send.lines.map((l) => ({ lineId: l.lineId, warehouseId: l.warehouseId, issueQty: l.issueQty, unscannedReason: l.unscannedReason })),
+          ...dispatch,
+          ...(challanDate ? { challanDate } : {}),
+          vehicleNo: vehicleNo.trim() || null,
+        })
+        setSentDoc(res.data ?? null)
+        setDone({ message: res.message ?? 'Sent.', fresh: 0 })
+        return
+      }
+      if (!list || !ids.mrId) return
       const res = await api.post<{ message?: string; data?: { issued?: Array<{ newSticker: { id: string } | null }> } }>(`/inventory/requisitions/${ids.mrId}/issue-all`, {
         requestId: requestId.current,
         pickListId: list.id,
-        stickers: list.stickers.map((s) => {
-          const m = marks[s.packageId]
-          // Scanned on the phone is a real scan; ticked by hand, or collected with its material, goes as without scanning.
-          const why = m?.by === 'hand' ? m.reason || null : m?.by === 'collected' ? 'Collected, checked on the phone' : null
-          return {
-            packageId: s.packageId,
-            lineId: s.lineId,
-            qty: s.qty,
-            fifoReason: s.fifoReason,
-            toContractorId: s.toContractorId,
-            ...(m && m.by !== 'scan' ? { unscanned: true, unscannedReason: why } : {}),
-          }
-        }),
+        stickers: list.stickers.map((s) => ({
+          packageId: s.packageId,
+          lineId: s.lineId,
+          qty: s.qty,
+          fifoReason: s.fifoReason,
+          toContractorId: s.toContractorId,
+          ...markOf(s.packageId),
+        })),
         lines: list.lines.map((l) => ({ ...l, warehouseId: l.warehouseId ?? undefined })),
       })
       setDone({ message: res.message ?? 'Issued.', fresh: (res.data?.issued ?? []).filter((x) => x.newSticker).length })
     } catch (e) {
       if (e instanceof ApiError && e.code === 'LIST_ISSUED') return setAlready(new Date().toISOString())
-      setProblem(e instanceof ApiError ? e.message : 'The connection was lost. Nothing was issued; press Issue again.')
+      setProblem(e instanceof ApiError ? e.message : `The connection was lost. Nothing was ${v.past}; press ${v.Verb} again.`)
     } finally {
       setSaving(false)
     }
   }
+
+  // A send list sent: its challans, to print, and its job work order.
+  const challansSent = sentDoc ?? send?.result ?? null
+  if (send && (done || already))
+    return (
+      <div className="mx-auto max-w-lg px-4 py-10 text-center" data-pick-done={done ? '' : undefined} data-pick-already={already ? '' : undefined}>
+        <CheckCircle2 size={56} className="mx-auto text-emerald-500" />
+        <h1 className="mt-4 text-2xl font-semibold text-foreground">{done ? v.done : v.already}</h1>
+        <p className="mt-2 text-sm text-muted-foreground">
+          {done ? done.message : `This list was sent${send.issuedAt ? ` on ${whenText(send.issuedAt)}` : ''}${send.issuedBy ? ` by ${send.issuedBy}` : ''}. Nothing more went out. For more, make a new QR on the desk.`}
+        </p>
+        {challansSent && (
+          <ul className="mt-5 divide-y divide-border overflow-hidden rounded-lg border border-border text-left" data-pick-challans>
+            {challansSent.challans.map((c) => (
+              <li key={c.id} className="flex items-center gap-3 px-3.5 py-2.5">
+                <span className="min-w-0 flex-1">
+                  <span className="block font-mono font-semibold text-foreground">{c.challanNumber}</span>
+                  <span className="block text-xs text-muted-foreground">
+                    {c.from ? `From ${c.from} · ` : ''}
+                    {c.lines} {c.lines === 1 ? 'material' : 'materials'}
+                    {c.status === 'PENDING_APPROVAL' ? ' · waiting for approval' : ''}
+                  </span>
+                </span>
+                <a href={`/print/job-work/${c.id}`} target="_blank" rel="noreferrer" className="btn-secondary h-8 px-3 text-xs">
+                  <Printer size={13} /> Print
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+        <Link href={challansSent ? `/inventory/job-work/orders/${challansSent.order.id}` : '/inventory/job-work'} className="btn-secondary mt-6 inline-flex">
+          {challansSent ? `Open ${challansSent.order.orderNumber}` : 'Back to Job Work'}
+        </Link>
+      </div>
+    )
 
   if (done || already)
     return (
@@ -198,10 +298,21 @@ export default function IssuePickPage() {
             <PackageCheck size={22} />
           </span>
           <div className="min-w-0 flex-1">
-            <h1 className="text-xl font-semibold text-foreground">Issue{mr ? ` · ${mr.mrNumber}` : ''}</h1>
-            <p className="text-sm text-muted-foreground">
-              {mr ? [list?.ref ? `Issue list ${list.ref}` : null, mr.department.name, mr.mo?.moNumber, list?.createdBy ? `from ${list.createdBy}` : null].filter(Boolean).join(' · ') : 'Reading the issue…'}
-            </p>
+            {send ? (
+              <>
+                <h1 className="text-xl font-semibold text-foreground">Send out · {send.moNumber}</h1>
+                <p className="text-sm text-muted-foreground" data-pick-send-to>
+                  {[`Send list ${send.ref}`, send.jobWorker.name ? `to ${send.jobWorker.name}` : null, send.process, send.customer, send.createdBy ? `from ${send.createdBy}` : null].filter(Boolean).join(' · ')}
+                </p>
+              </>
+            ) : (
+              <>
+                <h1 className="text-xl font-semibold text-foreground">Issue{mr ? ` · ${mr.mrNumber}` : ''}</h1>
+                <p className="text-sm text-muted-foreground">
+                  {mr ? [list?.ref ? `Issue list ${list.ref}` : null, mr.department.name, mr.mo?.moNumber, list?.createdBy ? `from ${list.createdBy}` : null].filter(Boolean).join(' · ') : ids?.moId ? 'Reading the send…' : 'Reading the issue…'}
+                </p>
+              </>
+            )}
           </div>
         </div>
         <div className="mt-3 flex flex-wrap gap-2 text-xs">
@@ -220,7 +331,29 @@ export default function IssuePickPage() {
         </p>
       )}
 
-      {list && (
+      {/* The send's dispatch, from the desk: the vehicle may be changed here, the e-way bills were checked there. */}
+      {send && (
+        <div className="rounded-xl border border-border bg-card p-4" data-pick-dispatch>
+          <p className="mb-2 flex items-center gap-1.5 text-sm font-medium text-foreground">
+            <Truck size={16} className="text-primary" /> Dispatch
+          </p>
+          <label className="block">
+            <span className="form-label">Vehicle number</span>
+            <input className="form-input" value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value.toUpperCase())} placeholder="Own vehicle / none" maxLength={20} data-pick-vehicle />
+          </label>
+          <p className="mt-2 text-xs text-muted-foreground">
+            {[
+              send.dispatch.eWayBills.filter((w) => w.eWayBillNo).length ? `E-way bill ${send.dispatch.eWayBills.map((w) => w.eWayBillNo).filter(Boolean).join(', ')}` : send.dispatch.eWayBillNo ? `E-way bill ${send.dispatch.eWayBillNo}` : 'No e-way bill typed on the desk',
+              send.dispatch.transporter ? `Transporter ${send.dispatch.transporter}` : null,
+              send.dispatch.expectedBackOn ? `Expected back ${new Date(send.dispatch.expectedBackOn).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` : null,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        </div>
+      )}
+
+      {src && (
         <>
           <div className="rounded-xl border border-primary/40 bg-card p-4">
             <p className="mb-2 flex items-center gap-1.5 text-sm font-medium text-foreground">
@@ -339,7 +472,7 @@ export default function IssuePickPage() {
       )}
 
       {/* Issue: always at hand at the bottom of the phone. */}
-      {list && (
+      {src && (
         <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-card/95 px-3 py-3 backdrop-blur sm:px-4" data-pick-bar>
           <div className="mx-auto max-w-2xl">
             {tried && missing.length > 0 && (
@@ -348,7 +481,7 @@ export default function IssuePickPage() {
               </p>
             )}
             <button type="button" className="btn-primary h-12 w-full text-base" onClick={() => void issue()} disabled={saving} data-pick-issue>
-              {saving ? <Loader2 size={18} className="animate-spin" /> : <PackageCheck size={18} />} Issue {checked} of {rows.length}
+              {saving ? <Loader2 size={18} className="animate-spin" /> : send ? <Truck size={18} /> : <PackageCheck size={18} />} {v.Verb} {checked} of {rows.length}
             </button>
           </div>
         </div>
@@ -357,7 +490,7 @@ export default function IssuePickPage() {
       {hand && (
         <ReasonDialog
           title={`Tick ${hand.code} by hand?`}
-          description="Emergency only: its sticker will not scan. It goes as issued without scanning — pick why. The reason is kept on the sticker."
+          description={`Emergency only: its sticker will not scan. It goes as ${v.past} without scanning — pick why. The reason is kept ${send ? 'on the challan' : 'on the sticker'}.`}
           confirmLabel="Tick it"
           requireReason={false}
           onConfirm={() => {

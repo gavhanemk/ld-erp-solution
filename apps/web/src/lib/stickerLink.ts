@@ -48,8 +48,11 @@ export function issueListPath(text: string): string | null {
   if (!m) return null
   const q = new URLSearchParams(m[1])
   const mr = q.get('mr')
+  const mo = q.get('mo')
   const p = q.get('p')
-  return mr && p ? `/inventory/issue-pick?mr=${encodeURIComponent(mr)}&p=${encodeURIComponent(p)}` : null
+  if (mr && p) return `/inventory/issue-pick?mr=${encodeURIComponent(mr)}&p=${encodeURIComponent(p)}`
+  // A Job Work Out's send list (One QR for all, 31 Dec 2026).
+  return mo && p ? `/inventory/issue-pick?mo=${encodeURIComponent(mo)}&p=${encodeURIComponent(p)}` : null
 }
 
 /** The in-app page a code opens: `/s/<code>`. */

@@ -30,16 +30,21 @@ import {
   checkSendStickerSchema,
   checkSendStickersInOrder,
   checkSendStickersSchema,
+  claimSendList,
   jobWorkOutPlan,
   jobWorkOutSent,
   outsideKey,
   outsideMaterials,
   outsideSent,
   previewJobWorkOut,
+  readSendList,
+  recordSendList,
   requestJobWorkOut,
   requestJobWorkOutSchema,
+  saveSendList,
   sendJobWorkOut,
   sendJobWorkOutSchema,
+  sendListState,
   sentKey,
 } from '../services/moJobWorkOut.service'
 import { bomLabourPerPiece, routeForBom, routeForMo, routeForStyles, type RoutePreview } from '../services/moRoutePreview.service'
@@ -989,6 +994,22 @@ router.post('/orders/:id/job-work-out/preview', requirePermission('inventory', '
   res.json({ success: true, data: await previewJobWorkOut(req.params.id, sendJobWorkOutSchema.parse(req.body), req.user!) })
 })
 
+/*
+ * One QR for all (31 Dec 2026, the owner): the desk's checked send kept as a list for the store phone. The QR opens it;
+ * the phone checks each box and sends it with the route below, once. The desk's window watches its state.
+ */
+router.post('/orders/:id/job-work-out/pick-lists', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await saveSendList(req.params.id, sendJobWorkOutSchema.parse(req.body), req.user!) })
+})
+
+router.get('/orders/:id/job-work-out/pick-lists/:pickId', requirePermission('inventory', 'view'), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await readSendList(prisma, req.params.id, req.params.pickId) })
+})
+
+router.get('/orders/:id/job-work-out/pick-lists/:pickId/state', requirePermission('inventory', 'view'), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await sendListState(prisma, req.params.id, req.params.pickId) })
+})
+
 router.post('/orders/:id/job-work-out', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
   const body = sendJobWorkOutSchema.parse(req.body)
   const loadSent = async (orderId: string) => {
@@ -1002,13 +1023,19 @@ router.post('/orders/:id/job-work-out', requirePermission('inventory', 'create')
     requestId: requestIdOf(req.body),
     kind: 'MO_JOB_WORK_OUT',
     userId: req.user!.id,
-    make: (tx) => sendJobWorkOut(tx, req.params.id, body, req.user!),
+    // From the phone: its list claimed first (sent once, and only as the desk made it), and what it made kept on it.
+    make: async (tx) => {
+      if (body.pickListId) await claimSendList(tx, req.params.id, body.pickListId, body)
+      const sent = await sendJobWorkOut(tx, req.params.id, body, req.user!)
+      if (body.pickListId) await recordSendList(tx, body.pickListId, req.user!.id, sent)
+      return sent
+    },
     load: loadSent,
     timeout: 120_000,
   })
   if (!repeat) {
     for (const c of doc.challans) {
-      await writeAuditLog(req, { module: 'inventory', action: 'CREATE', entityType: 'JobWorkChallan', entityId: c.id, after: { ...c, orderId: doc.order.id, moId: req.params.id } })
+      await writeAuditLog(req, { module: 'inventory', action: 'CREATE', entityType: 'JobWorkChallan', entityId: c.id, after: { ...c, orderId: doc.order.id, moId: req.params.id, ...(body.pickListId ? { viaSendList: body.pickListId } : {}) } })
     }
   }
   const waiting = doc.challans.filter((c) => c.status === 'PENDING_APPROVAL')

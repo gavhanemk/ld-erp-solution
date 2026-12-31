@@ -5791,6 +5791,8 @@ model ManufacturingOrder {
   materialHandovers MaterialHandover[] @relation("MaterialHandovers")
   /// Garments back from its complete outsource (job work Part 4).
   jobWorkPieces     JobWorkPiecesLine[] @relation("JobWorkPiecesMo")
+  /// Its Job Work Out send lists for the store phone (31 Dec 2026): one QR for the whole send.
+  jobWorkOutPickLists IssuePickList[] @relation("JobWorkOutPickLists")
 }
 
 /// An item's process chosen on one order (26 Dec 2026): who draws it and the stage that uses it, for this order
@@ -5835,8 +5837,13 @@ model MoMaterialNotNeeded {
 /// issue's own rules when Issue is pressed, and every quantity comes off its own sticker. Issued once.
 model IssuePickList {
   id          String              @id @default(cuid())
-  mrId        String
-  mr          MaterialRequisition @relation("IssuePickLists", fields: [mrId], references: [id], onDelete: Cascade)
+  /// The requisition it issues; empty on a Job Work Out send list, which names its order instead.
+  mrId        String?
+  mr          MaterialRequisition? @relation("IssuePickLists", fields: [mrId], references: [id], onDelete: Cascade)
+  /// A Job Work Out send list (31 Dec 2026, the owner: "One QR for all … just like scanning each sticker"): the order
+  /// whose materials go to the job worker. Its body is the whole send: target, job worker, stickers, typed lines, dispatch.
+  moId        String?
+  mo          ManufacturingOrder? @relation("JobWorkOutPickLists", fields: [moId], references: [id], onDelete: Cascade)
   /// The issue's own body: { stickers: [{ packageId, lineId, qty, fifoReason?, toContractorId? }], lines: [...] }.
   body        Json
   createdById String
@@ -5848,6 +5855,7 @@ model IssuePickList {
   result      Json?
 
   @@index([mrId])
+  @@index([moId])
   @@map("issue_pick_lists")
 }
 

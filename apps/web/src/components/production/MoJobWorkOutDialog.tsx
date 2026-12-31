@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ArrowLeft, CheckCircle2, Clock, Factory, Loader2, Printer, Send, Truck } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, CheckCircle2, Clock, Factory, Loader2, Printer, Send, Smartphone, Truck } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { formatRupees, newRequestId } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -11,6 +11,9 @@ import { SupplierVehicleInput } from '@/components/purchase/SupplierVehicleInput
 import { useIssueCart, type IssueWay } from '@/components/inventory/issueCart'
 import { IssueChoose, IssueLoading, IssueStepper, goingRows, type IssueStep } from '@/components/inventory/IssueSteps'
 import { planRows, type FulfilData, type ProcessLine } from '@/components/inventory/processPlan'
+import { IssuePhoneQr } from '@/components/inventory/IssuePhoneQr'
+import { sendLinkFor, type SendListResult } from '@/components/inventory/issuePickLink'
+import type { ScreenSticker } from '@/components/inventory/StickerScreenQr'
 
 /*
  * An order's Job Work Out (job work design Part 3, 31 Dec 2026, the owner: "no internal requisition for outsourced
@@ -24,6 +27,8 @@ import { planRows, type FulfilData, type ProcessLine } from '@/components/invent
  *
  * It sends on the order's approved Job Work Out request (31 Dec 2026, the owner: the MO asks, the store approves,
  * then scans and sends), opened from that request's page; each send is its own challan, one per store it leaves from.
+ * Or from the store phone (One QR for all, 31 Dec 2026): at Check challan, Send from phone keeps the send as a list
+ * and shows its QR; the phone checks each box at the racks and sends it, and this window shows the challans.
  */
 
 interface Target {
@@ -101,7 +106,10 @@ export function MoJobWorkOutDialog({
   const [targetKey, setTargetKey] = useState<string | null>(startTarget ?? null)
   const [jobWorkerId, setJobWorkerId] = useState('')
   const [step, setStep] = useState<IssueStep>('choose')
-  const [preview, setPreview] = useState<{ data: Preview; body: SendBody } | null>(null)
+  /** unchecked: stickers picked on the screen and not scanned, which only the phone may send (it checks each box). */
+  const [preview, setPreview] = useState<{ data: Preview; body: SendBody; unchecked: number; phone: boolean } | null>(null)
+  const [phoneQr, setPhoneQr] = useState<{ id: string; url: string; listRef: string; packages: number; materials: number; stickers: ScreenSticker[]; loose: Array<{ item: string; qty: number; unit: string }> } | null>(null)
+  const [makingList, setMakingList] = useState(false)
   const [sent, setSent] = useState<{ message: string; doc: Sent } | null>(null)
   const [busy, setBusy] = useState(false)
   const [active, setActive] = useState<string | null>(null)
@@ -210,14 +218,19 @@ export function MoJobWorkOutDialog({
       .map(([warehouseId, w]) => ({ warehouseId, eWayBillNo: w.no.replace(/\s/g, ''), eWayBillDate: w.date || null })),
   })
 
-  /** Choose → Check challan: the list checked here, then the send run and rolled back on the server. */
-  const check = async () => {
+  /**
+   * Choose → Check challan: the list checked here, then the send run and rolled back on the server. phone: on its way
+   * to the store phone (One QR for all), so a sticker picked on the screen may wait for the phone to check it.
+   */
+  const check = async (opts: { phone?: boolean } = {}) => {
     if (busy || !target) return
     setError(null)
     const wrong =
-      blockedWhy || (!going.length ? 'Nothing added yet: type a quantity, or scan or add a sticker, for at least one material.' : cart.problemOf(going, wayOf, { typedNeedsWhy: (r) => byQuantity.has(r.l.id) })?.text)
+      blockedWhy ||
+      (!going.length ? 'Nothing added yet: type a quantity, or scan or add a sticker, for at least one material.' : cart.problemOf(going, wayOf, { typedNeedsWhy: (r) => byQuantity.has(r.l.id), phone: opts.phone })?.text)
     if (wrong) return setError(wrong)
     const b = cart.body(going, wayOf)
+    const unchecked = cart.picks.filter((p) => p.via === 'pick' && b.stickers.some((s) => s.packageId === p.packageId)).length
     const body: SendBody = {
       target: target.key,
       jobWorkerId,
@@ -228,7 +241,7 @@ export function MoJobWorkOutDialog({
     setBusy(true)
     try {
       const res = await api.post<{ data: Preview }>(`/production/orders/${moId}/job-work-out/preview`, { ...body, ...dispatch() })
-      setPreview({ data: res.data, body })
+      setPreview({ data: res.data, body, unchecked, phone: !!opts.phone })
       setStep('check')
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not prepare the challan.')
@@ -253,6 +266,7 @@ export function MoJobWorkOutDialog({
   const send = async () => {
     if (!preview || busy) return
     if (eWayProblem) return setError(eWayProblem)
+    if (preview.unchecked) return setError(`${preview.unchecked} picked on the screen ${preview.unchecked === 1 ? 'is' : 'are'} not scanned yet: Send from phone checks each box there, or go back and scan them.`)
     setError(null)
     setBusy(true)
     try {
@@ -270,6 +284,68 @@ export function MoJobWorkOutDialog({
       setBusy(false)
     }
   }
+
+  /** Check challan → the store phone: the send kept as a list, and its one QR shown (One QR for all, 31 Dec 2026). */
+  const sendFromPhone = async () => {
+    if (!preview || busy || makingList) return
+    if (eWayProblem) return setError(eWayProblem)
+    setError(null)
+    setMakingList(true)
+    try {
+      const res = await api.post<{ data: { id: string; ref: string; qr: Record<string, string> } }>(`/production/orders/${moId}/job-work-out/pick-lists`, { ...preview.body, ...dispatch() })
+      const stickers = preview.body.stickers.flatMap((s) => {
+        const p = cart.picks.find((x) => x.packageId === s.packageId)
+        return p ? [{ code: p.code, qr: res.data.qr?.[s.packageId], number: p.code.match(/\d{4}-\d{5}$/)?.[0] ?? p.code, item: p.item.trim(), qty: s.qty, unit: p.unit, scanned: p.via === 'scan', store: p.store }] : []
+      })
+      const loose = preview.body.lines.map((l) => {
+        const r = rows.find((x) => x.l.id === l.lineId)
+        return { item: r?.l.item.name.trim() ?? '', qty: l.issueQty, unit: r?.unit ?? '' }
+      })
+      const materialsN = new Set([...preview.body.stickers.map((s) => s.lineId), ...preview.body.lines.map((l) => l.lineId)]).size
+      setPhoneQr({ id: res.data.id, url: sendLinkFor(moId, res.data.id), listRef: res.data.ref, packages: preview.body.stickers.length + preview.body.lines.length, materials: materialsN, stickers, loose })
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not make the list for the phone. Try again.')
+    } finally {
+      setMakingList(false)
+    }
+  }
+  /** The phone sent it: its challans, read off the list. */
+  const sentFromPhone = async (listId: string) => {
+    setPhoneQr(null)
+    try {
+      const res = await api.get<{ data: { result: SendListResult | null } }>(`/production/orders/${moId}/job-work-out/pick-lists/${listId}/state`, { fresh: true })
+      const r = res.data.result
+      if (r) {
+        const message = `Sent from the phone: ${r.challans.map((c) => c.challanNumber).join(', ')} to ${r.order.vendor.name} on ${r.order.orderNumber}.`
+        setSent({ message, doc: { id: r.order.id, order: r.order, challans: r.challans } })
+        setStep('done')
+        onDone(message)
+      }
+    } catch {
+      setError('Sent from the phone. Close this window to see its challans on the order.')
+    }
+    requestId.current = newRequestId()
+    cart.reset()
+    setSkipped(new Set())
+    void read(preview?.body.target ?? target?.key ?? null, { keepWorker: true })
+  }
+  const sendOutButton = (main: boolean) => (
+    <button type="button" className={main ? 'btn-primary' : 'btn-secondary'} onClick={() => void send()} disabled={busy || !preview} data-jwo-send>
+      {busy ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />} Send out
+    </button>
+  )
+  const phoneButton = (main: boolean) => (
+    <button
+      type="button"
+      className={main ? 'btn-primary' : 'btn-secondary'}
+      onClick={() => void sendFromPhone()}
+      disabled={busy || makingList || !preview}
+      title="Take this send to the racks on the store phone: one QR for the whole list; check each box there and press Send on the phone"
+      data-jwo-phone
+    >
+      {makingList ? <Loader2 size={15} className="animate-spin" /> : <Smartphone size={15} />} Send from phone
+    </button>
+  )
 
   // ─── What goes out, and to whom ───
   const header = data && target && (
@@ -492,9 +568,11 @@ export function MoJobWorkOutDialog({
         </button>
       )
     ) : step === 'check' ? (
-      <button type="button" className="btn-primary" onClick={() => void send()} disabled={busy || !preview} data-jwo-send>
-        {busy ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />} Send out
-      </button>
+      preview?.unchecked || preview?.phone ? (
+        phoneButton(true)
+      ) : (
+        sendOutButton(true)
+      )
     ) : (
       <button type="button" className="btn-primary" onClick={() => void check()} disabled={busy || loading || !data || !target} data-jwo-check-challan>
         {busy ? <Loader2 size={15} className="animate-spin" /> : <Truck size={15} />}
@@ -512,13 +590,51 @@ export function MoJobWorkOutDialog({
       headerExtra={<IssueStepper step={step} send className="mr-3 hidden lg:flex" />}
       primary={primary}
       primaryInHeader={false}
-      footerNote={step === 'check' ? (eWayProblem ?? 'Check each challan, then press Send out. Nothing has left the store yet.') : step === 'choose' && going.length ? `${materials(going.length)} ready to send` : null}
+      footer={
+        step === 'check' && preview && !preview.unchecked ? (
+          preview.phone ? sendOutButton(false) : phoneButton(false)
+        ) : step === 'choose' && canSend && going.length ? (
+          // One QR for all: Check challan first (each store's challan, its e-way bill), then the QR for the phone.
+          <button type="button" className="btn-secondary" onClick={() => void check({ phone: true })} disabled={busy || loading} title="One QR for the whole send: check the challan here, then the store phone checks each box and sends it" data-jwo-phone-choose>
+            <Smartphone size={15} /> Send from phone
+          </button>
+        ) : null
+      }
+      footerNote={
+        step === 'check'
+          ? (eWayProblem ??
+            (preview?.unchecked
+              ? `${preview.unchecked} picked on the screen ${preview.unchecked === 1 ? 'is' : 'are'} not scanned yet: Send from phone, and check each box at the racks.`
+              : 'Check each challan, then press Send out, or Send from phone. Nothing has left the store yet.'))
+          : step === 'choose' && going.length
+            ? `${materials(going.length)} ready to send`
+            : null
+      }
       error={error}
       onClose={onClose}
       busy={busy}
     >
       <div className="space-y-4" data-mo-job-work-out>
         <IssueStepper step={step} send className="lg:hidden" />
+        {phoneQr && mo && (
+          <IssuePhoneQr
+            send
+            mrId={moId}
+            mrNumber={mo.moNumber}
+            url={phoneQr.url}
+            listRef={phoneQr.listRef}
+            packages={phoneQr.packages}
+            materials={phoneQr.materials}
+            stickers={phoneQr.stickers}
+            loose={phoneQr.loose}
+            watch={async () => {
+              const r = await api.get<{ data: { issuedAt: string | null } }>(`/production/orders/${moId}/job-work-out/pick-lists/${phoneQr.id}/state`, { fresh: true })
+              return !!r.data.issuedAt
+            }}
+            onClose={() => setPhoneQr(null)}
+            onIssued={() => void sentFromPhone(phoneQr.id)}
+          />
+        )}
         {loading && !data ? (
           <IssueLoading />
         ) : !data ? null : !target ? (
@@ -555,6 +671,8 @@ export function MoJobWorkOutDialog({
                 onActive={setActive}
                 phoneItem={phoneItem}
                 onPhoneItem={setPhoneItem}
+                // One QR for all: on to Check challan, where the whole send goes to the store phone.
+                onAllAtOnce={canSend && going.length ? () => void check({ phone: true }) : undefined}
                 skipped={skipped}
                 onSkip={skip}
               />

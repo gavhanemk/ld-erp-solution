@@ -27,6 +27,8 @@ export function IssuePhoneQr({
   materials,
   stickers = [],
   loose = [],
+  watch,
+  send = false,
   onClose,
   onIssued,
 }: {
@@ -42,6 +44,10 @@ export function IssuePhoneQr({
   stickers?: ScreenSticker[]
   /** Quantities from stock with no sticker. */
   loose?: Array<{ item: string; qty: number; unit: string }>
+  /** Whether the phone is done, asked every few seconds: else the requisition's issued figures are watched. */
+  watch?: () => Promise<boolean>
+  /** A Job Work Out's send to the job worker (One QR for all, 31 Dec 2026): Send, not Issue. */
+  send?: boolean
   onClose: () => void
   /** The phone has issued: the window behind reads its figures again. */
   onIssued: () => void
@@ -52,8 +58,34 @@ export function IssuePhoneQr({
   // The latest callback, so a redraw behind does not restart the watch (and lose what was issued when it began).
   const issued = useRef(onIssued)
   issued.current = onIssued
+  const asked = useRef(watch)
+  asked.current = watch
+  const watching = !!watch
+  const v = send
+    ? { Verb: 'Send', verb: 'send', done: 'Sent', doneText: 'The challans are made and the stock is at the job worker. This window closes by itself.', title: 'Send from the phone', what: 'send list', leaves: 'Nothing leaves the store until Send is pressed on the phone.', step3: 'Stock goes to the job worker then, on its challans, each quantity off its own sticker. This window closes by itself.' }
+    : { Verb: 'Issue', verb: 'issue', done: 'Issued', doneText: "Each sticker's quantity went down. This window closes by itself.", title: 'Issue from the phone', what: 'issue list', leaves: 'Nothing leaves stock until Issue is pressed on the phone.', step3: 'Stock goes down then, each quantity off its own sticker. This window closes by itself.' }
+  // Told by the list itself when there is one to ask (a Job Work Out's send list).
+  useEffect(() => {
+    if (!watching) return
+    let alive = true
+    const t = setInterval(() => {
+      void asked.current?.()
+        .then((yes) => {
+          if (!alive || !yes) return
+          clearInterval(t)
+          setSeen(true)
+          setTimeout(() => alive && issued.current(), 1200)
+        })
+        .catch(() => {})
+    }, 4000)
+    return () => {
+      alive = false
+      clearInterval(t)
+    }
+  }, [watching])
   // What was issued when the QR was shown; more than that later means the phone issued.
   useEffect(() => {
+    if (watching) return
     let alive = true
     const issuedNow = async () => {
       const r = await api.get<{ data: { lines: Array<{ issuedQty: number }> } }>(`/inventory/requisitions/${mrId}/fulfil`)
@@ -73,7 +105,7 @@ export function IssuePhoneQr({
       alive = false
       clearInterval(t)
     }
-  }, [mrId])
+  }, [mrId, watching])
 
   const step = (n: number, title: string, text: string) => (
     <li className="flex items-start gap-3">
@@ -90,7 +122,7 @@ export function IssuePhoneQr({
       <ol className="space-y-3">
         {step(1, 'Scan this QR with the store phone', `Its camera, Google Lens or the ERP's Scan screen: all ${plural(packages, 'box', 'boxes')} open on the phone (signed in first, if it is not).`)}
         {step(2, 'Collect the boxes from their racks', 'Issued by quantity: one tap, "All collected". Rolls and other scan-each items: scan each sticker, or tick it by hand with a reason.')}
-        {step(3, 'Press Issue on the phone', 'Stock goes down then, each quantity off its own sticker. This window closes by itself.')}
+        {step(3, `Press ${v.Verb} on the phone`, v.step3)}
       </ol>
     </Section>
   )
@@ -191,8 +223,8 @@ export function IssuePhoneQr({
   return (
     <FormFrame
       icon={Smartphone}
-      title={`Issue from the phone · ${mrNumber}`}
-      subtitle={`${listRef ? `Issue list ${listRef} · ` : ''}Take this list to the racks on the store phone, check each box there, and issue from the phone.`}
+      title={`${v.title} · ${mrNumber}`}
+      subtitle={`${listRef ? `${send ? 'Send' : 'Issue'} list ${listRef} · ` : ''}Take this list to the racks on the store phone, check each box there, and ${v.verb} from the phone.`}
       width="max-w-6xl"
       sheet
       layer="z-[60]"
@@ -211,15 +243,15 @@ export function IssuePhoneQr({
           </button>
         </>
       }
-      footerNote="Nothing leaves stock until Issue is pressed on the phone."
+      footerNote={v.leaves}
       onClose={onClose}
     >
       {seen ? (
-        <Section icon={CheckCircle2} title="Issued">
+        <Section icon={CheckCircle2} title={v.done}>
           <div className="flex flex-col items-center gap-2 py-8 text-center" data-phone-issued>
             <CheckCircle2 size={44} className="text-emerald-500" />
-            <p className="text-foreground text-lg font-semibold">Issued from the phone</p>
-            <p className="text-muted-foreground text-sm">Each sticker&apos;s quantity went down. This window closes by itself.</p>
+            <p className="text-foreground text-lg font-semibold">{v.done} from the phone</p>
+            <p className="text-muted-foreground text-sm">{v.doneText}</p>
           </div>
         </Section>
       ) : (
