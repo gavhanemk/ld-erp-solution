@@ -68,7 +68,16 @@ interface Terms {
   eWay?: { toWarehouseId: string | null; itemIds: string[] } | null
   value: { perPiece: number; source: string } | null
   asked: { id: string; perPiece: number; note: string | null; askedBy: string; mine: boolean; approved: boolean; approvedBy: string | null } | null
+  /** To a stage done outside (job work Part 6): the BOM's material for it, and what the unit has been given. */
+  material?: {
+    piecesSent: number
+    items: Array<{ itemId: string; code: string; name: string; unit: string | null; perPiece: number; given: number; mustIssue: boolean }>
+    /** The order's Job Work Out sends this stage's material (an outside process of the order). */
+    onJobWorkOut: boolean
+  } | null
 }
+
+const qtyWords = (v: number, unit: string | null) => `${v.toLocaleString('en-IN', { maximumFractionDigits: 3 })}${unit ? ` ${unit}` : ''}`
 
 /** Whether a consignment needs an e-way bill (R12), as Send out works it out. */
 interface EWayCheck {
@@ -495,6 +504,24 @@ export function SendOnDialog({
   const trimsValue = Math.round(trims.reduce((s, x) => s + (x.mrLineId ? (Number(trimQty[x.itemId]) || 0) * (x.rate ?? 0) : 0), 0) * 100) / 100
   const total = chosen.reduce((s, l) => s + l.qty, 0)
   const over = overRows(rows, values, columns)
+
+  // Their material for this stage (job work Part 6): the BOM's need for the pieces with them and
+  // these, against what they have been given — on floor cards, on Job Work Out, and with this send.
+  const vendorName = listed.find((v) => v.id === vendorId)?.name ?? 'the unit'
+  const owedFor = (terms?.material?.piecesSent ?? 0) + total
+  const r3 = (v: number) => Math.round(v * 1000) / 1000
+  const owed = (terms?.material?.items ?? []).map((x) => {
+    const needed = r3(x.perPiece * owedFor)
+    const given = r3(x.given + (Number(trimQty[x.itemId]) || 0))
+    return { ...x, needed, given, owed: r3(Math.max(0, needed - given)) }
+  })
+  const sentBefore = terms?.material?.piecesSent ?? 0
+  const forWhat = sentBefore > 0 ? `For these ${pcs(total)} pcs and the ${pcs(sentBefore)} pcs sent before` : `For these ${pcs(total)} pcs`
+  const owedWords = !owed.some((x) => x.owed > 0)
+    ? `${forWhat}, ${vendorName} has been given all of it.`
+    : terms?.material?.onJobWorkOut
+      ? `${forWhat}. Send what is still owed to ${vendorName} with Request Job Work Out on the order's Job work tab.`
+      : `${forWhat}. What is still owed has not been given to ${vendorName} yet.`
 
   // Charged per 1,000 stitches: the stitches in one piece — the order's own once it has them.
   const byStitches = outside && terms?.rate?.basis === 'PER_1000_STITCHES'
@@ -995,6 +1022,37 @@ export function SendOnDialog({
           </div>
         )}
       </Section>
+      {outside && to && owed.length > 0 && total > 0 && (
+        <Section icon={Boxes} title={`Their material for ${to.name}`}>
+          <div className="border-border overflow-x-auto rounded-lg border" data-owed-material>
+            <table className="w-full border-collapse text-sm">
+              <thead>
+                <tr className="text-muted-foreground border-border border-b text-left text-xs">
+                  <th className="px-2 py-1.5 font-medium">Item</th>
+                  <th className="px-2 py-1.5 text-right font-medium">Needed, {pcs(owedFor)} pcs</th>
+                  <th className="px-2 py-1.5 text-right font-medium">Given to them</th>
+                  <th className="px-2 py-1.5 text-right font-medium">Still owed</th>
+                </tr>
+              </thead>
+              <tbody>
+                {owed.map((x) => (
+                  <tr key={x.itemId} className="border-border h-9 border-b last:border-b-0">
+                    <td className="px-2 py-1">
+                      {x.name} <span className="text-muted-foreground text-xs">{x.code}</span>
+                    </td>
+                    <td className="px-2 py-1 text-right tabular-nums">{qtyWords(x.needed, x.unit)}</td>
+                    <td className="px-2 py-1 text-right tabular-nums">{qtyWords(x.given, x.unit)}</td>
+                    <td className={`px-2 py-1 text-right font-medium tabular-nums ${x.owed > 0 ? 'warn-text' : 'text-emerald-600'}`}>{x.owed > 0 ? qtyWords(x.owed, x.unit) : 'None'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="text-muted-foreground border-border border-t px-2 py-1.5 text-xs">
+              {owedWords}
+            </p>
+          </div>
+        </Section>
+      )}
       {to && trims.length > 0 && (
         <Section icon={Boxes} title="Trims going with it">
           {(

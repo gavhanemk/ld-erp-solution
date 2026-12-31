@@ -65,7 +65,7 @@ import { confirmSticker } from '../services/sticker/confirm.service'
 import { ackPhotoFolder, acknowledgeSchema, acknowledgeTransfer } from '../services/sticker/acknowledge.service'
 import { notifyProductionManagers } from '../services/sticker/flagPm.service'
 import { settleTrimsSchema, trimsFor, trimsOn } from '../services/sticker/challanTrims.service'
-import { materialReady } from '../services/materialReady.service'
+import { materialReady, unitMaterial } from '../services/materialReady.service'
 import { settleTrims } from '../services/sticker/trimSettle.service'
 import { MAX_FILE_BYTES, signedDownloadUrl, signedUploadUrl, statObject, storagePathFor } from '../lib/storage'
 import { NOT_YOUR_STEP } from '../services/sticker/scope'
@@ -73,7 +73,7 @@ import { stickerAddress } from '../services/sticker/site'
 import { CARD_CONTRACTORS } from '../services/sticker/floorCapture'
 import type { NextFunction, Response } from 'express'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
-import { jobWorkOutSent } from '../services/moJobWorkOut.service'
+import { jobWorkOutSent, jobWorkOutTargets } from '../services/moJobWorkOut.service'
 
 /**
  * The floor: an order's stages, its job cards and their department sheets
@@ -710,7 +710,7 @@ router.get('/orders/:id/transfer-terms', requirePermission(MODULE, 'view'), asyn
       id: true,
       steps: {
         orderBy: { sequence: 'asc' },
-        select: { id: true, sequence: true, name: true, kind: true, departmentId: true, skippedAt: true, operationId: true, ratePerPiece: true, workstationId: true },
+        select: { id: true, sequence: true, name: true, kind: true, departmentId: true, skippedAt: true, operationId: true, ratePerPiece: true, workstationId: true, execution: true },
       },
       lines: { select: { id: true }, take: 1 },
     },
@@ -740,12 +740,19 @@ router.get('/orders/:id/transfer-terms', requirePermission(MODULE, 'view'), asyn
   const asked = !value && moLineId ? await challanValueFor(prisma, moLineId, fromStepId) : null
   // What the window asks Send out's e-way check with, beside the value: the unit's store and the goods.
   const eWay = vendorId ? await eWayInputsFor(prisma, { steps: mo.steps, fromStepId, vendorId, bundleId: bundleId ?? null }) : null
+  // A stage done outside (job work Part 6): the BOM's material for it owed to the unit, and whether the order's Job
+  // Work Out can send it (an outside process of the order; a complete outsource sends its own block only).
+  const material =
+    vendorId && to.execution === 'OUTSOURCED'
+      ? { ...(await unitMaterial(prisma, mo.id, to.id, vendorId)), onJobWorkOut: (await jobWorkOutTargets(prisma, mo.id)).targets.some((t) => t.key === `op:${to.operationId}`) }
+      : null
   res.json({
     success: true,
     data: {
       order,
       rate,
       eWay,
+      material,
       value: value ? { perPiece: value.value, source: value.source } : null,
       asked: asked
         ? {

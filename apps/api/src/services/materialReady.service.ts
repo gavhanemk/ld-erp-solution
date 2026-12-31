@@ -151,7 +151,7 @@ async function load(db: Db, moId: string) {
       select: {
         itemId: true,
         qty: true,
-        challan: { select: { jobWorkerId: true, order: { select: { stepId: true, moScope: true } } } },
+        challan: { select: { jobWorkerId: true, order: { select: { stepId: true, moScope: true, operationId: true } } } },
         returnLines: { where: { jobWorkReturn: { cancelledAt: null } }, select: { itemId: true, receivedQty: true } },
       },
     }),
@@ -254,7 +254,9 @@ async function load(db: Db, moId: string) {
   // A complete outsource's material (job work Part 4) went to the job worker for the whole garment: by job worker and item.
   const made = new Map<string, number>()
   for (const c of challanLines) {
-    const stepId = c.challan.order?.stepId
+    // An outside process's Job Work Out (Part 3) names its process, not a step: the stage that process is on the route.
+    const o = c.challan.order
+    const stepId = o?.stepId ?? (o?.moScope === 'PROCESS' && o.operationId ? stepOfOp.get(o.operationId)?.id : undefined)
     const back = c.returnLines.filter((r) => r.itemId === c.itemId).reduce((s, r) => s + n(r.receivedQty), 0)
     if (!stepId) {
       if (c.challan.order?.moScope !== 'COMPLETE') continue
@@ -407,6 +409,33 @@ async function withPending(db: Db, L: Loaded, ready: MaterialReady): Promise<Mat
 export async function materialReady(db: Db, moId: string): Promise<MaterialReady> {
   const L = await load(db, moId)
   return withPending(db, L, compute(L))
+}
+
+/** An outside unit's material for one stage of ours done outside (job work Part 6): the floor's Send on note. */
+export interface UnitMaterial {
+  /** Pieces already sent to the unit for this stage, not cancelled. */
+  piecesSent: number
+  items: Array<{ itemId: string; code: string; name: string; unit: string | null; perPiece: number; given: number; mustIssue: boolean }>
+}
+
+/**
+ * What the BOM asks of an outside unit at a stage of the order, item by item, and what it has been given for it:
+ * the material on the order's Job Work Out challans for that stage and the trims given with its cards, less what came
+ * back — the same figures the stage's material check reads. Per piece is the order's average over its colours and
+ * sizes. Nothing at cutting (its fabric goes by rolls). Reads only.
+ */
+export async function unitMaterial(db: Db, moId: string, stepId: string, vendorId: string): Promise<UnitMaterial> {
+  const L = await load(db, moId)
+  const step = L.steps.find((s) => s.id === stepId)
+  if (!step || step.kind === 'CUTTING') return { piecesSent: 0, items: [] }
+  const items = [...L.uses.values()]
+    .filter((u) => u.stepId === stepId && !u.notNeeded)
+    .map((u) => {
+      const f = itemFigures(L, u, 0, 0, [], { itemId: u.itemId, ...L.items.get(u.itemId)!, issued: 0, returned: 0, givenOut: 0, handedOver: 0, mrNumbers: [] })
+      return { itemId: u.itemId, code: f.code, name: f.name, unit: f.unit, perPiece: f.perPiece, given: r3(Math.max(0, n(L.unit.get(`${stepId}|${vendorId}|${u.itemId}`)))), mustIssue: u.mustIssue }
+    })
+    .filter((i) => i.perPiece > 0)
+  return { piecesSent: n(L.sentTo.get(stepId)?.get(vendorId)), items }
 }
 
 /** "Wash care issued for 60 pcs only." — the owner's words — for each short item; joined with " · ". */
