@@ -83,6 +83,8 @@ const stageYield: ReportDefinition = {
       openingIn += figs.reduce((t, f) => t + f.openedIn, 0)
       for (const f of figs) {
         const s = mo.steps.find((x) => x.id === f.stepId)!
+        // An outside stage is not our floor's work (job work Part 6): its yield is the job worker's.
+        if (s.execution === 'OUTSOURCED') continue
         const g = f
         rows.push({
           mo: mo.moNumber,

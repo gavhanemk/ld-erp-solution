@@ -304,6 +304,13 @@ export async function destinationsOf<T extends RouteStep>(db: Tx | PrismaClient,
     // Garments back from job work (Part 4) were made through every stage before theirs, outside: the same.
     db.wipEntry.groupBy({ by: ['bundleId', 'stepId'], where: { moId: mo.id, eventType: { in: ['OPENING', 'JOB_WORK_IN'] }, event: { reversedAt: null } }, _sum: { qty: true } }),
   ])
+  // Accepted pieces an outside unit's return put straight into a stage of ours (job work Part 6): sent there, though
+  // no transfer card was made.
+  const fromUnits = await db.wipEntry.groupBy({
+    by: ['bundleId', 'stepId'],
+    where: { moId: mo.id, eventType: 'VENDOR_RETURN', bucket: 'WIP', vendorId: null, qty: { gt: 0 }, event: { reversedAt: null } },
+    _sum: { qty: true },
+  })
   // Short pieces settled as "never sent" went back to the sender (settleShort): they were not sent after all,
   // and may go again (24 Dec 2026, audit G1). Read from the settlements themselves.
   const notSent = await db.wipEntry.findMany({
@@ -346,6 +353,7 @@ export async function destinationsOf<T extends RouteStep>(db: Tx | PrismaClient,
       ...notSent.filter((x) => x.event.transfer).map((x) => ({ bundleId: x.bundleId, toStepId: x.event.transfer!.toStepId, qty: -x.qty })),
       ...passed,
       ...joined,
+      ...fromUnits.map((u) => ({ bundleId: u.bundleId, toStepId: u.stepId, qty: u._sum.qty ?? 0 })),
     ],
   )
 }
@@ -1358,6 +1366,10 @@ export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<ty
     )
   }
   const step = stepOf(mo, head.stepId)
+  // An outside stage is not one of ours (job work Part 6, 31 Dec 2026): the accepted pieces go straight into the hands
+  // of the next stage of ours, never done here. Done here only when the next stage is outside too, or there is none.
+  const after = nextStepAfter(mo.steps, step.id)
+  const into = after && after.execution !== 'OUTSOURCED' ? after : null
   const lines = byBundle(
     d.lines,
     (a, b) => ({ ...a, accepted: a.accepted + b.accepted, rejected: a.rejected + b.rejected, damaged: a.damaged + b.damaged, short: a.short + b.short }),
@@ -1454,7 +1466,7 @@ export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<ty
     moves.push(
       { stepId: step.id, bundleId: l.bundleId, bucket: 'WIP', qty: -fromWork, vendorId: j.vendorId },
       { stepId: step.id, bundleId: l.bundleId, bucket: 'REWORK', qty: -fromRework, vendorId: j.vendorId, reworkStepId: step.id },
-      { stepId: step.id, bundleId: l.bundleId, bucket: 'DONE', qty: l.accepted },
+      into ? { stepId: into.id, bundleId: l.bundleId, bucket: 'WIP', qty: l.accepted } : { stepId: step.id, bundleId: l.bundleId, bucket: 'DONE', qty: l.accepted },
       { stepId: step.id, bundleId: l.bundleId, bucket: 'REJECTED', qty: l.rejected, lossReasonId: l.rejected ? (l.rejectedReasonId ?? null) : null },
       { stepId: step.id, bundleId: l.bundleId, bucket: 'DAMAGED', qty: l.damaged, lossReasonId: l.damaged ? (l.damagedReasonId ?? null) : null },
       // Short at the unit: kept against it (its vendor), so its losses and stock show it.
@@ -1537,6 +1549,8 @@ export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<ty
     event,
     duplicate: false,
     proposed,
+    /** Where the accepted pieces went: the next stage of ours, in hand (Part 6); null when they wait here, done. */
+    into: into ? { id: into.id, name: into.name } : null,
     chargeAmount: charge?.amount == null ? null : Number(charge.amount),
     ...(unpriced.size
       ? { warning: `${unpriced.size} bundle${unpriced.size === 1 ? '' : 's'} of pieces they pay for went out before challans carried a value, so no debit note is proposed for them. Raise one by hand.` }
@@ -2681,7 +2695,8 @@ export function figuresFrom(steps: FigureStep[], planned: number, held: Array<Pi
     const cut = s.kind === 'CUTTING' ? inOf(s.id, 'DONE', ['CUT']) + openedAll : 0
     // Garments back from a job worker (job work Part 4) are received at the stage they were put at, and nowhere
     // before it: the stages before were the job worker's, never ours.
-    const received = s.kind === 'CUTTING' ? cut : inOf(s.id, 'WIP', ['RECEIVE', 'EXCESS', 'SETTLE', 'DISPATCH', 'JOB_WORK_IN']) + openedHere + openedPast
+    // Accepted pieces an outside unit's return put straight into this stage of ours (Part 6) are received here too.
+    const received = s.kind === 'CUTTING' ? cut : inOf(s.id, 'WIP', ['RECEIVE', 'EXCESS', 'SETTLE', 'DISPATCH', 'JOB_WORK_IN', 'VENDOR_RETURN']) + openedHere + openedPast
     // A working step sends pieces on, and packs them, straight from in hand:
     // those were done there too.
     const straightOn = outOf(s.id, 'WIP', ['DISPATCH', 'EXCESS', 'PACK'])
@@ -2741,7 +2756,21 @@ export function figuresFrom(steps: FigureStep[], planned: number, held: Array<Pi
       isCheck(s) && figures.inHand > 0 ? 'QC_PENDING' : null,
       figures.atVendor > 0 ? 'AT_VENDOR' : null,
     ].filter(Boolean) as string[]
-    return { stepId: s.id, state, flags, ...figures }
+    // An outside stage is not one of ours (job work Part 6): it shows its job work — sent, back, accepted, still
+    // there — never as done here. Back is what left the unit's hands on its returns; accepted, what of it was good.
+    const back = s.execution === 'OUTSOURCED' ? outOf(s.id, 'WIP', ['VENDOR_RETURN']) + outOf(s.id, 'REWORK', ['VENDOR_RETURN']) : 0
+    const outside =
+      s.execution === 'OUTSOURCED'
+        ? {
+            sent: figures.received + inOf(s.id, 'REWORK', ['DISPATCH']),
+            back,
+            accepted: Math.max(0, back - inOf(s.id, 'REJECTED', ['VENDOR_RETURN']) - inOf(s.id, 'DAMAGED', ['VENDOR_RETURN']) - inOf(s.id, 'SHORT', ['VENDOR_RETURN'])),
+            rejected: inOf(s.id, 'REJECTED', ['VENDOR_RETURN']),
+            damaged: inOf(s.id, 'DAMAGED', ['VENDOR_RETURN']),
+            pending: figures.atVendor,
+          }
+        : null
+    return { stepId: s.id, state, flags, ...figures, outside }
   })
 }
 
@@ -2788,7 +2817,8 @@ export async function syncProgress(tx: Tx, moId: string) {
     where: { id: moId },
     data: {
       progress,
-      totalStitchedQty: sum(mo.steps.filter((s) => s.kind === 'STITCHING'), (s) => byId.get(s.id)!.completed),
+      // Stitched on our floor: stitching done outside is not our production (job work Part 6).
+      totalStitchedQty: sum(mo.steps.filter((s) => s.kind === 'STITCHING' && s.execution !== 'OUTSOURCED'), (s) => byId.get(s.id)!.completed),
       totalFinishedQty: sum(mo.steps.filter((s) => lastIds.has(s.id)), (s) => byId.get(s.id)!.completed),
       ...(startedOn ? { actualStartDate: startedOn } : {}),
     },

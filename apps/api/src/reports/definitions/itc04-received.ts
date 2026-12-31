@@ -322,7 +322,8 @@ async function floorRows(tx: Tx, period: { from: Date; to: Date }) {
       const out: Row[] = []
       for (const e of o.wipEvents) {
         const sum = (b: string) => e.entries.filter((x) => x.bucket === b && x.qty > 0).reduce((s, x) => s + x.qty, 0)
-        let back = sum('DONE') + sum('REJECTED')
+        // Accepted: done at the outside stage, or (job work Part 6) straight into the next stage of ours (in hand).
+        let back = sum('DONE') + sum('WIP') + sum('REJECTED')
         let lost = sum('DAMAGED')
         const inPeriod = e.eventDate >= period.from && e.eventDate <= period.to
         for (const slot of pool) {

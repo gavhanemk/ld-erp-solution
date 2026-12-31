@@ -250,7 +250,8 @@ export const jobWorkPending: ReportDefinition = {
       // Pieces sent back for rework come back again: what came back counts them once.
       const sentForRework = entries.filter((x) => x.type === 'DISPATCH' && x.bucket === 'REWORK' && x.vendorId && x.qty > 0).reduce((s, x) => s + x.qty, 0)
       const damaged = back('DAMAGED')
-      const settled = Math.max(0, back('DONE') + back('REJECTED') + damaged - sentForRework)
+      // Accepted: done at the outside stage, or (job work Part 6) straight into the next stage of ours (in hand).
+      const settled = Math.max(0, back('DONE') + back('WIP') + back('REJECTED') + damaged - sentForRework)
       const pending = Math.max(0, Number(heldAt.find((h) => h.stepId === o.stepId && h.vendorId === o.vendorId)?._sum.qty ?? 0))
       const lastBack = o.wipEvents.filter((e) => e.type === 'VENDOR_RETURN').reduce<Date | null>((m, e) => (!m || e.eventDate > m ? e.eventDate : m), null)
       const open = pending > 0

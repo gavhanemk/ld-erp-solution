@@ -526,7 +526,8 @@ export const jobWorkPerformance: ReportDefinition = {
       const o = e.jobWorkOrder!
       const a = get(o.vendor.name)
       const sum = (b: string) => e.entries.filter((x) => x.bucket === b && x.qty > 0).reduce((t, x) => t + x.qty, 0)
-      const passed = sum('DONE')
+      // Done at the outside stage, or (job work Part 6) straight into the next stage of ours (in hand).
+      const passed = sum('DONE') + sum('WIP')
       const failed = sum('REJECTED')
       const damaged = sum('DAMAGED')
       const back = passed + failed + damaged

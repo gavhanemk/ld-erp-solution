@@ -153,8 +153,15 @@ async function load(db: Db, moId: string) {
       },
     }),
     db.wipEntry.findMany({
-      where: { moId, qty: { gt: 0 }, bucket: { in: [...WORKED] }, eventType: { in: ['PROCESS', 'VENDOR_RETURN'] }, event: { reversedAt: null } },
-      select: { stepId: true, moLineId: true, sizeId: true, qty: true, eventType: true, vendorId: true, event: { select: { vendorId: true, jobWorkOrder: { select: { vendorId: true } } } } },
+      // A unit's accepted pieces put straight into the next stage of ours (job work Part 6) were worked at its stage.
+      where: {
+        moId,
+        qty: { gt: 0 },
+        eventType: { in: ['PROCESS', 'VENDOR_RETURN'] },
+        event: { reversedAt: null },
+        OR: [{ bucket: { in: [...WORKED] } }, { eventType: 'VENDOR_RETURN', bucket: 'WIP', vendorId: null }],
+      },
+      select: { stepId: true, moLineId: true, sizeId: true, qty: true, eventType: true, vendorId: true, event: { select: { stepId: true, vendorId: true, jobWorkOrder: { select: { vendorId: true } } } } },
     }),
     db.processTransferLine.findMany({
       where: { transfer: { moId, vendorId: { not: null }, status: { not: 'CANCELLED' } } },
@@ -251,7 +258,7 @@ async function load(db: Db, moId: string) {
 
   // ── Pieces worked, in-house and by unit; pieces sent to units.
   const worked = entries.map((e) => ({
-    stepId: e.stepId,
+    stepId: e.eventType === 'VENDOR_RETURN' ? (e.event.stepId ?? e.stepId) : e.stepId,
     moLineId: e.moLineId,
     sizeId: e.sizeId,
     qty: n(e.qty),

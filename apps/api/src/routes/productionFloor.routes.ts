@@ -1099,7 +1099,8 @@ router.get('/job-work-orders', requirePermission(MODULE, 'view'), async (req, re
         step: j.step,
         vendor: j.vendor,
         sent: entries.filter((x) => x.type === 'DISPATCH' && x.bucket === 'WIP' && x.vendorId && x.qty > 0).reduce((s, x) => s + x.qty, 0),
-        accepted: entries.filter((x) => x.type === 'VENDOR_RETURN' && x.bucket === 'DONE' && x.qty > 0).reduce((s, x) => s + x.qty, 0),
+        // Accepted: done at the outside stage, or (job work Part 6) straight into the next stage of ours.
+        accepted: entries.filter((x) => x.type === 'VENDOR_RETURN' && (x.bucket === 'DONE' || (x.bucket === 'WIP' && !x.vendorId)) && x.qty > 0).reduce((s, x) => s + x.qty, 0),
         rejected: entries.filter((x) => x.type === 'VENDOR_RETURN' && x.bucket === 'REJECTED' && x.qty > 0).reduce((s, x) => s + x.qty, 0),
         damaged: entries.filter((x) => x.type === 'VENDOR_RETURN' && x.bucket === 'DAMAGED' && x.qty > 0).reduce((s, x) => s + x.qty, 0),
         held: held.get(j.id) ?? 0,
@@ -1151,7 +1152,7 @@ router.post('/job-work-orders/:id/return', requirePermission(MODULE, 'create'), 
       : ` Charged: ${pcs(charged)} pcs${out.chargeAmount != null ? `, ₹${out.chargeAmount.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : ''}.`
   res.status(201).json({
     success: true,
-    message: `Back from the unit: ${pcs(t('accepted'))} good${t('rejected') ? `, ${pcs(t('rejected'))} rejected` : ''}${t('damaged') ? `, ${pcs(t('damaged'))} damaged` : ''}${t('short') ? `, ${pcs(t('short'))} short` : ''}${data.excess ? ' (more than they held, accepted by a production manager)' : ''}.${charge}${
+    message: `Back from the unit: ${pcs(t('accepted'))} good${t('rejected') ? `, ${pcs(t('rejected'))} rejected` : ''}${t('damaged') ? `, ${pcs(t('damaged'))} damaged` : ''}${t('short') ? `, ${pcs(t('short'))} short` : ''}${data.excess ? ' (more than they held, accepted by a production manager)' : ''}.${out.into && t('accepted') ? ` The good pieces are now in hand at ${out.into.name}.` : ''}${charge}${
       out.proposed ? ` ${pcs(out.proposed)} they pay for: a debit note to them is proposed under Job Work Out → Settle & bills.` : ''
     }${out.warning ? ` ${out.warning}` : ''}`,
   })

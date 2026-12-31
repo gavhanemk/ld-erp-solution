@@ -671,7 +671,8 @@ export async function executeTool(
         // pieces cut, done at each stage (passed, for a check) and packed that day.
         const floor = await prisma.wipEntry.findMany({
           where: {
-            event: { eventDate: { gte: sod, lte: eod }, reversedAt: null, type: { in: ['CUT', 'PROCESS', 'REWORK_DONE', 'VENDOR_RETURN', 'DECIDE', 'PACK'] } },
+            // Work done outside is not our floor's output (job work Part 6): a unit's returns are left out.
+            event: { eventDate: { gte: sod, lte: eod }, reversedAt: null, type: { in: ['CUT', 'PROCESS', 'REWORK_DONE', 'DECIDE', 'PACK'] } },
             ...(args.department ? { step: { name: like(args.department) } } : {}),
           },
           select: { qty: true, bucket: true, eventType: true, step: { select: { name: true } }, event: { select: { mo: { select: { moNumber: true } } } } },

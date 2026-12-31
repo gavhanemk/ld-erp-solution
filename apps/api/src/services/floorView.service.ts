@@ -321,7 +321,8 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
         eventId: e.id,
         date: e.eventDate,
         theirChallanNo: e.theirChallanNo,
-        accepted: e.entries.filter((x) => x.bucket === 'DONE' && x.qty > 0).reduce((t, x) => t + x.qty, 0),
+        // Done at the outside stage, or (job work Part 6) straight into the next stage of ours.
+        accepted: e.entries.filter((x) => (x.bucket === 'DONE' || (x.bucket === 'WIP' && !x.vendorId)) && x.qty > 0).reduce((t, x) => t + x.qty, 0),
         rejected: e.entries.filter((x) => x.bucket === 'REJECTED' && x.qty > 0).reduce((t, x) => t + x.qty, 0),
         damaged: e.entries.filter((x) => x.bucket === 'DAMAGED' && x.qty > 0).reduce((t, x) => t + x.qty, 0),
         chargeQty: e.chargeQty ?? 0,

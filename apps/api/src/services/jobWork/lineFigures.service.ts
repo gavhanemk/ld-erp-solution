@@ -136,7 +136,8 @@ export async function floorOrderFigures(db: Db, where: Prisma.JobWorkOrderWhereI
     const rework = pos('DISPATCH', 'REWORK', true)
     const pending = held.get(o.id) ?? 0
     const first = o.transfers[0]?.dispatchDate ?? null
-    const passed = pos('VENDOR_RETURN', 'DONE', false)
+    // Done at the outside stage, or (job work Part 6) straight into the next stage of ours.
+    const passed = pos('VENDOR_RETURN', 'DONE', false) + pos('VENDOR_RETURN', 'WIP', false)
     const rejected = pos('VENDOR_RETURN', 'REJECTED', false)
     const damaged = pos('VENDOR_RETURN', 'DAMAGED', false)
     const charges = o.charges.map((c) => ({ qty: Number(c.pieces), billed: billedPieces(c), waived: c.waived }))
