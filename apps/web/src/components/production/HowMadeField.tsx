@@ -1,15 +1,20 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Factory, Info, Lock, Route, Split, Truck } from 'lucide-react'
+import dynamic from 'next/dynamic'
+import { AlertCircle, CheckCircle2, Copy, Factory, Info, Loader2, Lock, Pencil, Plus, Route, Split, Truck } from 'lucide-react'
 import { completeOutsourceCover, MAKE_MODE_LABEL, planStages, type MakeMode } from '@ld-erp/shared'
-import { api, can } from '@/lib/api'
+import { api, ApiError, can } from '@/lib/api'
 import { fetchEveryPage } from '@/lib/export'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { supplierFormFields } from '@/components/masters/supplierFormFields'
 import { CompleteOutsourceSteps, RouteSummary, RouteTable, routeTotals, type RouteRow } from '@/components/production/JobWorkRoute'
+import type { Routing } from '@/components/masters/RoutingFormDialog'
+
+// The routing's own form, the one Masters → Routings and the BOM use, opened over the order only when asked for.
+const RoutingFormDialog = dynamic(() => import('@/components/masters/RoutingFormDialog').then((m) => m.RoutingFormDialog), { ssr: false })
 
 /**
  * How it's made, on the MO form (job work design Part 2; the owner, 30–31 Dec 2026): our factory, some processes
@@ -90,7 +95,12 @@ interface Plan {
   exact?: boolean
   /** A saved order: what its BOM says. */
   bom?: Omit<Plan, 'bom' | 'route' | 'labour'> | null
-  route: { routing: { id: string; code: string; name: string } | null; from: 'ORDER' | 'ROUTING' | 'SUGGESTED' | null; stages: Stage[] }
+  route: {
+    /** Where the stages come from: one style's own routing, a category's, or any style's (Masters → Routings). */
+    routing: { id: string; code: string; name: string; styleId?: string | null; style?: { code: string } | null; category?: string | null } | null
+    from: 'ORDER' | 'ROUTING' | 'SUGGESTED' | null
+    stages: Stage[]
+  }
   labour: number | null
 }
 interface JobWorker {
@@ -131,6 +141,7 @@ export function HowMadeField({
   pieces,
   preset,
   fixed,
+  styleId,
 }: {
   value: HowMade
   onChange: (next: HowMade) => void
@@ -144,11 +155,22 @@ export function HowMadeField({
   preset?: MakeMode | null
   /** Something has gone out to a job worker on the order: why it stays as it is. */
   fixed?: string | null
+  /** The style the route is planned for (the order's first): a routing edited or made here is for it. */
+  styleId?: string | null
 }) {
   const [workers, setWorkers] = useState<JobWorker[]>([])
   const [plan, setPlan] = useState<Plan | null>(null)
   const [loadingPlan, setLoadingPlan] = useState(false)
   const [adding, setAdding] = useState<{ typed: string; target: string } | null>(null)
+  /*
+   * The routing the stages come from, changed without leaving the order (31 Dec 2026, the owner: "make routing
+   * processes editable"): the style's own edited in place; a shared one copied for the style first, as the BOM does,
+   * so no other style's route moves; or a new one. Saved, the route is read again.
+   */
+  const [routingOpen, setRoutingOpen] = useState<{ record: Routing | null; preset: { styleId?: string; from?: Routing | null } | null } | null>(null)
+  const [openingRouting, setOpeningRouting] = useState(false)
+  const [routeNote, setRouteNote] = useState<{ ok: boolean; text: string } | null>(null)
+  const [reload, setReload] = useState(0)
   const costs = seesCosts()
   // Picked by hand: the BOM no longer moves it.
   const touched = useRef(false)
@@ -178,16 +200,29 @@ export function HowMadeField({
     return () => {
       alive = false
     }
-  }, [moId])
+  }, [moId, reload])
 
   // A new order: the BOM's plan, until the clerk picks.
   useEffect(() => {
     if (bomId === undefined || moId) return
     if (!bomId) {
-      setPlan(null)
       // No BOM, or one that says nothing of job work: not chosen, so the stages follow the routing as before.
       if (!touched.current && (live.current.mode ?? null) !== (preset ?? null)) onChange({ mode: preset ?? null, jobWorkerId: '', rate: '', rows: null })
-      return
+      if (!styleId) {
+        setPlan(null)
+        return
+      }
+      // No approved BOM yet: the style's routing still shows where its stages come from (31 Dec 2026).
+      let gone = false
+      setLoadingPlan(true)
+      api
+        .get<{ data: Plan }>(`/production/orders/job-work-plan?styleId=${encodeURIComponent(styleId)}`)
+        .then((r) => !gone && setPlan(r.data))
+        .catch(() => !gone && setPlan(null))
+        .finally(() => !gone && setLoadingPlan(false))
+      return () => {
+        gone = true
+      }
     }
     let alive = true
     setLoadingPlan(true)
@@ -210,12 +245,24 @@ export function HowMadeField({
     return () => {
       alive = false
     }
-    // onChange is the form's setter; the plan is read again only when the BOM changes.
+    // onChange is the form's setter; the plan is read again only when the BOM changes, or its routing is saved here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bomId, preset, moId])
+  }, [bomId, preset, moId, reload, styleId])
 
   const stages = useMemo(() => plan?.route.stages ?? [], [plan])
-  const bomPlan = plan ? (moId ? (plan.bom ?? null) : plan) : null
+
+  // A routing changed here may have lost a process ticked as outside: it goes from the ticks too.
+  useEffect(() => {
+    const ticked = live.current.rows
+    if (!ticked || !stages.length) return
+    const on = new Set(stages.map((s) => s.operationId))
+    const kept = ticked.filter((r) => on.has(r.operationId))
+    if (kept.length !== ticked.length) onChange({ ...live.current, rows: kept })
+    // onChange is the form's setter; only a new route can drop a tick.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stages])
+  // What the BOM says: a saved order's BOM, a new one's own — none for a style with no approved BOM yet.
+  const bomPlan = plan ? (moId ? (plan.bom ?? null) : bomId ? plan : null) : null
   const bomRows = useMemo(() => bomPlan?.rows ?? [], [bomPlan])
 
   /** The outside processes shown: as ticked here, else the saved order's own, else as the BOM and route plan them. */
@@ -318,15 +365,78 @@ export function HowMadeField({
       : bomPlan && bomPlan.mode === 'SOME_OUTSIDE'
         ? `The BOM sends out ${bomPlan.rows.map((r) => `${r.process}${r.jobWorkerName ? ` (${r.jobWorkerName})` : ''}`).join(', ')}.`
         : bomPlan
-          ? 'The BOM has no job work.'
+          ? 'The BOM plans every stage on our own floor: any job worker and rate are set here.'
           : null
-  const routeFrom = plan?.route.routing
-    ? plan.route.from === 'ORDER'
-      ? `The order's stages (${plan.route.routing.code})`
-      : plan.route.from === 'ROUTING'
-        ? `Stages of ${plan.route.routing.code}`
-        : `Stages of ${plan.route.routing.code}, the routing Set up stages will offer`
+
+  /*
+   * Where the stages come from, said in a line (31 Dec 2026, the owner: "from where routing processes are coming"):
+   * a routing in Masters → Routings — the style's own, its category's or any style's — the one Set up stages will
+   * offer; or, once loaded, the order's own copy, changed in Set up stages on the order.
+   */
+  const source = plan?.route.routing ?? null
+  const from = plan?.route.from ?? null
+  const ownRouting = !!source && !!styleId && source.styleId === styleId
+  const sourceWho = source
+    ? source.styleId
+      ? `${source.style?.code ?? 'The style'}'s own routing`
+      : source.category
+        ? `The routing for every ${source.category} style`
+        : 'The routing for any style'
     : null
+  const sourceLine =
+    from === 'ORDER'
+      ? "This order's own stages, copied from it when they were set up: change them with Set up stages on the order."
+      : from === 'ROUTING'
+        ? `${sourceWho}, picked on this order, in Masters → Routings.`
+        : source
+          ? `${sourceWho} in Masters → Routings — Set up stages will offer it.`
+          : null
+  // Changed here only before the order has its own stages, and by those who may change routings.
+  const mayChangeRouting = !fixed && from !== 'ORDER' && !!styleId
+  const mayEditRouting = mayChangeRouting && !!source && (ownRouting ? can('masters', 'edit') : can('masters', 'create'))
+  const mayNewRouting = mayChangeRouting && can('masters', 'create')
+  const openRouting = async () => {
+    if (!source) return
+    setOpeningRouting(true)
+    setRouteNote(null)
+    try {
+      const res = await api.get<{ data: Routing }>(`/masters/routings/${encodeURIComponent(source.id)}`)
+      setRoutingOpen(ownRouting ? { record: res.data, preset: null } : { record: null, preset: { styleId: styleId ?? undefined, from: res.data } })
+    } catch (err) {
+      setRouteNote({ ok: false, text: err instanceof ApiError ? err.message : `${source.code} could not be opened.` })
+    } finally {
+      setOpeningRouting(false)
+    }
+  }
+  const routingSaved = (message?: string) => {
+    setRoutingOpen(null)
+    setRouteNote({ ok: true, text: `${message ? `${message} ` : ''}The stages below are read again from it.` })
+    setReload((n) => n + 1)
+  }
+  const routingButtons = (mayEditRouting || mayNewRouting) && (
+    <div className="flex shrink-0 flex-wrap items-center gap-2">
+      {mayEditRouting && source && (
+        <button
+          type="button"
+          className="btn-secondary h-8 px-2.5 text-xs"
+          disabled={openingRouting}
+          onClick={() => void openRouting()}
+          title={ownRouting ? `Change ${source.code}'s processes, without leaving this order` : `${source.code} is shared with other styles: copy it for this style to change, so their routes stay as they are`}
+          data-edit-routing
+        >
+          {openingRouting ? <Loader2 size={13} className="animate-spin" /> : ownRouting ? <Pencil size={13} /> : <Copy size={13} />}
+          {ownRouting ? 'Edit routing' : 'Customise for this style'}
+        </button>
+      )}
+      {mayNewRouting && (
+        <button type="button" className="btn-secondary h-8 px-2.5 text-xs" onClick={() => setRoutingOpen({ record: null, preset: { styleId: styleId ?? undefined } })} title="A new routing for this style, made without leaving this order" data-new-routing>
+          <Plus size={13} /> New routing
+        </button>
+      )}
+    </div>
+  )
+  // The complete outsource's own rate missing, said as what to do.
+  const unpricedNote = value.mode === 'COMPLETE_OUTSOURCE' && completeRate == null ? "Type the job worker's ₹ per piece above: the job work total leaves it out until then." : null
 
   return (
     <div className="space-y-3" data-how-made-field>
@@ -399,18 +509,34 @@ export function HowMadeField({
         </div>
       )}
 
-      {(fromBom || routeFrom) && (
-        <p className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-          {routeFrom && (
-            <span className="inline-flex items-center gap-1">
-              <Route size={12} /> {routeFrom}
-            </span>
-          )}
-          {fromBom && (
-            <span className="inline-flex items-center gap-1">
-              <Info size={12} /> {fromBom}
-            </span>
-          )}
+      {(source || fromBom) && (
+        <div className="border-border bg-secondary/30 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2" data-route-source>
+          <span className="border-border bg-card flex h-8 w-8 shrink-0 items-center justify-center rounded-md border" aria-hidden>
+            <Route size={15} className="text-primary" />
+          </span>
+          <div className="min-w-0 flex-1">
+            {source && (
+              <>
+                <div className="text-sm">
+                  <span className="text-foreground font-semibold">Stages from {source.code}</span>
+                  <span className="text-muted-foreground"> · {source.name}</span>
+                </div>
+                {sourceLine && <div className="text-muted-foreground text-xs">{sourceLine}</div>}
+              </>
+            )}
+            {fromBom && (
+              <div className="text-muted-foreground mt-0.5 flex items-start gap-1 text-xs">
+                <Info size={12} className="mt-px shrink-0" /> {fromBom}
+              </div>
+            )}
+          </div>
+          {routingButtons}
+        </div>
+      )}
+      {routeNote && (
+        <p className={`flex items-start gap-1.5 text-xs ${routeNote.ok ? 'text-primary' : 'text-destructive'}`} role="status">
+          {routeNote.ok ? <CheckCircle2 size={13} className="mt-px shrink-0" /> : <AlertCircle size={13} className="mt-px shrink-0" />}
+          {routeNote.text}
         </p>
       )}
 
@@ -423,7 +549,7 @@ export function HowMadeField({
 
       {stages.length > 0 ? (
         <>
-          <RouteSummary totals={totals} pieces={pieces} seesCosts={costs} labour={plan?.labour ?? null} />
+          <RouteSummary totals={totals} pieces={pieces} seesCosts={costs} labour={plan?.labour ?? null} note={unpricedNote} />
           <RouteTable
             rows={routeRows}
             pieces={pieces}
@@ -503,14 +629,28 @@ export function HowMadeField({
           <p className="text-muted-foreground px-3 py-2 text-xs">The style has no routing yet: the rest of its stages are ours. Set up stages picks the routing.</p>
         </div>
       ) : (
-        <p className="text-muted-foreground flex items-start gap-1.5 text-xs">
-          <Info size={12} className="mt-0.5 shrink-0" />
-          {!bomId && !moId
-            ? 'Pick the style in What to make: its stages, job workers and rates come from its BOM and routing.'
-            : value.mode === 'IN_HOUSE'
-              ? 'Every stage on our own floor.'
-              : 'The style has no routing yet: its stages are picked in Set up stages.'}
-        </p>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <p className="text-muted-foreground flex min-w-0 flex-1 items-start gap-1.5 text-xs">
+            <Info size={12} className="mt-0.5 shrink-0" />
+            {!bomId && !moId && !styleId
+              ? 'Pick the style in What to make: its stages, job workers and rates come from its BOM and its routing in Masters → Routings.'
+              : value.mode === 'IN_HOUSE'
+                ? 'Every stage on our own floor.'
+                : 'The style has no routing yet: its stages are picked in Set up stages, or make one here.'}
+          </p>
+          {(bomId || moId || styleId) && !source && routingButtons}
+        </div>
+      )}
+
+      {routingOpen && (
+        <RoutingFormDialog
+          open
+          layer="z-[60]"
+          record={routingOpen.record}
+          preset={routingOpen.preset}
+          onClose={() => setRoutingOpen(null)}
+          onSaved={(message) => routingSaved(message)}
+        />
       )}
 
       {adding !== null && (

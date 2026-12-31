@@ -31,8 +31,22 @@ export interface PreviewStage {
   jobWorkRate: number | null
 }
 
+/**
+ * The routing the stages come from, and whom it is for (31 Dec 2026, the owner: "from where routing processes are
+ * coming"): one style's own (`style`), every style of a category, or any style — so the form can say so and offer to
+ * change it in place, or to copy a shared one for the style.
+ */
+export interface RouteSource {
+  id: string
+  code: string
+  name: string
+  styleId: string | null
+  style: { code: string } | null
+  category: string | null
+}
+
 export interface RoutePreview {
-  routing: { id: string; code: string; name: string } | null
+  routing: RouteSource | null
   /** ORDER: the order's own stages · ROUTING: the routing it names · SUGGESTED: the one Set up stages will offer. */
   from: 'ORDER' | 'ROUTING' | 'SUGGESTED' | null
   stages: PreviewStage[]
@@ -67,12 +81,22 @@ const fromRoutingSteps = (steps: RoutingStepRow[]): PreviewStage[] =>
     jobWorkRate: num(s.operation.jobWorkRate),
   }))
 
+const sourceOf = (r: { id: string; code: string; name: string; styleId: string | null; category: string | null; style: { code: string } | null }): RouteSource => ({
+  id: r.id,
+  code: r.code,
+  name: r.name,
+  styleId: r.styleId,
+  style: r.style ? { code: r.style.code } : null,
+  category: r.category?.trim() || null,
+})
+const sourceSelect = { id: true, code: true, name: true, styleId: true, category: true, style: { select: { code: true } } } as const
+
 /** The routing Set up stages will offer for these styles: the best that fits. */
 export async function routeForStyles(db: Db, styleIds: string[]): Promise<RoutePreview> {
   if (!styleIds.length) return none
   const best = (await routingsFor(db, styleIds)).find((r) => !r.problem)
   if (!best) return none
-  return { routing: { id: best.id, code: best.code, name: best.name }, from: 'SUGGESTED', stages: fromRoutingSteps(best.steps as RoutingStepRow[]) }
+  return { routing: sourceOf(best), from: 'SUGGESTED', stages: fromRoutingSteps(best.steps as RoutingStepRow[]) }
 }
 
 /** A BOM's style: the routing its order would be offered. */
@@ -86,7 +110,7 @@ export async function routeForMo(db: Db, moId: string): Promise<RoutePreview> {
   const mo = await db.manufacturingOrder.findUnique({
     where: { id: moId },
     select: {
-      routing: { select: { id: true, code: true, name: true, isActive: true } },
+      routing: { select: { ...sourceSelect, isActive: true } },
       lines: { select: { styleId: true } },
       steps: {
         orderBy: { sequence: 'asc' },
@@ -108,7 +132,7 @@ export async function routeForMo(db: Db, moId: string): Promise<RoutePreview> {
   if (!mo) return none
   if (mo.steps.length) {
     return {
-      routing: mo.routing ? { id: mo.routing.id, code: mo.routing.code, name: mo.routing.name } : null,
+      routing: mo.routing ? sourceOf(mo.routing) : null,
       from: 'ORDER',
       stages: mo.steps.map((s) => ({
         sequence: s.sequence,
@@ -140,7 +164,7 @@ export async function routeForMo(db: Db, moId: string): Promise<RoutePreview> {
         department: { select: { id: true, name: true } },
       },
     })
-    return { routing: { id: mo.routing.id, code: mo.routing.code, name: mo.routing.name }, from: 'ROUTING', stages: fromRoutingSteps(steps) }
+    return { routing: sourceOf(mo.routing), from: 'ROUTING', stages: fromRoutingSteps(steps) }
   }
   return routeForStyles(db, [...new Set(mo.lines.map((l) => l.styleId).filter((x): x is string => !!x))])
 }

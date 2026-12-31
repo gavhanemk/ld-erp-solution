@@ -1,7 +1,7 @@
 'use client'
 
-import type { ReactNode } from 'react'
-import { ArrowDownToLine, Building2, ClipboardCheck, Factory, PackageCheck, Truck } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { ArrowDownToLine, Building2, ChevronDown, ChevronRight, ChevronUp, ClipboardCheck, Factory, PackageCheck, Truck } from 'lucide-react'
 import type { MakeMode } from '@ld-erp/shared'
 import { formatRupees } from '@/lib/utils'
 
@@ -57,8 +57,11 @@ export function routeTotals(rows: RouteRow[], mode: MakeMode | null, completeRat
 const pcs = (n: number) => n.toLocaleString('en-IN')
 const money = (n: number) => formatRupees(Math.round(n * 100) / 100)
 
-/** The figures over the route: pieces, stages each side, and what each side costs. */
-export function RouteSummary({ totals, pieces, seesCosts, labour }: { totals: RouteTotals; pieces: number; seesCosts: boolean; labour?: number | null }) {
+/**
+ * The figures over the route: pieces, stages each side, and what each side costs. `note` says, in the form's own
+ * words, what a missing rate is (the complete outsource's ₹ per piece not filled in yet).
+ */
+export function RouteSummary({ totals, pieces, seesCosts, labour, note }: { totals: RouteTotals; pieces: number; seesCosts: boolean; labour?: number | null; note?: string | null }) {
   const tiles: Array<{ label: string; value: string; sub?: string; tone?: string }> = [
     { label: 'Pieces', value: pieces ? pcs(pieces) : '—', sub: pieces ? 'on this order' : 'add pieces in What to make' },
     { label: 'On our floor', value: `${totals.ours} stage${totals.ours === 1 ? '' : 's'}`, tone: 'text-foreground' },
@@ -88,7 +91,7 @@ export function RouteSummary({ totals, pieces, seesCosts, labour }: { totals: Ro
       ))}
       {seesCosts && totals.outsideUnpriced > 0 && (
         <p className="warn-text col-span-full text-xs">
-          {totals.outsideUnpriced === 1 ? 'One outside process has' : `${totals.outsideUnpriced} outside processes have`} no rate yet: the job work total leaves it out.
+          {note ?? `${totals.outsideUnpriced === 1 ? 'One outside process has' : `${totals.outsideUnpriced} outside processes have`} no rate yet: the job work total leaves it out.`}
         </p>
       )}
     </div>
@@ -133,6 +136,12 @@ export function RouteTable({
 }) {
   const complete = mode === 'COMPLETE_OUTSOURCE'
   const block = complete ? rows.filter((r) => r.role === 'COMPLETE') : []
+  /*
+   * The job worker's stages, folded under their block (31 Dec 2026, the owner: a clearer form): they are all done at
+   * the one job worker, at the block's one rate, so seven rows saying "in the block" told nothing the block's head
+   * does not. Its head names them in order; "Show the stages" opens them.
+   */
+  const [blockOpen, setBlockOpen] = useState(false)
   const lastOfBlock = block.length ? block[block.length - 1].key : null
   const cost = (rate: number | null) => (rate == null || !pieces ? '—' : money(rate * pieces))
   const cols = seesCosts ? 7 : 5
@@ -142,7 +151,7 @@ export function RouteTable({
     const out = r.execution === 'OUTSOURCED'
     const inBlock = complete && r.role === 'COMPLETE'
     return (
-      <tr key={r.key} className={`border-border border-t ${inBlock ? 'bg-primary/[0.03]' : ''}`} data-stage={r.name} data-where={out ? 'outside' : 'ours'}>
+      <tr key={r.key} hidden={inBlock && !blockOpen} className={`border-border border-t ${inBlock ? 'bg-primary/[0.03]' : ''}`} data-stage={r.name} data-where={out ? 'outside' : 'ours'}>
         <td className="text-muted-foreground px-3 py-2 text-xs tabular-nums">{r.sequence}</td>
         <td className={`px-3 py-2 ${inBlock ? 'pl-6' : ''}`}>
           <div className="text-foreground font-medium">{r.name}</div>
@@ -163,11 +172,9 @@ export function RouteTable({
           </div>
         </td>
         <td className="px-3 py-2">{inBlock ? <Where out label="In the block" /> : cells?.doneAt ? cells.doneAt(r) : <Where out={out} />}</td>
-        <td className="px-3 py-2 text-sm">{inBlock ? <span className="text-muted-foreground text-xs">↑ same</span> : out ? (cells?.worker ? cells.worker(r) : (r.jobWorkerName ?? <span className="warn-text text-xs">Not chosen yet</span>)) : <span className="text-muted-foreground">—</span>}</td>
-        {seesCosts && (
-          <td className="px-3 py-2 text-right tabular-nums">{inBlock ? <span className="text-muted-foreground text-xs">in the block</span> : out && cells?.rate ? cells.rate(r) : r.rate != null ? money(r.rate) : '—'}</td>
-        )}
-        <td className="px-3 py-2 text-right tabular-nums">{pieces ? pcs(pieces) : '—'}</td>
+        <td className="px-3 py-2 text-sm">{inBlock ? null : out ? (cells?.worker ? cells.worker(r) : (r.jobWorkerName ?? <span className="warn-text text-xs">Not chosen yet</span>)) : <span className="text-muted-foreground">—</span>}</td>
+        {seesCosts && <td className="px-3 py-2 text-right tabular-nums">{inBlock ? null : out && cells?.rate ? cells.rate(r) : r.rate != null ? money(r.rate) : '—'}</td>}
+        <td className="text-muted-foreground px-3 py-2 text-right tabular-nums">{inBlock ? null : pieces ? pcs(pieces) : '—'}</td>
         {seesCosts && <td className="px-3 py-2 text-right font-medium tabular-nums">{inBlock ? '' : cost(r.rate)}</td>}
       </tr>
     )
@@ -184,8 +191,17 @@ export function RouteTable({
           <td className="px-3 py-2.5" colSpan={2}>
             <div className="text-foreground font-semibold">Production at the job worker</div>
             <div className="text-muted-foreground text-[11px]">
-              {block[0].name} to {block[block.length - 1].name} — {block.length} stage{block.length === 1 ? '' : 's'}, with their own in-process checks
+              {block.length} stage{block.length === 1 ? '' : 's'}, with their own in-process checks: {block.map((b) => b.name).join(' → ')}
             </div>
+            <button
+              type="button"
+              className="text-primary mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium hover:underline"
+              aria-expanded={blockOpen}
+              onClick={() => setBlockOpen((v) => !v)}
+            >
+              {blockOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+              {blockOpen ? 'Hide the stages' : `Show the ${block.length} stage${block.length === 1 ? '' : 's'}`}
+            </button>
           </td>
           <td className="px-3 py-2.5" colSpan={completeHead ? (seesCosts ? 2 : 1) : 1}>
             {completeHead ?? (completeWorkerName ?? <span className="warn-text text-xs">Not chosen yet</span>)}
@@ -246,7 +262,7 @@ export function RouteTable({
   )
 }
 
-/** The four steps of a complete outsource, said plainly: what the job worker does, and what stays ours. */
+/** The four steps of a complete outsource, said plainly in one line: what the job worker does, and what stays ours. */
 export function CompleteOutsourceSteps({ workerName }: { workerName: string | null }) {
   const steps = [
     { icon: Building2, title: 'At the job worker', text: `${workerName ?? 'The job worker'} cuts, stitches and finishes, with their own checks` },
@@ -255,19 +271,24 @@ export function CompleteOutsourceSteps({ workerName }: { workerName: string | nu
     { icon: PackageCheck, title: 'Packing', text: 'Ours: the garments go into finished goods' },
   ]
   return (
-    <ol className="grid gap-2 sm:grid-cols-4" data-complete-steps>
-      {steps.map((s, i) => (
-        <li key={s.title} className="border-border bg-card flex items-start gap-2 rounded-lg border px-3 py-2">
-          <span className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${i === 0 ? 'bg-primary text-primary-foreground' : 'bg-secondary text-foreground'}`}>{i + 1}</span>
-          <span>
-            <span className="text-foreground flex items-center gap-1 text-sm font-semibold">
-              <s.icon size={13} className="text-muted-foreground" />
+    <ol className="grid items-stretch gap-1.5 sm:grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr]" data-complete-steps>
+      {steps.map((s, i) => [
+        <li key={s.title} className="border-border bg-card flex min-w-0 items-start gap-2 rounded-lg border px-2.5 py-1.5">
+          <span className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${i === 0 ? 'bg-primary text-primary-foreground' : 'bg-secondary text-foreground'}`}>{i + 1}</span>
+          <span className="min-w-0">
+            <span className="text-foreground flex items-center gap-1 text-[13px] font-semibold">
+              <s.icon size={12} className="text-muted-foreground shrink-0" />
               {s.title}
             </span>
             <span className="text-muted-foreground block text-[11px] leading-snug">{s.text}</span>
           </span>
-        </li>
-      ))}
+        </li>,
+        i < steps.length - 1 ? (
+          <li key={`${s.title}-then`} aria-hidden className="text-muted-foreground hidden items-center sm:flex">
+            <ChevronRight size={14} />
+          </li>
+        ) : null,
+      ])}
     </ol>
   )
 }

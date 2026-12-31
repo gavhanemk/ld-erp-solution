@@ -26,7 +26,7 @@ import { applyRouting, routingProblem, stylesOfMo } from '../services/route.serv
 import { applyMakePlan, assertHowMadeOpen, assertJobWorkers, bomJobWorkPlan, howMadeBlock, moJobWorkPlan, setOutsideProcesses } from '../services/moHowMade.service'
 import { moJobWork } from '../services/moJobWork.service'
 import { checkSendSticker, checkSendStickerSchema, checkSendStickersInOrder, checkSendStickersSchema, jobWorkOutPlan, jobWorkOutSent, outsideKey, outsideMaterials, outsideSent, previewJobWorkOut, sendJobWorkOut, sendJobWorkOutSchema, sentKey } from '../services/moJobWorkOut.service'
-import { bomLabourPerPiece, routeForBom, routeForMo, type RoutePreview } from '../services/moRoutePreview.service'
+import { bomLabourPerPiece, routeForBom, routeForMo, routeForStyles, type RoutePreview } from '../services/moRoutePreview.service'
 import { garmentsBackPlan, inspectGarments, inspectGarmentsSchema, receiveGarments, receiveGarmentsSchema } from '../services/moGarmentsBack.service'
 import { lossReasonsFor } from '../services/jobWork/lossReasons'
 import floorRoutes from './productionFloor.routes'
@@ -853,8 +853,17 @@ router.post('/orders/:id/undo-cancel', requirePermission(MODULE, 'edit'), async 
 /**
  * GET /api/production/orders/job-work-plan?bomId= — what a BOM's costing says about job work, for the New MO form's
  * How it's made (job work design Part 2): its Complete outsource row, its process rows, or none.
+ * ?styleId= instead, for a style with no approved BOM yet (31 Dec 2026): no plan, but its routing's stages, so the
+ * form still shows where they come from and lets them be changed.
  */
 router.get('/orders/job-work-plan', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const styleId = typeof req.query.styleId === 'string' && req.query.styleId ? req.query.styleId : null
+  if (!req.query.bomId && styleId) {
+    if (!(await prisma.style.count({ where: { id: styleId } }))) throw new AppError('Style not found', 404, 'NOT_FOUND')
+    const route = await routeForStyles(prisma, [styleId])
+    res.json({ success: true, data: { mode: null, jobWorkerId: null, jobWorkerName: null, rate: null, rows: [], route: routeForViewer(req, route), labour: null } })
+    return
+  }
   const bomId = z.string().min(1, 'Say which BOM').parse(req.query.bomId)
   if (!(await prisma.bOM.count({ where: { id: bomId } }))) throw new AppError('BOM not found', 404, 'NOT_FOUND')
   const [plan, route, labour] = await Promise.all([bomJobWorkPlan(prisma, bomId), routeForBom(prisma, bomId), bomLabourPerPiece(prisma, bomId)])
@@ -1689,6 +1698,22 @@ router.get('/direct/item-template', requirePermission(MODULE, 'view'), async (re
       hsnCode: t.hsnCode ?? undefined,
     })
     copiedFrom = found.copiedFrom
+  } else {
+    // No sub-category is plainly the style's (31 Dec 2026): the Finished Goods category when there is just one,
+    // with its sub-category when it has just one, and the garment counted in pieces — every box still there to change.
+    const mains = await prisma.itemCategory.findMany({
+      where: { isActive: true, itemGroup: 'FINISHED_GOODS', parentId: null },
+      select: { id: true, hsnCode: true, children: { where: { isActive: true }, select: { id: true, hsnCode: true } } },
+    })
+    if (mains.length === 1) {
+      const sub = mains[0].children.length === 1 ? mains[0].children[0] : null
+      values.mainCategoryId = mains[0].id
+      if (sub) values.subCategoryId = sub.id
+      const hsn = sub?.hsnCode ?? mains[0].hsnCode
+      if (hsn) values.hsnCode = hsn
+    }
+    const pcs = await prisma.uOM.findFirst({ where: { symbol: { equals: 'pcs', mode: 'insensitive' } }, select: { id: true } })
+    if (pcs) values.uomId = pcs.id
   }
   // The rate: the approved BOM's cost per piece, this colour's or the style's colourless one.
   const picked = await findBom(prisma, style.id, color || null)

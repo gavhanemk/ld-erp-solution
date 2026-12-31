@@ -359,7 +359,8 @@ export async function seedCore(prisma: PrismaClient) {
   // 8. Item Categories
   const cats = ['Fabric', 'Thread', 'Buttons & Fasteners', 'Labels & Tags', 'Packing Material', 'Trims & Accessories', 'Finished Goods']
   for (const cat of cats) {
-    await prisma.itemCategory.upsert({ where: { name: cat }, update: {}, create: { name: cat } })
+    // Finished Goods under its own tab, so an item filed there is a finished garment with a style (31 Dec 2026).
+    await prisma.itemCategory.upsert({ where: { name: cat }, update: {}, create: { name: cat, ...(cat === 'Finished Goods' ? { itemGroup: 'FINISHED_GOODS' as const } : {}) } })
   }
 
   // 9. Number Series, for the financial year we are actually in.

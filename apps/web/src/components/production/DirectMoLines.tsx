@@ -6,7 +6,7 @@ import { api, ApiError, can } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
-import { itemFormFields } from '@/components/masters/itemFormFields'
+import { finishedItemFormFields } from '@/components/masters/itemFormFields'
 import { styleFormFields } from '@/components/masters/styleFormFields'
 import { ColourPicker } from '@/components/sales/ColourPicker'
 import { ColourSizeGrid } from '@/components/sales/ColourSizeGrid'
@@ -288,8 +288,9 @@ export function DirectMoLines({
       setSwitching(null)
     }
   }
-  // The item form's fields, kept the same while it is open so what is typed is not reset.
-  const itemFields = useMemo(() => itemFormFields.map((f) => (f.name === 'standardRate' && adding?.note ? { ...f, help: adding.note } : f)), [adding?.note])
+  // The item form's fields, kept the same while it is open so what is typed is not reset: a finished garment's
+  // (Finished Goods categories only, the Style always on it).
+  const itemFields = useMemo(() => finishedItemFormFields.map((f) => (f.name === 'standardRate' && adding?.note ? { ...f, help: adding.note } : f)), [adding?.note])
   // A BOM made, changed or approved over the order: its style read again, so each colour shows its BOM now.
   const bomChanged = (styleId: string) => {
     api
