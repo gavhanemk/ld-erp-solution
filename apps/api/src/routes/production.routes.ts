@@ -9,6 +9,7 @@ import { isAdmin, maySeeCosts, requireAnyPermission, requirePermission, userCan,
 import { moCostSheet } from '../services/moCostSheet.service'
 import { assertNotSavedAlready, createOnce, onceFor, requestIdOf } from '../lib/onceFor'
 import { dryRun } from '../lib/dryRun'
+import { lockRowNoKey } from '../lib/lockRow'
 import { PREVIEW_NUMBER } from '@ld-erp/shared'
 import { approveExtra, listExtras, raiseExtra, rejectExtra, withdrawExtra } from '../services/materialExtra.service'
 import { writeAuditLog } from '../lib/audit'
@@ -130,6 +131,8 @@ const moLineSchema = z.object({
 
 /** What a direct order is made for: stock, samples, or a customer whose order is not raised (yet). */
 const directPurpose = z.enum(['STOCK', 'SAMPLE', 'CUSTOMER'])
+/** Whose material (31 Dec 2026, the owner): the customer's, ours, or mixed. */
+const materialSourceIn = z.enum(['CUSTOMER', 'OURS', 'MIXED']).optional().nullable()
 
 const moFields = {
   plannedStartDate: z.coerce.date().optional().nullable(),
@@ -222,12 +225,14 @@ const moBodySchema = z
     customerId: z.string().min(1).optional().nullable(),
     /** A direct order for a customer, made from the customer's own material. */
     isJobWork: z.boolean().optional(),
+    /** A direct order for a customer: whose material (31 Dec 2026). Sets isJobWork; left out, kept. */
+    materialSource: materialSourceIn,
   })
   .superRefine(checkMo)
 
 /** Only an order made for a customer can be made from the customer's material. */
-function checkJobWork(d: { soId?: string | null; purpose?: string; isJobWork?: boolean }, ctx: z.RefinementCtx) {
-  if (!d.soId && d.isJobWork && d.purpose !== 'CUSTOMER') {
+function checkJobWork(d: { soId?: string | null; purpose?: string; isJobWork?: boolean; materialSource?: string | null }, ctx: z.RefinementCtx) {
+  if (!d.soId && (d.isJobWork || (d.materialSource && d.materialSource !== 'OURS')) && d.purpose !== 'CUSTOMER') {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['isJobWork'], message: "Only an order made for a customer can be made from the customer's material" })
   }
 }
@@ -247,6 +252,8 @@ export const createMoSchema = z
      * Raised from a sales order, it is the order's and this is ignored.
      */
     isJobWork: z.boolean().optional(),
+    /** A direct order for a customer: whose material (31 Dec 2026). Raised from a sales order, the order's. */
+    materialSource: materialSourceIn,
     /** Release to the floor on saving, rather than keep it as a draft. */
     release: z.boolean().optional(),
   })
@@ -1199,8 +1206,10 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
   if (own) await assertOneBrand(tx, own, data.lines.map((l, i) => ({ styleId: l.styleId, label: `Line ${i + 1}` })), 'production order')
   const purpose = so ? 'ORDER' : (data.purpose ?? 'STOCK')
   const customerId = purpose === 'CUSTOMER' ? (await directCustomer(tx, data.customerId!)).id : null
-  // Job work: the sales order's, or on a direct order for a customer, as picked.
-  const isJobWork = so ? so.isJobWork : purpose === 'CUSTOMER' && data.isJobWork === true
+  // Whose material: the sales order's, or on a direct order for a customer, as picked (31 Dec 2026).
+  const materialSource = so ? so.materialSource : purpose === 'CUSTOMER' ? (data.materialSource ?? null) : null
+  // Job work: the sales order's, or on a direct order for a customer, as picked (the material source decides it).
+  const isJobWork = so ? so.isJobWork : purpose === 'CUSTOMER' && (materialSource ? materialSource !== 'OURS' : data.isJobWork === true)
   // The customer's brand, a reference only: as picked, else (from a sales order) the order's.
   const outsideBrandId = data.outsideBrandId
     ? (await outsideBrand(tx, data.outsideBrandId)).id
@@ -1220,6 +1229,7 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
       purpose,
       customerId,
       isJobWork,
+      materialSource,
       ...howMade,
       // Our piece tags on for an own-brand order; a customer-brand or job-work order carries the customer's stickers.
       tagGarments: ownBrandOrder({ isJobWork, outsideBrandId }),
@@ -1433,10 +1443,12 @@ export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.i
       }
     : {}
   if (!before.soId) {
-    if (data.isJobWork && purpose !== 'CUSTOMER') {
+    if ((data.isJobWork || (data.materialSource && data.materialSource !== 'OURS')) && purpose !== 'CUSTOMER') {
       throw new AppError("Only an order made for a customer can be made from the customer's material.", 400, 'JOB_WORK_NEEDS_CUSTOMER')
     }
-    const isJobWork = purpose === 'CUSTOMER' && (data.isJobWork ?? before.isJobWork)
+    // Whose material: as picked, else kept; it decides isJobWork (31 Dec 2026). Not for a customer: none.
+    const materialSource = purpose === 'CUSTOMER' ? (data.materialSource !== undefined ? data.materialSource : before.materialSource) : null
+    const isJobWork = purpose === 'CUSTOMER' && (materialSource ? materialSource !== 'OURS' : (data.isJobWork ?? before.isJobWork))
     // The customer's material already asked for on it stays theirs: it may not
     // be left on an order that is no longer their job work.
     if (before.isJobWork && (!isJobWork || ('customerId' in direct ? direct.customerId : null) !== before.customerId)) {
@@ -1452,7 +1464,7 @@ export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.i
         )
       }
     }
-    Object.assign(direct, { isJobWork })
+    Object.assign(direct, { isJobWork, materialSource })
   }
   // How it's made: fixed once anything has gone out to a job worker on the order.
   const howMade = await howMadeData(tx, data, before)
@@ -1853,7 +1865,8 @@ export async function linkMoToOrder(tx: Prisma.TransactionClient, moId: string, 
   // The order's brand becomes this one's: none of its styles may be another own brand's.
   await assertOneBrand(tx, { id: so.brandId, name: so.brand.name }, mo.lines.map((l) => ({ styleId: l.styleId, label: l.style.code })), 'order')
   for (const { l, line } of matched) await tx.mOLine.update({ where: { id: l.id }, data: { soLineId: line.soLineId } })
-  await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { soId: so.id, brandId: so.brandId } })
+  // Whose material follows the order it now makes, as an MO raised from it copies it.
+  await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { soId: so.id, brandId: so.brandId, materialSource: so.materialSource } })
   // A customer's brand on the sales order comes with it, as it does on an order made from that sales order; our
   // tags follow: switched off, or the link refused once its pieces carry them (garment.service applyTagRule).
   const theirs = (await tx.salesOrder.findUnique({ where: { id: so.id }, select: { outsideBrandId: true } }))?.outsideBrandId ?? null
@@ -2260,8 +2273,8 @@ router.get('/orders/:id/standard-use', requirePermission(MODULE, 'view'), async 
 
 /** GET /api/production/orders/:id/materials — the material plan from the BOM. */
 router.get('/orders/:id/materials', requirePermission(MODULE, 'view'), async (req, res) => {
-  // ?swap=item|department,… turns those rows to the other owner.
-  const swap = new Set(String(req.query.swap ?? '').split(',').filter(Boolean))
+  // ?swap=item|department,… turns those rows to the other owner; left out, the switches saved on the order.
+  const swap = req.query.swap !== undefined ? new Set(String(req.query.swap ?? '').split(',').filter(Boolean)) : undefined
   await attachLateBoms(prisma, req.params.id)
   const plan = await materialPlan(prisma, req.params.id, { swap })
   const [departments, processes, outside, sentOut] = await Promise.all([
@@ -2338,6 +2351,52 @@ router.post('/orders/:id/materials/process', requirePermission(MODULE, 'create')
   res.json({ success: true, message: parts.join(' '), data: { handedOver: out.handedOver, moved: out.moved, draft: out.draft } })
 })
 
+/*
+ * Whose a material is, switched on the Materials tab and saved on the order (31 Dec 2026, the owner: "For Mixed
+ * Material, allow users to specify which materials are supplied by the customer and which are supplied by us"). The
+ * plan reads the switches, so its requisitions, Job Work Out and cost all agree. Requisitions raised before keep what
+ * they asked for: only later ones follow.
+ */
+export const materialOwnerSchema = z.object({
+  /** The plan row's item|department key (its baseKey). */
+  key: z.string().min(1).max(200),
+  /** The customer's (true) or ours (false). */
+  theirs: z.boolean(),
+})
+
+/**
+ * Whose one material on an order is (31 Dec 2026, the owner: "allow users to specify which materials are supplied by
+ * the customer and which are supplied by us"): saved on the order as a switch from its default, so every screen and
+ * every later requisition reads the same. Inside the caller's transaction.
+ */
+export async function setMaterialOwner(tx: Prisma.TransactionClient, moId: string, data: z.infer<typeof materialOwnerSchema>) {
+  await lockRowNoKey(tx, 'manufacturingOrder', moId)
+  const mo = await tx.manufacturingOrder.findUnique({ where: { id: moId }, select: { id: true, moNumber: true, status: true, materialSwaps: true } })
+  if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
+  if (mo.status === 'CLOSED' || mo.status === 'COMPLETED') throw new AppError(`${mo.moNumber} is ${mo.status.toLowerCase()}: whose its materials were is kept as it was.`, 409, 'NOT_OPEN')
+  // The row as the plan sees it with this one switch left out: its default owner.
+  const others = new Set((mo.materialSwaps ?? []).filter((k) => k !== data.key))
+  const plan = await materialPlan(tx, mo.id, { swap: others })
+  const rows = plan.rows.filter((r) => r.baseKey === data.key)
+  if (!rows.length) throw new AppError(`That material is not on ${mo.moNumber}'s plan. Refresh the plan and try again.`, 400, 'NOT_IN_PLAN')
+  if (data.theirs && !plan.mo.owner) throw new AppError(`${mo.moNumber} is made for no customer, so its materials are ours.`, 400, 'NO_CUSTOMER')
+  const byDefault = rows[0].defaultOwnership === 'CUSTOMER_OWNED'
+  const swaps = [...others, ...(byDefault !== data.theirs ? [data.key] : [])]
+  await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { materialSwaps: swaps } })
+  return { mo, item: rows[0].item.name.trim(), owner: plan.mo.owner?.name ?? 'the customer', before: mo.materialSwaps, swaps }
+}
+
+router.put('/orders/:id/material-owner', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = materialOwnerSchema.parse(req.body)
+  const out = await prisma.$transaction((tx) => setMaterialOwner(tx, req.params.id, data))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: out.mo.id, before: { materialSwaps: out.before }, after: { materialSwaps: out.swaps, switched: data } })
+  res.json({
+    success: true,
+    message: `${out.item} on ${out.mo.moNumber} is now ${data.theirs ? `${out.owner}'s: they send it` : 'ours: we give it, and it is billed as the order says'}. Requisitions raised before keep what they asked for.`,
+    data: { materialSwaps: out.swaps },
+  })
+})
+
 /**
  * The processes a material can be asked for: the order's own stages once
  * loaded, else its style's routing, else every process — in the order the
@@ -2371,7 +2430,7 @@ export const raiseSchema = z.object({
 export async function raiseRequisitions(tx: Prisma.TransactionClient, moId: string, data: z.infer<typeof raiseSchema>, userId: string) {
   const mo = await tx.manufacturingOrder.findUnique({
     where: { id: moId },
-    select: { id: true, moNumber: true, status: true, soId: true, isJobWork: true, customerId: true, so: { select: { soNumber: true } } },
+    select: { id: true, moNumber: true, status: true, soId: true, isJobWork: true, customerId: true, materialSwaps: true, so: { select: { soNumber: true } } },
   })
   if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
   if (mo.status === 'DRAFT') throw new AppError(`Release ${mo.moNumber} before asking the store for its materials`, 409, 'NOT_RELEASED')
@@ -2405,7 +2464,8 @@ export async function raiseRequisitions(tx: Prisma.TransactionClient, moId: stri
   // ownership (manufacturing.service: materialPlan's own split), so a row is only the one
   // this line is actually asking against when its ownership matches too — matched on item
   // alone, a swap meant for the shortfall's row would wrongly catch the customer's as well.
-  const swap = new Set<string>()
+  // The switches saved on the order count first (31 Dec 2026): the plan above reads them already.
+  const swap = new Set<string>(mo.materialSwaps ?? [])
   for (const l of data.lines) {
     for (const r of first.rows.filter((x) => x.item.id === l.itemId && x.ownership === (l.ownership ?? 'OWNED'))) {
       if (r.ownership !== r.defaultOwnership) swap.add(r.baseKey)

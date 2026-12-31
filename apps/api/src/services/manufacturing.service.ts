@@ -82,6 +82,7 @@ export async function orderForPlanning(db: Db, soId: string, exceptMoId?: string
       soNumber: true,
       status: true,
       isJobWork: true,
+      materialSource: true,
       orderDate: true,
       deliveryDate: true,
       brandId: true,
@@ -236,8 +237,11 @@ export async function orderForPlanning(db: Db, soId: string, exceptMoId?: string
  * material is the customer's when the BOM says so, when this customer has
  * sent us that material before (a customer GRN), or when it is fabric (filed
  * under a Fabric category). Thread, interlining, trims and packing are ours
- * unless the customer sent them. `swap` turns a row the other way — the
- * plan's "ours / customer's" switch — keyed by item and department.
+ * unless the customer sent them. On an order made from the customer's
+ * material (materialSource CUSTOMER, 31 Dec 2026) every material is theirs by
+ * default. `swap` turns a row the other way — the plan's "ours / customer's"
+ * switch — keyed by item and department; left out, the switches saved on the
+ * order are read (materialSwaps, 31 Dec 2026).
  *
  * Opening pieces placed on the order (docs/superpowers/specs/2026-12-15-
  * opening-wip-on-floor-design.md §7) went through every stage before their
@@ -258,9 +262,11 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       moNumber: true,
       status: true,
       isJobWork: true,
+      materialSource: true,
+      materialSwaps: true,
       customerId: true,
       customer: { select: { name: true } },
-      so: { select: { id: true, soNumber: true, customerId: true, isJobWork: true, customer: { select: { name: true } } } },
+      so: { select: { id: true, soNumber: true, customerId: true, isJobWork: true, materialSource: true, customer: { select: { name: true } } } },
       steps: {
         select: {
           id: true,
@@ -351,6 +357,12 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
 
   // Job work from its sales order or the MO itself: whose material it is made from.
   const jobWorkFor = mo.isJobWork ? (mo.so?.customerId ?? mo.customerId) : null
+  // The rows turned the other way: as asked, else as saved on the order.
+  const swap = opts.swap ?? new Set(mo.materialSwaps ?? [])
+  // Whose material: the sales order's when it has one (an amendment moves its MOs with it), else the MO's own.
+  const source = mo.so ? mo.so.materialSource : mo.materialSource
+  // Made from the customer's material: all of it theirs unless switched.
+  const allTheirs = !!jobWorkFor && source === 'CUSTOMER'
   // The customer whose material a line may be: the order's, or a direct job-work MO's.
   const orderCustomer = mo.so?.customerId ?? jobWorkFor
   // What this customer has sent us before: on a job-work order, theirs to use.
@@ -431,8 +443,8 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
         ? counts.reduce((s, sz) => s + Math.max(0, sz.qty - usedBy(line.id, sz.sizeId, usedAt)) * (bySize.get(sz.sizeId) ?? Number(b.effectiveQty)), 0)
         : Math.max(0, line.totalQty - usedBy(line.id, undefined, usedAt)) * Number(b.effectiveQty)
       const baseKey = `${b.componentItem.id}|${b.department?.id ?? ''}`
-      const byDefault = !!orderCustomer && (b.customerSupplied || (!!jobWorkFor && (supplied.has(b.componentItem.id) || isFabric)))
-      const theirs = !!orderCustomer && (opts.swap?.has(baseKey) ? !byDefault : byDefault)
+      const byDefault = !!orderCustomer && (b.customerSupplied || allTheirs || (!!jobWorkFor && (supplied.has(b.componentItem.id) || isFabric)))
+      const theirs = !!orderCustomer && (swap.has(baseKey) ? !byDefault : byDefault)
       const ownership = theirs ? 'CUSTOMER_OWNED' : 'OWNED'
       const ownerCustomerId = theirs ? orderCustomer : null
       // The style sits in the key too: a button both a shirt and a trouser use is two rows, one each.
@@ -491,7 +503,7 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       for (const b of balances) custAvail.set(b.itemId, round3(Number(b._sum.inQty ?? 0) - Number(b._sum.outQty ?? 0)))
     }
     for (const row of [...rows.values()]) {
-      if (row.ownership !== 'CUSTOMER_OWNED' || row.extraOnly || opts.swap?.has(row.baseKey)) continue
+      if (row.ownership !== 'CUSTOMER_OWNED' || row.extraOnly || swap.has(row.baseKey)) continue
       const avail = Math.max(0, custAvail.get(row.item.id) ?? 0)
       if (avail <= 0 || avail >= row.required) continue
       const short = round3(row.required - avail)
@@ -731,7 +743,7 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
 
   // Whose material a line may be switched to: the order's customer, or a direct job-work MO's.
   const owner = mo.so ? { id: mo.so.customerId, name: mo.so.customer.name } : jobWorkFor && mo.customer ? { id: jobWorkFor, name: mo.customer.name } : null
-  return { mo: { id: mo.id, moNumber: mo.moNumber, status: mo.status, so: mo.so, isJobWork: mo.isJobWork, owner }, rows: data, missing, warehouses }
+  return { mo: { id: mo.id, moNumber: mo.moNumber, status: mo.status, so: mo.so, isJobWork: mo.isJobWork, materialSource: source, owner }, rows: data, missing, warehouses }
 }
 
 /**

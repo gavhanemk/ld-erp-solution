@@ -2446,6 +2446,11 @@ model SalesOrder {
   /// covered by the job charge (IN_JOB_CHARGE) or billed to the customer
   /// separately (BILLED), as agreed with them. Its cost is tracked either way.
   ownMaterialBilling  String    @default("IN_JOB_CHARGE")
+  /// Whose material the order is made from (31 Dec 2026, the owner): the customer's, ours, or mixed. Keeps isJobWork
+  /// (true for CUSTOMER and MIXED); MIXED bills our material. Empty on orders made before it, which read as before.
+  materialSource       MaterialSource?
+  /// Our material billed to the customer at our cost plus this much, as agreed (0: at cost).
+  ownMaterialMarkupPct Decimal         @default(0) @db.Decimal(5, 2)
   /// A job-work order closed or cancelled with the customer's material not
   /// all accounted for: allowed only by a manager, with a reason. What was
   /// missing at that moment is kept as it stood.
@@ -4720,6 +4725,16 @@ model StockCountScan {
 }
 
 /// How far a job work consignment has got.
+/// Whose material an order is made from (31 Dec 2026, the owner).
+enum MaterialSource {
+  /// The customer sends every material.
+  CUSTOMER
+  /// A normal order: the garment price covers the material.
+  OURS
+  /// The customer sends some, we give the rest, and ours is billed.
+  MIXED
+}
+
 enum JobWorkStatus {
   /// A line's value missing, or typed by the sender: nothing has left yet, and
   /// a manager approves the value before the goods go (29 Nov 2026).
@@ -5686,6 +5701,12 @@ model ManufacturingOrder {
   /// MO-side rule reads: requisitions, cutting, extra material, finished
   /// goods in, garment tags, the material plan, ITC-04.
   isJobWork        Boolean     @default(false)
+  /// Whose material (31 Dec 2026): the customer's, ours or mixed; copied from the sales order. Empty on older orders.
+  /// CUSTOMER makes every material on the plan the customer's by default.
+  materialSource   MaterialSource?
+  /// The Materials tab's "ours / customer's" switch, saved (31 Dec 2026): the plan's item|department keys turned the
+  /// other way from its default. The material plan reads them, so requisitions, Job Work Out and costs agree.
+  materialSwaps    String[]    @default([])
   /// How it's made (30 Dec 2026, the owner; job work design Part 2): in our factory, some processes outside, or a
   /// complete outsource (every production stage outside; our Final QC and Packing stay ours). Separate from
   /// isJobWork, which is whose material it is. Empty on orders made before it, and by paths that do not ask

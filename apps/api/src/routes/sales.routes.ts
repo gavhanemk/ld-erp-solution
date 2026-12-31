@@ -141,6 +141,13 @@ const salesOrderBaseSchema = z.object({
    * by the job charge, or billed to the customer separately, as agreed.
    */
   ownMaterialBilling: z.enum(['IN_JOB_CHARGE', 'BILLED']).optional(),
+  /**
+   * Whose material (31 Dec 2026, the owner): the customer's, ours, or mixed. It decides isJobWork (true for the
+   * customer's and mixed) and Mixed bills our material. Left out, an order reads as it did before.
+   */
+  materialSource: z.enum(['CUSTOMER', 'OURS', 'MIXED']).optional().nullable(),
+  /** Our material billed at our cost plus this much, as agreed with the customer (0: at cost). */
+  ownMaterialMarkupPct: z.number().min(0, 'A markup is 0 or more').max(100, 'A markup is at most 100%').optional().nullable(),
   currency: z.string().length(3).optional(),
   notes: z.string().max(1000).optional().nullable(),
   terms: z.string().max(2000).optional().nullable(),
@@ -699,6 +706,27 @@ async function lineStyleIds(
 }
 
 /**
+ * Whose material (31 Dec 2026, the owner): it decides isJobWork, so every existing job-work rule (requisitions,
+ * cutting, finished goods, tags, ITC-04, accounts) works unchanged, and Mixed bills our material. An order with none
+ * (made before it, or by a form that does not ask) reads as it did.
+ */
+function applyMaterialSource(data: { materialSource?: 'CUSTOMER' | 'OURS' | 'MIXED' | null; isJobWork?: boolean; ownMaterialBilling?: 'IN_JOB_CHARGE' | 'BILLED' }) {
+  if (!data.materialSource) return
+  data.isJobWork = data.materialSource !== 'OURS'
+  if (data.materialSource === 'MIXED') data.ownMaterialBilling = 'BILLED'
+}
+
+/** An edit or amendment that leaves them out keeps the order's material source and markup. */
+export function keepMaterialSource(
+  data: { materialSource?: 'CUSTOMER' | 'OURS' | 'MIXED' | null; ownMaterialMarkupPct?: number | null; isJobWork?: boolean; ownMaterialBilling?: 'IN_JOB_CHARGE' | 'BILLED' },
+  before: { materialSource: 'CUSTOMER' | 'OURS' | 'MIXED' | null; ownMaterialMarkupPct: Prisma.Decimal | number },
+) {
+  if (data.materialSource === undefined) data.materialSource = before.materialSource
+  if (data.ownMaterialMarkupPct == null) data.ownMaterialMarkupPct = Number(before.ownMaterialMarkupPct)
+  applyMaterialSource(data)
+}
+
+/**
  * Checks an order and prices it.
  *
  * The one road both a new order and an edited draft go down, so the two can
@@ -711,6 +739,7 @@ export async function prepareOrder(
   /** A quotation is priced by the piece; an order is split into sizes. */
   opts: ChargeResolveOptions & { piecesOnly?: boolean; keptJobWorkers?: string[] } = {},
 ) {
+  applyMaterialSource(data)
   const customer = await tx.customer.findUnique({ where: { id: data.customerId }, select: { name: true, isActive: true } })
   if (!customer) throw new AppError('That customer does not exist', 400, 'BAD_CUSTOMER')
   // A blacklisted customer can still have a draft: the approver decides.
@@ -889,6 +918,8 @@ export async function prepareOrder(
     isJobWork: data.isJobWork ?? false,
     // Only a job-work order uses our material on someone else's goods.
     ownMaterialBilling: data.isJobWork ? (data.ownMaterialBilling ?? 'IN_JOB_CHARGE') : 'IN_JOB_CHARGE',
+    materialSource: data.materialSource ?? null,
+    ownMaterialMarkupPct: data.isJobWork ? (data.ownMaterialMarkupPct ?? 0) : 0,
     currency: data.currency ?? 'INR',
     notes: data.notes ?? null,
     terms: data.terms ?? null,
@@ -1107,7 +1138,8 @@ router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
       throw new AppError(`${before.soNumber} is on credit hold, waiting for a manager, and cannot be changed now`, 409, 'ON_HOLD')
     }
 
-    // A form that leaves it out keeps how the order bills our own material.
+    // A form that leaves them out keeps whose material it is, its markup, and how it bills our own material.
+    keepMaterialSource(data, before)
     data.ownMaterialBilling = data.ownMaterialBilling ?? (before.ownMaterialBilling as 'IN_JOB_CHARGE' | 'BILLED')
     keepHiddenJobWorkRates(req, data.lines, before.lines)
     const { header, lines, charges } = await prepareOrder(tx, data, {
@@ -1290,7 +1322,8 @@ router.post('/orders/:id/amend', requirePermission(MODULE, 'edit'), async (req: 
     }
     // Own order or job work stays what it was once anything has been built on
     // it: the customer's fabric received, production planned, goods sent.
-    // A form that leaves the flag out keeps the order's own.
+    // A form that leaves the flag out keeps the order's own (whose material, when it has one, decides it).
+    keepMaterialSource(data, before)
     data.isJobWork = data.isJobWork ?? before.isJobWork
     data.ownMaterialBilling = data.ownMaterialBilling ?? (before.ownMaterialBilling as 'IN_JOB_CHARGE' | 'BILLED')
     if (data.isJobWork !== before.isJobWork) {
@@ -1459,6 +1492,10 @@ router.post('/orders/:id/amend', requirePermission(MODULE, 'edit'), async (req: 
         const was = await applyTagRule(tx, mo.id, ownBrandOrder(mo))
         if (was) tagsSwitched.push({ id: mo.id, moNumber: mo.moNumber, on: was === 'ON' })
       }
+    }
+    // Whose material moves its MOs with it (their plans read the order's; this keeps their own copy the same).
+    if (after.materialSource !== before.materialSource) {
+      await tx.manufacturingOrder.updateMany({ where: { soId: before.id }, data: { materialSource: after.materialSource } })
     }
     if (after.brandId !== before.brandId) {
       await tx.manufacturingOrder.updateMany({ where: { soId: before.id }, data: { brandId: after.brandId } })

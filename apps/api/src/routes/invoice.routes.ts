@@ -438,7 +438,8 @@ router.get('/prepare', requirePermission(MODULE, 'create'), async (req, res) => 
   res.json({
     success: true,
     data: {
-      ownMaterial: own && { cost: own.value, billed: own.billed, toBill: own.toBill, lines: own.lines },
+      // auto: the order says whose material it is (31 Dec 2026), so the invoice adds the charge itself; still editable.
+      ownMaterial: own && { cost: own.value, markupPct: own.markupPct, charge: own.charge, billed: own.billed, toBill: own.toBill, lines: own.lines, auto: !!own.source },
       challan: {
         id: dc.id,
         dcNumber: dc.dcNumber,

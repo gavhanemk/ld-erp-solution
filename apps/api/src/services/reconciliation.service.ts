@@ -49,6 +49,8 @@ export async function orderReconciliation(db: Db, soId: string) {
       status: true,
       isJobWork: true,
       ownMaterialBilling: true,
+      materialSource: true,
+      ownMaterialMarkupPct: true,
       customerId: true,
       customer: { select: { name: true } },
       lines: { select: { totalQty: true, deliveredQty: true } },
@@ -61,7 +63,7 @@ export async function orderReconciliation(db: Db, soId: string) {
   // With its design and colour: two of the customer's fabrics may share a name.
   const itemSelect = { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } }
 
-  const [grnLines, issueLines, cmrLines, cuttings, fgLines, damaged, openOrders, jwChallans, moLines, ownLines, mrs, ownBilled] = await Promise.all([
+  const [grnLines, issueLines, cmrLines, cuttings, fgLines, damaged, openOrders, jwChallans, moLines, ownLines, mrs, ownBilled, ownSent] = await Promise.all([
     db.customerGRNLine.findMany({
       where: { grn: { soId, status: 'POSTED' } },
       select: { itemId: true, challanQty: true, receivedQty: true, rejectedQty: true, releasedQty: true, item: itemSelect },
@@ -94,6 +96,29 @@ export async function orderReconciliation(db: Db, soId: string) {
     db.materialRequisition.findMany({ where: forOrder, select: { id: true } }),
     // What of our own material its invoices have billed, as charges marked for it.
     db.salesInvoiceCharge.aggregate({ where: { ownMaterial: true, invoice: { soId, status: { not: 'CANCELLED' } } }, _sum: { amount: true } }),
+    // Our own material sent straight from the store to a job worker for it (Job Work Out, 31 Dec 2026), on challans
+    // that have left: fresh goods only (rework and onward challans carry what was counted already), with what came
+    // back unused as itself.
+    db.jobWorkChallanLine.findMany({
+      where: {
+        ownership: 'OWNED',
+        challan: {
+          cancelledAt: null,
+          status: { notIn: ['PENDING_APPROVAL', 'CANCELLED'] },
+          purpose: 'FRESH',
+          fromJobWorkerId: null,
+          order: { source: 'STORE' },
+          OR: [{ soId }, { mo: { soId } }],
+        },
+      },
+      select: {
+        itemId: true,
+        qty: true,
+        unitRate: true,
+        item: itemSelect,
+        returnLines: { where: { jobWorkReturn: { cancelledAt: null } }, select: { itemId: true, receivedQty: true, rejectedQty: true } },
+      },
+    }),
   ])
 
   const itemIds = [...new Set([...grnLines.map((l) => l.itemId), ...issueLines.map((l) => l.itemId)])]
@@ -282,17 +307,32 @@ export async function orderReconciliation(db: Db, soId: string) {
         select: { itemId: true, inQty: true, outQty: true, unitRate: true },
       })
     : []
-  const ownMaterial = ownIds
+  // Sent to a job worker: what left, less what came back unused as itself, at what it was carried at when it left.
+  const sentOut = ownSent.map((l) => {
+    const back = l.returnLines.filter((r) => r.itemId === l.itemId).reduce((s, r) => s + Number(r.receivedQty) + Number(r.rejectedQty), 0)
+    const qty = Math.max(0, Number(l.qty) - back)
+    return { itemId: l.itemId, item: l.item, qty, value: qty * Number(l.unitRate ?? 0) }
+  })
+  const ownMaterial = [...new Set([...ownIds, ...sentOut.map((l) => l.itemId)])]
     .map((itemId) => {
       const ls = ownLines.filter((l) => l.itemId === itemId)
-      const qty = round3(ls.reduce((s, l) => s + Number(l.issuedQty) - Number(l.returnedQty), 0))
-      const value = round2(ownValue.filter((r) => r.itemId === itemId).reduce((s, r) => s + (Number(r.outQty) - Number(r.inQty)) * Number(r.unitRate ?? 0), 0))
-      const it = ls[0].item
-      return { item: { id: itemId, code: it.code, name: it.name, designNo: it.designNo, color: it.color, styleId: it.styleId, uom: it.uom?.symbol ?? null }, qty, value }
+      const out = sentOut.filter((l) => l.itemId === itemId)
+      const issued = round3(ls.reduce((s, l) => s + Number(l.issuedQty) - Number(l.returnedQty), 0))
+      const sentToJobWorker = round3(out.reduce((s, l) => s + l.qty, 0))
+      const qty = round3(issued + sentToJobWorker)
+      const value = round2(
+        ownValue.filter((r) => r.itemId === itemId).reduce((s, r) => s + (Number(r.outQty) - Number(r.inQty)) * Number(r.unitRate ?? 0), 0) +
+          out.reduce((s, l) => s + l.value, 0),
+      )
+      const it = ls[0]?.item ?? out[0].item
+      return { item: { id: itemId, code: it.code, name: it.name, designNo: it.designNo, color: it.color, styleId: it.styleId, uom: it.uom?.symbol ?? null }, qty, sentToJobWorker, value }
     })
     .filter((m) => m.qty > 0.0005)
 
   const ownCost = round2(ownMaterial.reduce((s, m) => s + m.value, 0))
+  // Billed at our cost, plus the markup agreed on the order (0: at cost).
+  const markupPct = Number(so.ownMaterialMarkupPct ?? 0)
+  const ownCharge = round2(ownCost * (1 + markupPct / 100))
   const billed = round2(Number(ownBilled._sum.amount ?? 0))
   const ordered = so.lines.reduce((s, l) => s + Number(l.totalQty), 0)
   const sent = so.lines.reduce((s, l) => s + Number(l.deliveredQty), 0)
@@ -311,9 +351,15 @@ export async function orderReconciliation(db: Db, soId: string) {
       value: ownCost,
       /** IN_JOB_CHARGE: the job charge covers it. BILLED: it is billed to the customer as a charge. */
       billing: so.ownMaterialBilling,
+      /** Whose material the order is made from (null on orders from before it). */
+      source: so.materialSource,
+      /** Added to our cost when it is billed; 0 bills it at cost. */
+      markupPct,
+      /** What it bills at: our cost plus the markup. */
+      charge: ownCharge,
       billed,
-      /** At cost, what is still to bill when it is billed separately. */
-      toBill: so.ownMaterialBilling === 'BILLED' ? round2(Math.max(0, ownCost - billed)) : 0,
+      /** What is still to bill when it is billed separately: at cost plus the markup, less what invoices billed. */
+      toBill: so.ownMaterialBilling === 'BILLED' ? round2(Math.max(0, ownCharge - billed)) : 0,
     },
     pieces: {
       ordered,
