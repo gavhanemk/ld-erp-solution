@@ -49,6 +49,7 @@ async function main() {
   const { confirmSticker } = await import('../apps/api/src/services/sticker/confirm.service')
   const { createFgReceipt, createSchema: fgSchema } = await import('../apps/api/src/routes/finishedGoods.routes')
   const { receiveOf } = await import('../apps/api/src/services/jobWork/receive.service')
+  const { materialReady } = await import('../apps/api/src/services/materialReady.service')
 
   const style = await prisma.style.findUniqueOrThrow({ where: { code: 'LD-SH-2605' }, include: { sizeGroup: { include: { sizes: true } } } })
   const routing = await prisma.routing.findFirstOrThrow({ where: { code: 'RT-SH-WASH' }, select: { id: true } })
@@ -108,12 +109,34 @@ async function main() {
         let refused = ''
         await g.receiveGarments(tx, mo.id, g.receiveGarmentsSchema.parse({ orderId: 'nope', theirChallanNo: 'X1', lines: [{ moLineId: p0.rows[0].moLineId, sizeId: s1.id, receivedQty: 5 }] }), admin.id).catch((e) => (refused = codeOf(e)))
         check('…a receipt on no order of this one is refused', refused === 'NOT_FOUND', refused)
+        // The job worker's stages show its job work, as one (Part 4): nothing sent yet.
+        const figSteps = () => tx.mOStep.findMany({ where: { moId: mo.id }, select: { id: true, sequence: true, kind: true, isQcStep: true, skippedAt: true, name: true, execution: true } })
+        const theirFigures = async () => {
+          const ss = await figSteps()
+          const figs = await floor.stepFigures(tx, mo.id, ss, 100)
+          const of = (s: (typeof ss)[number]) => figs.find((f) => f.stepId === s.id)!.outside
+          return { theirs: ss.filter((s) => s.execution === 'OUTSOURCED').map(of), ours: ss.filter((s) => s.execution === 'IN_HOUSE').map(of) }
+        }
+        const f0 = await theirFigures()
+        check('the job worker’s stages, before anything goes out: not sent, none back', f0.theirs.length === 7 && f0.theirs.every((o) => o?.sent === 0 && o.back === 0 && o.pending === 0) && f0.ours.every((o) => o === null), f0)
 
         // The buttons go out on the order's Job Work Out challan (Part 3).
         const plan = await out.jobWorkOutPlan(tx, mo.id)
         const bLine = plan.lines.find((l) => l.itemId === button.id)!
         const sent = await sendOut(tx, mo.id, out.sendJobWorkOutSchema.parse({ target: 'complete', jobWorkerId: w1.id, eWayBillNo: EWAY, lines: [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 800, unscannedReason: 'No sticker on this packet' }] }), user)
         const challanId = sent.challans[0].id
+        // Their material is what went out on the order's Job Work Out, never a requisition of ours.
+        const mr = await materialReady(tx, mo.id)
+        const stageOf = (itemId: string) => mr.stages.find((s) => s.units.some((u) => u.items.some((i) => i.itemId === itemId)))
+        const unitItem = (itemId: string) => stageOf(itemId)?.units[0].items.find((i) => i.itemId === itemId)
+        check(
+          'the job worker’s stages take their material from the challans: the 800 buttons cover all 100 pieces, nothing asked of the store',
+          stageOf(button.id)?.inHouse.of === 0 && stageOf(button.id)?.units.length === 1 && stageOf(button.id)?.units[0].vendorId === w1.id && unitItem(button.id)?.covers === 100,
+          stageOf(button.id),
+        )
+        check('…the thread not sent yet covers none of them', unitItem(thread.id)?.covers === 0 && unitItem(thread.id)?.ready === 0, unitItem(thread.id))
+        const f1 = await theirFigures()
+        check('…and its stages: 100 sent with the challan, none back yet, all 100 pending', f1.theirs.every((o) => o?.sent === 100 && o.back === 0 && o.pending === 100), f1.theirs[0])
         const p1 = await g.garmentsBackPlan(tx, mo.id)
         const r1 = p1.rows.find((r) => r.sizeId === s1.id)!
         const r2 = p1.rows.find((r) => r.sizeId === s2.id)!
@@ -222,6 +245,12 @@ async function main() {
         check('the plan: the one for rework is still due — 11 of the first size, 12 can come in', r4.due === 11 && r4.canTake === 12 && r4.rework === 1 && p4.totals.atQc === 0, r4)
         const more = await g.receiveGarments(tx, mo.id, g.receiveGarmentsSchema.parse({ orderId: sent.id, theirChallanNo: `TC2-${stamp}`, lines: [{ moLineId: lineId, sizeId: s1.id, receivedQty: 11 }] }), admin.id)
         check('the rest comes in on a second receipt', more.pieces === 11 && (await g.garmentsBackPlan(tx, mo.id)).totals.due === 0)
+        const f2 = await theirFigures()
+        check(
+          'the job worker’s stages: all 100 back (rework counted once it is back), 86 accepted, 2 rejected, 1 damaged, none pending',
+          f2.theirs.every((o) => o?.sent === 100 && o.back === 100 && o.accepted === 86 && o.rejected === 2 && o.damaged === 1 && o.pending === 0),
+          f2.theirs[0],
+        )
 
         // Through our own Final QC and Packing, as garments made here.
         const [b1, b2] = done.bundles
@@ -237,6 +266,15 @@ async function main() {
         check('Packing books 40 into finished goods, as for garments made on our floor', packed === 40, await balancesOf(tx, mo.id))
         const sums = await tx.wipEntry.groupBy({ by: ['bundleId'], where: { moId: mo.id }, _sum: { qty: true } })
         check('no piece appears or vanishes', sums.every((s) => (s._sum.qty ?? 0) === (s.bundleId === b1.id ? 49 : 40)), sums)
+
+        // A wash at a second unit after Final QC (Part 6) is our floor's outside stage, not the job worker's.
+        const pkg = (await figSteps()).find((s) => s.id === PKG)!
+        await tx.mOStep.update({ where: { id: PKG }, data: { sequence: pkg.sequence + 20 } })
+        const w = await tx.mOStep.findFirstOrThrow({ where: { moId: mo.id, name: 'Washing' }, select: { operationId: true, kind: true, departmentId: true } })
+        const wash = await tx.mOStep.create({ data: { moId: mo.id, sequence: pkg.sequence + 10, ...w, name: 'Washing (outside)', execution: 'OUTSOURCED', jobWorkerId: w1.id } })
+        check('with an outside stage after Final QC, garments still land at Final QC', g.landingStage(await figSteps())?.id === FQC, (await figSteps()).map((s) => `${s.sequence}:${s.name}:${s.execution}`))
+        const washFig = (await floor.stepFigures(tx, mo.id, await figSteps(), 100)).find((f) => f.stepId === wash.id)!.outside
+        check('…and that stage shows only what our floor sent it: nothing yet', washFig?.sent === 0 && washFig.back === 0, washFig)
 
         throw ROLLBACK
       },

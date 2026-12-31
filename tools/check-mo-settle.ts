@@ -170,6 +170,12 @@ async function main() {
         const challans = await tx.jobWorkChallan.findMany({ where: { orderId }, select: { id: true, challanNumber: true, toWarehouseId: true, status: true, sentById: true } })
         check('the material goes out on the order’s challans, sent by the admin', challans.length >= 1 && challans.every((c) => c.sentById === admin.id), challans)
         const jwStore = challans[0].toWarehouseId
+        const stockOf = async (itemId: string, warehouseId: string) => {
+          const a = await tx.stockLedger.aggregate({ where: { itemId, warehouseId }, _sum: { inQty: true, outQty: true } })
+          return Number(a._sum.inQty ?? 0) - Number(a._sum.outQty ?? 0)
+        }
+        // What the job worker held before this order's challans (other orders' material, kept on the demo): left alone.
+        const held0 = { d: (await stockOf(denim.id, jwStore)) - 1420, b: (await stockOf(button.id, jwStore)) - bSent }
 
         let v = await ms.orderSettleView(tx, orderId)
         const mat = (vv: typeof v, itemId: string) => vv.materials.find((m) => m.itemId === itemId)!
@@ -242,10 +248,6 @@ async function main() {
         check('…settled again with nothing said: refused, something is left to say', refused === 'NOTHING_TO_SETTLE', refused)
 
         // The rest, by someone else who approves stock.
-        const stockOf = async (itemId: string, warehouseId: string) => {
-          const a = await tx.stockLedger.aggregate({ where: { itemId, warehouseId }, _sum: { inQty: true, outQty: true } })
-          return Number(a._sum.inQty ?? 0) - Number(a._sum.outQty ?? 0)
-        }
         const [fab0, trim0] = [await stockOf(denim.id, fabStore.id), await stockOf(button.id, trimStore.id)]
         const rest = await settle(
           [
@@ -258,9 +260,17 @@ async function main() {
         const ch2 = await tx.jobWorkChallan.findMany({ where: { orderId }, select: { status: true } })
         check('…the challans close: nothing left out', ch2.every((c) => c.status === 'CLOSED'), ch2)
         check('…50 m denim and the buttons are back in our stores', near((await stockOf(denim.id, fabStore.id)) - fab0, 50) && near((await stockOf(button.id, trimStore.id)) - trim0, bSent - 7680))
-        check('…nothing of it is left at the job worker', near(await stockOf(denim.id, jwStore), 0) && near(await stockOf(button.id, jwStore), 0), { d: await stockOf(denim.id, jwStore), b: await stockOf(button.id, jwStore) })
+        check('…nothing of it is left at the job worker', near((await stockOf(denim.id, jwStore)) - held0.d, 0) && near((await stockOf(button.id, jwStore)) - held0.b, 0), { d: await stockOf(denim.id, jwStore), b: await stockOf(button.id, jwStore), held0 })
         const lostProp = await tx.jobWorkProposal.findFirst({ where: { orderId, kind: 'LOST', status: 'OPEN' }, select: { id: true, qty: true, valuePerUnit: true } })
-        check('…the short is proposed to them at what the denim went out at', !!lostProp && near(Number(lostProp.qty), 50) && near(Number(lostProp.valuePerUnit), rate(v, denim.id)), lostProp)
+        // At what it left the job worker's floor (the hub's rule); with nothing else of theirs there, what it went out at.
+        const restIds = (await tx.jobWorkReturn.findMany({ where: { returnNumber: { in: rest.written.map((w) => w.returnNumber) } }, select: { id: true } })).map((r) => r.id)
+        const leftAt = await tx.stockLedger.findMany({ where: { referenceId: { in: restIds }, itemId: denim.id, warehouseId: jwStore, outQty: { gt: 0 } }, select: { outQty: true, unitRate: true } })
+        const leftRate = leftAt.reduce((t, r) => t + Number(r.outQty) * Number(r.unitRate ?? 0), 0) / Math.max(1e-9, leftAt.reduce((t, r) => t + Number(r.outQty), 0))
+        check(
+          '…the short is proposed to them at what the denim left their floor at (what it went out at, when they hold nothing else)',
+          !!lostProp && near(Number(lostProp.qty), 50) && Math.abs(Number(lostProp.valuePerUnit) - leftRate) < 0.01 && (Math.abs(held0.d) > 0.0005 || near(Number(lostProp.valuePerUnit), rate(v, denim.id))),
+          { lostProp, leftRate, wentOutAt: rate(v, denim.id), held0 },
+        )
         const consumedLine = await tx.jobWorkReturnLine.findFirst({ where: { jobWorkReturn: { settlement: true, challan: { orderId } }, wastedQty: { gt: 0 } }, select: { wastedQty: true, actualUseReason: true } })
         check('…the consumed carries its reason on the line', !!consumedLine && near(Number(consumedLine.wastedQty), 20.7) && consumedLine.actualUseReason === 'Shade cut-outs at the unit', consumedLine)
         v = await ms.orderSettleView(tx, orderId)

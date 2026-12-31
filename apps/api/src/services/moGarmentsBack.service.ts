@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient, StepExecution, WipBucket } from '@prisma/client'
+import type { Prisma, PrismaClient, WipBucket } from '@prisma/client'
 import { z } from 'zod'
 import { AppError } from '../middleware/errorHandler'
 import { nextDocumentNumber } from '../lib/docNumber'
@@ -11,6 +11,7 @@ import { namedReasons } from './jobWork/lossReasons'
 import { assertTheirChallanNew } from './jobWork/theirChallan'
 import { earnsCharge, orderChargeTerms, propose, recordCharge, type ChargeTerms } from './jobWork/charges.service'
 import { pieceValues } from './jobWork/moSettle.service'
+import { landingStage } from './jobWork/landing'
 
 /**
  * Garments back from an order's complete outsource (job work design Part 4, 31 Dec 2026).
@@ -35,16 +36,9 @@ type Tx = Prisma.TransactionClient
 const DONE = ['COMPLETED', 'CLOSED', 'SHORT_CLOSED']
 const pcs = (n: number) => n.toLocaleString('en-IN')
 
-/** The stage garments from outside land at: the first stage of ours after the last one done outside. */
-export function landingStage<T extends { sequence: number; execution: StepExecution; skippedAt: Date | null }>(steps: T[]): T | null {
-  const live = steps.filter((s) => !s.skippedAt).sort((a, b) => a.sequence - b.sequence)
-  let last = -1
-  live.forEach((s, i) => {
-    if (s.execution === 'OUTSOURCED') last = i
-  })
-  if (last < 0) return null
-  return live.slice(last + 1).find((s) => s.execution === 'IN_HOUSE') ?? null
-}
+// The stage garments from outside land at: the first stage of ours after the job worker's run of outside stages (a
+// stage done outside later, on our own floor, never moves it).
+export { landingStage }
 
 const whole = (what: string) => z.number({ invalid_type_error: `${what} has to be a number` }).int(`${what} is in whole pieces`).min(0, `${what} cannot be below nothing`).max(9_999_999, 'That count looks like a typo')
 

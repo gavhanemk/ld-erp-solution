@@ -23,6 +23,7 @@ import { assertMaterialForWork, checkMaterialForWork, savePending } from './mate
 import { notifyProductionManagers } from './sticker/flagPm.service'
 import { intoBundlesOf, movedInOf, bundleMovesOf } from './sizeChanges.service'
 import { bundleNoText, bundleTail } from '@ld-erp/shared'
+import { madeOutsideStages } from './jobWork/landing'
 
 /**
  * The floor: what happens to an order's pieces between cutting and packing.
@@ -2634,13 +2635,38 @@ export type Flows = { ins: FlowRow[]; outs: FlowRow[] }
  * departments' sheets, and the figures kept on the order itself.
  */
 export async function stepFigures(db: Db, moId: string, steps: FigureStep[], planned: number, moLineId?: string) {
-  const [held, flows, withCutter] = await Promise.all([
+  const [held, flows, withCutter, madeOutside] = await Promise.all([
     balancesOf(db as Tx, moId, moLineId),
     flowsOf(db as Tx, moId, moLineId),
     // Pieces a job worker still has to cut (job work Part 6): their issues on the cutting sheet not yet received.
     (db as Tx).cuttingOrder.aggregate({ where: { moId, ...(moLineId ? { moLineId } : {}), status: 'IN_PROGRESS', jobWorkOrderId: { not: null } }, _sum: { plannedPieces: true } }),
+    madeOutsideOf(db as Tx, moId, planned, moLineId),
   ])
-  return figuresFrom(steps, planned, held, flows, { cutOutside: withCutter._sum.plannedPieces ?? 0 })
+  return figuresFrom(steps, planned, held, flows, { cutOutside: withCutter._sum.plannedPieces ?? 0, madeOutside })
+}
+
+/** A complete outsource's stages, all of them the job worker's: what its Job Work Out and garments back say. */
+export type MadeOutside = { sent: number; back: number; accepted: number; rejected: number; damaged: number; pending: number }
+
+/**
+ * On a complete outsource (job work Part 4), the job worker makes the whole garment: its stages show the pieces the
+ * material went out for, once a challan has gone, and the garments back by Incoming QC — never their production,
+ * which is not ours to track. Rework sent back to them is still to come. Undefined on any other order.
+ */
+async function madeOutsideOf(db: Tx, moId: string, planned: number, moLineId?: string): Promise<MadeOutside | undefined> {
+  const mo = await db.manufacturingOrder.findUnique({ where: { id: moId }, select: { makeMode: true } })
+  if (mo?.makeMode !== 'COMPLETE_OUTSOURCE') return undefined
+  const [challans, back] = await Promise.all([
+    db.jobWorkChallan.count({ where: { status: { in: ['SENT', 'PARTLY_BACK', 'CLOSED'] }, order: { moId, moScope: 'COMPLETE', status: { not: 'CANCELLED' } } } }),
+    db.jobWorkPiecesLine.aggregate({
+      where: { moId, ...(moLineId ? { moLineId } : {}), jobWorkReturn: { cancelledAt: null } },
+      _sum: { receivedQty: true, reworkQty: true, passedQty: true, bGradeQty: true, rejectedQty: true, damagedQty: true },
+    }),
+  ])
+  const s = back._sum
+  const net = (s.receivedQty ?? 0) - (s.reworkQty ?? 0)
+  const sent = challans ? planned : 0
+  return { sent, back: net, accepted: (s.passedQty ?? 0) + (s.bGradeQty ?? 0), rejected: s.rejectedQty ?? 0, damaged: s.damagedQty ?? 0, pending: Math.max(0, sent - net) }
 }
 
 /**
@@ -2680,9 +2706,11 @@ export function figuresFrom(
   held: Array<Pick<BalanceRow, 'stepId' | 'bucket' | 'vendorId' | 'qty'>>,
   flows: Flows,
   /** Pieces issued to a job worker's cutting and not yet received (Part 6): what an outside cutting stage still has. */
-  extra: { cutOutside?: number } = {},
+  extra: { cutOutside?: number; madeOutside?: MadeOutside } = {},
 ) {
   const sorted = [...steps].sort((a, b) => a.sequence - b.sequence)
+  // A complete outsource's stages (Part 4) show its job work, as one: the job worker made the whole garment.
+  const theirs = new Set(extra.madeOutside ? madeOutsideStages(sorted).map((s) => s.id) : [])
   const inOf = (stepId: string, bucket: WipBucket, types: WipEventType[]) => sum(flows.ins.filter((r) => r.stepId === stepId && r.bucket === bucket && types.includes(r.eventType)), (r) => r.qty)
   const outOf = (stepId: string, bucket: WipBucket, types: WipEventType[]) => sum(flows.outs.filter((r) => r.stepId === stepId && r.bucket === bucket && types.includes(r.eventType)), (r) => r.qty)
   const now = (stepId: string, bucket: WipBucket, where: 'house' | 'vendor' | 'any' = 'house') =>
@@ -2774,18 +2802,20 @@ export function figuresFrom(
     // (pieces rejected at the lay are in no bundle); still to come is what the job worker has yet to cut.
     const cutAway = s.execution === 'OUTSOURCED' && s.kind === 'CUTTING'
     const back = s.execution === 'OUTSOURCED' ? (cutAway ? cut : outOf(s.id, 'WIP', ['VENDOR_RETURN']) + outOf(s.id, 'REWORK', ['VENDOR_RETURN'])) : 0
-    const outside = cutAway
-      ? { sent: cut + (extra.cutOutside ?? 0), back, accepted: back, rejected: 0, damaged: 0, pending: extra.cutOutside ?? 0 }
-      : s.execution === 'OUTSOURCED'
-        ? {
-            sent: figures.received + inOf(s.id, 'REWORK', ['DISPATCH']),
-            back,
-            accepted: Math.max(0, back - inOf(s.id, 'REJECTED', ['VENDOR_RETURN']) - inOf(s.id, 'DAMAGED', ['VENDOR_RETURN']) - inOf(s.id, 'SHORT', ['VENDOR_RETURN'])),
-            rejected: inOf(s.id, 'REJECTED', ['VENDOR_RETURN']),
-            damaged: inOf(s.id, 'DAMAGED', ['VENDOR_RETURN']),
-            pending: figures.atVendor,
-          }
-        : null
+    const outside = theirs.has(s.id)
+      ? { ...extra.madeOutside! }
+      : cutAway
+        ? { sent: cut + (extra.cutOutside ?? 0), back, accepted: back, rejected: 0, damaged: 0, pending: extra.cutOutside ?? 0 }
+        : s.execution === 'OUTSOURCED'
+          ? {
+              sent: figures.received + inOf(s.id, 'REWORK', ['DISPATCH']),
+              back,
+              accepted: Math.max(0, back - inOf(s.id, 'REJECTED', ['VENDOR_RETURN']) - inOf(s.id, 'DAMAGED', ['VENDOR_RETURN']) - inOf(s.id, 'SHORT', ['VENDOR_RETURN'])),
+              rejected: inOf(s.id, 'REJECTED', ['VENDOR_RETURN']),
+              damaged: inOf(s.id, 'DAMAGED', ['VENDOR_RETURN']),
+              pending: figures.atVendor,
+            }
+          : null
     return { stepId: s.id, state, flags, ...figures, outside }
   })
 }

@@ -200,7 +200,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
           </h1>
           {order && (
             <p className="page-subtitle">
-              {order.jobWorker.name} · {order.process?.name ?? '—'}
+              {order.jobWorker.name} · {order.moScope === 'COMPLETE' ? 'Complete outsource' : (order.process?.name ?? '—')}
             </p>
           )}
         </div>
@@ -326,7 +326,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                 {order.jobWorker.name}
               </Link>
             </Fact>
-            <Fact label="Process">{order.process?.name ?? '—'}</Fact>
+            <Fact label="Process">{order.moScope === 'COMPLETE' ? 'Complete outsource: the whole garment' : (order.process?.name ?? '—')}</Fact>
             <Fact label="Purpose">{order.mo ? `${order.mo.moNumber}${order.so ? ` · ${order.so.soNumber}` : ''}` : order.so ? `${order.so.soNumber} · ${order.so.customer}` : 'Stock'}</Fact>
             <Fact label="Due back">{order.expectedBy ? formatDate(order.expectedBy) : '—'}</Fact>
             <Fact label="Rate">
@@ -341,7 +341,14 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                 <span className="text-muted-foreground">Not shown</span>
               )}
             </Fact>
-            <Fact label="What comes back">{order.mode === 'CONVERTS' ? 'Something else made from it, by a yield' : 'The same item, one step on'}</Fact>
+            <Fact label="What comes back">
+              {/* A complete outsource's garments come back on the MO's Job work tab (Part 4); here only leftover material. */}
+              {order.moScope === 'COMPLETE'
+                ? 'Finished garments, received on the MO’s Job work tab; leftover material here'
+                : order.mode === 'CONVERTS'
+                  ? 'Something else made from it, by a yield'
+                  : 'The same item, one step on'}
+            </Fact>
             <Fact label="Process loss allowed">{qty(order.lossNormPct)}%</Fact>
             <Fact label="Inspection">{order.inspectionRequired ? 'What comes back is inspected' : 'Not inspected: received counts as passed'}</Fact>
             <Fact label="Created">
