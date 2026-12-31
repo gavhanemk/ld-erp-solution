@@ -2,14 +2,14 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
-import type { AuthRequest } from '../middleware/auth'
+import { isAdmin, userCan, type AuthRequest } from '../middleware/auth'
 import { dryRun } from '../lib/dryRun'
 import { ITEM_SHADE } from '../lib/fabric'
 import { lockRowNoKey } from '../lib/lockRow'
 import { createJobWorkChallan, rollsOnChallans } from '../routes/inventory.routes'
 import { createJobWorkChallanSchema } from '../schemas/inventory.schemas'
 import { cleanEWayNo, eWayFor } from './jobWork/eway'
-import { createOrder } from './jobWork/order.service'
+import { createOrder, releaseOrder } from './jobWork/order.service'
 import { materialPlan } from './manufacturing.service'
 import { plannedRoute, type MoRouteStage } from './moJobWork.service'
 import { assertNotCancelling } from './orderCancel.service'
@@ -479,7 +479,17 @@ export const sendJobWorkOutSchema = z.object({
   target: z.string().min(1, 'Pick what goes out'),
   jobWorkerId: z.string({ required_error: 'Pick the job worker' }).min(1, 'Pick the job worker'),
   stickers: z
-    .array(z.object({ packageId: z.string().min(1), lineId: z.string().min(1), qty: z.number().positive('A sticker sends more than nothing'), fifoReason: optText(200) }))
+    .array(
+      z.object({
+        packageId: z.string().min(1),
+        lineId: z.string().min(1),
+        qty: z.number().positive('A sticker sends more than nothing'),
+        fifoReason: optText(200),
+        /** Added without scanning (picked off the screen by hand), and why: the issue window's own rule. */
+        unscanned: z.boolean().optional(),
+        unscannedReason: optText(200),
+      }),
+    )
     .max(500)
     .default([]),
   lines: z.array(z.object({ lineId: z.string().min(1), warehouseId: z.string().min(1), issueQty: z.number().positive('A quantity is more than nothing') })).max(200).default([]),
@@ -501,50 +511,95 @@ export const sendJobWorkOutSchema = z.object({
 })
 export type SendJobWorkOut = z.infer<typeof sendJobWorkOutSchema>
 
-/**
- * The order's job work order for a target and job worker: the open one, with a line added for any material it does
- * not have yet; else one made now — released, for this order's pieces, at the order's rate, every receipt held for
- * QC, no loss norm on top of the BOM's waste (decision 14).
- */
-async function orderFor(tx: Prisma.TransactionClient, mo: Awaited<ReturnType<typeof moFor>>, target: JobWorkOutTarget, jobWorkerId: string, lines: OutLine[], userId: string) {
-  const open = await tx.jobWorkOrder.findFirst({
-    where: { ...ordersOf(mo.id, target), vendorId: jobWorkerId, status: { in: ['RELEASED', 'IN_PROGRESS', 'OPEN'] } },
+/** Approved: goods go out on it. A draft is a request still waiting for approval (31 Dec 2026, the owner). */
+const APPROVED = ['RELEASED', 'IN_PROGRESS', 'OPEN'] as const
+/** What the request asks of a material: what the order needs, less what its requisitions already ask for. */
+const needOf = (l: OutLine) => round3(Math.max(0, l.required - l.onRequisitions))
+
+/** The open request for a target and job worker — approved first, else one waiting — with its lines. */
+const openRequest = (tx: Prisma.TransactionClient, moId: string, target: JobWorkOutTarget, jobWorkerId: string) =>
+  tx.jobWorkOrder.findMany({
+    where: { ...ordersOf(moId, target), vendorId: jobWorkerId, status: { in: [...APPROVED, 'DRAFT'] } },
     orderBy: { createdAt: 'desc' },
-    select: { id: true, lines: { select: { id: true, lineNo: true, inputItemId: true, ownership: true, ownerCustomerId: true, plannedQty: true } } },
-  })
-  if (open) {
-    let no = Math.max(0, ...open.lines.map((l) => l.lineNo))
-    for (const l of lines) {
-      const have = open.lines.find((x) => keyOf(x.inputItemId, x.ownership, x.ownerCustomerId) === l.key)
-      const planned = Math.max(l.required, 0.001)
-      if (have) {
-        if (Number(have.plannedQty) + 1e-9 < l.required) await tx.jobWorkOrderLine.update({ where: { id: have.id }, data: { plannedQty: l.required, expectedOutputQty: l.required } })
-        continue
-      }
-      await tx.jobWorkOrderLine.create({
-        data: { orderId: open.id, lineNo: ++no, inputItemId: l.itemId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, plannedQty: planned, outputItemId: l.itemId, yieldPerInput: 1, expectedOutputQty: planned },
-      })
+    select: { id: true, orderNumber: true, status: true, lines: { select: { id: true, lineNo: true, inputItemId: true, ownership: true, ownerCustomerId: true, plannedQty: true } } },
+  }).then((all) => all.find((o) => (APPROVED as readonly string[]).includes(o.status)) ?? all[0] ?? null)
+
+/** A request's lines brought up to what is needed now: a material it lacks added, one needing more raised. */
+async function topUp(tx: Prisma.TransactionClient, order: NonNullable<Awaited<ReturnType<typeof openRequest>>>, lines: OutLine[]) {
+  let no = Math.max(0, ...order.lines.map((l) => l.lineNo))
+  for (const l of lines) {
+    const need = needOf(l)
+    const have = order.lines.find((x) => keyOf(x.inputItemId, x.ownership, x.ownerCustomerId) === l.key)
+    if (have) {
+      if (Number(have.plannedQty) + 1e-9 < need) await tx.jobWorkOrderLine.update({ where: { id: have.id }, data: { plannedQty: need, expectedOutputQty: need } })
+      continue
     }
-    return open.id
+    if (need <= 0) continue
+    await tx.jobWorkOrderLine.create({
+      data: { orderId: order.id, lineNo: ++no, inputItemId: l.itemId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, plannedQty: need, outputItemId: l.itemId, yieldPerInput: 1, expectedOutputQty: need },
+    })
   }
+}
+
+/** The approved request a send goes on (31 Dec 2026, the owner: the MO asks, the store approves, then sends). */
+async function approvedOrderFor(tx: Prisma.TransactionClient, mo: Awaited<ReturnType<typeof moFor>>, target: JobWorkOutTarget, jobWorkerId: string, lines: OutLine[]) {
+  const found = await openRequest(tx, mo.id, target, jobWorkerId)
+  if (!found) {
+    throw new AppError(`Nothing is requested for ${target.process} of ${mo.moNumber} to this job worker. Raise the Job Work Out request on the order's Job work tab first.`, 409, 'NOT_REQUESTED')
+  }
+  if (found.status === 'DRAFT') throw new AppError(`${found.orderNumber} waits for approval. Approve it first, then send.`, 409, 'NOT_APPROVED')
+  await topUp(tx, found, lines)
+  return found.id
+}
+
+export const requestJobWorkOutSchema = z.object({
+  target: z.string().min(1, 'Pick what goes out'),
+  jobWorkerId: z.string({ required_error: 'Pick the job worker' }).min(1, 'Pick the job worker'),
+  notes: optText(1000),
+  requestId: z.string().optional(),
+})
+
+/**
+ * The MO's Job Work Out request (31 Dec 2026, the owner: "From the MO, generate a Job Work Out request for the materials
+ * that need to be sent … review and approve the request, scan materials and process the Send Out"): the order's job
+ * work order for this process and job worker, as a draft — for this order's pieces, at the order's rate, every receipt
+ * held for QC, no loss norm on top of the BOM's waste (decision 14). Asked again, the open one is brought up to date.
+ */
+export async function requestJobWorkOut(tx: Prisma.TransactionClient, moId: string, body: z.infer<typeof requestJobWorkOutSchema>, user: NonNullable<User>) {
+  await lockRowNoKey(tx, 'manufacturingOrder', moId)
+  const mo = await moFor(tx, moId)
+  if (mo.status === 'DRAFT') throw new AppError(`Release ${mo.moNumber} before sending anything out for it.`, 409, 'NOT_RELEASED')
+  if (mo.status === 'CLOSED' || mo.status === 'COMPLETED') throw new AppError(`${mo.moNumber} is ${mo.status.toLowerCase()}, so nothing more goes out for it.`, 409, 'NOT_OPEN')
+  await assertNotCancelling(tx, mo.soId, 'nothing more goes out for it')
+  const { target, lines } = await jobWorkOutPlan(tx, moId, body.target)
+  if (!target) throw new AppError(`Nothing of ${mo.moNumber} is done outside.`, 409, 'NOT_OUTSIDE')
+  const worker = await tx.supplier.findUnique({ where: { id: body.jobWorkerId }, select: { isActive: true, isJobWorker: true } })
+  if (!worker?.isActive || !worker.isJobWorker) throw new AppError('Pick an active job worker.', 400, 'BAD_JOB_WORKER')
+  const open = await openRequest(tx, mo.id, target, body.jobWorkerId)
+  if (open) {
+    await topUp(tx, open, lines)
+    return { id: open.id, orderNumber: open.orderNumber, status: open.status, isNew: false }
+  }
+  const asked = lines.filter((l) => l.owed > 0 && needOf(l) > 0)
+  if (!asked.length) throw new AppError(`Everything for ${target.process} of ${mo.moNumber} has gone out already, or is on a requisition.`, 409, 'NOTHING_OWED')
   const made = await createOrder(
     tx,
     {
-      jobWorkerId,
+      jobWorkerId: body.jobWorkerId,
       operationId: target.operationId,
       moId: mo.id,
       soId: mo.soId,
       mode: 'SAME_ITEM',
       lossNormPct: 0,
       inspectionRequired: true,
-      notes: `${target.process} for ${mo.moNumber}, made with its Job Work Out`,
-      release: true,
-      lines: lines.map((l) => ({ inputItemId: l.itemId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, plannedQty: Math.max(l.required, 0.001) })),
+      notes: body.notes?.trim() || `${target.process} for ${mo.moNumber}, requested from its Job work tab`,
+      release: false,
+      lines: asked.map((l) => ({ inputItemId: l.itemId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, plannedQty: needOf(l) })),
     },
-    userId,
+    user.id,
     { fromMoPlan: true },
   )
-  const rate = target.rate != null && target.rate > 0 && (jobWorkerId === target.jobWorker?.id || !target.jobWorker) ? target.rate : null
+  const rate = target.rate != null && target.rate > 0 && (body.jobWorkerId === target.jobWorker?.id || !target.jobWorker) ? target.rate : null
   await tx.jobWorkOrder.update({
     where: { id: made.id },
     data: {
@@ -554,7 +609,22 @@ async function orderFor(tx: Prisma.TransactionClient, mo: Awaited<ReturnType<typ
       ...(rate != null ? { rate, rateBasis: 'PER_PIECE', rateCardId: null, rateSource: `${mo.moNumber}'s job work rate, ₹${rate} a piece` } : {}),
     },
   })
-  return made.id
+  const order = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: made.id }, select: { id: true, orderNumber: true, status: true } })
+  return { ...order, isNew: true }
+}
+
+/**
+ * Approve a Job Work Out request (the requisition's rule, docs/04-business-rules.md section 7): Inventory's approve right,
+ * and nobody signs off their own request, except the Admin. Then it is released: goods can go out on it.
+ */
+export async function approveJobWorkOutRequest(tx: Prisma.TransactionClient, orderId: string, user: NonNullable<User>) {
+  const o = await tx.jobWorkOrder.findUnique({ where: { id: orderId }, select: { orderNumber: true, moScope: true, createdById: true } })
+  if (!o) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
+  if (o.moScope) {
+    if (!userCan(user, 'inventory', 'approve')) throw new AppError(`Approving ${o.orderNumber} needs Inventory's approve right.`, 403, 'FORBIDDEN')
+    if (o.createdById === user.id && !(user.superAdmin || isAdmin(user))) throw new AppError('You raised this request, so somebody else has to approve it.', 403, 'SELF_APPROVAL')
+  }
+  return releaseOrder(tx, orderId, user.id)
 }
 
 /**
@@ -585,14 +655,20 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
   for (const t of body.lines) {
     if (bySticker.has(t.lineId)) throw new AppError(`${names.get(t.lineId)} goes by its stickers: scan or pick them.`, 400, 'SCAN_STICKERS')
   }
+  // Added without scanning: allowed for every item; one sent by scanning each sticker says why (the issue's own rule).
+  for (const s of body.stickers) {
+    if (s.unscanned && !(s.unscannedReason ?? '').trim() && bySticker.has(s.lineId)) {
+      throw new AppError(`${names.get(s.lineId)} goes by scanning its stickers: say why it is added without scanning.`, 400, 'NO_SCAN_REASON')
+    }
+  }
 
   // What goes, store by store and material by material: its stickers, and what goes with no sticker.
-  type Going = { rolls: Array<{ packageId: string; qty: number }>; loose: number; reasons: string[] }
+  type Going = { rolls: Array<{ packageId: string; qty: number }>; loose: number; reasons: string[]; unscanned: string[] }
   const byStore = new Map<string, Map<string, Going>>()
   const goingOf = (storeId: string, lineId: string) => {
     const store = byStore.get(storeId) ?? new Map<string, Going>()
     byStore.set(storeId, store)
-    const g = store.get(lineId) ?? { rolls: [], loose: 0, reasons: [] }
+    const g = store.get(lineId) ?? { rolls: [], loose: 0, reasons: [], unscanned: [] }
     store.set(lineId, g)
     return g
   }
@@ -612,6 +688,7 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
     const g = goingOf(pkg.warehouseId, s.lineId)
     g.rolls.push({ packageId: pkg.id, qty: s.qty })
     if (s.fifoReason?.trim()) g.reasons.push(s.fifoReason.trim())
+    if (s.unscanned) g.unscanned.push(`${pkg.code}${s.unscannedReason?.trim() ? ` (${s.unscannedReason.trim()})` : ''}`)
     add(s.lineId, s.qty)
   }
   // Typed: an item with stickers takes them oldest first, each through the same rules; the rest goes with no sticker.
@@ -687,7 +764,7 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
     }
   }
 
-  const orderId = await orderFor(tx, mo, target, body.jobWorkerId, lines.filter((l) => l.required > 0 || total.has(l.key)), user.id)
+  const orderId = await approvedOrderFor(tx, mo, target, body.jobWorkerId, lines.filter((l) => needOf(l) > 0 || total.has(l.key)))
   const eWayOf = (storeId: string) => body.eWayBills.find((w) => w.warehouseId === storeId)
   const challans = []
   for (const [fromWarehouseId, going] of byStore) {
@@ -697,6 +774,9 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
       return { itemId: l.itemId, qty: round3(g.rolls.reduce((t, r) => t + r.qty, 0) + g.loose), ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, rolls: g.rolls.length ? g.rolls : undefined, loose: g.loose }
     })
     const reasons = [...new Set([...going.values()].flatMap((g) => g.reasons))]
+    // Sent without scanning, and why: kept on the challan's note, as the issue keeps it on the sticker's move.
+    const unscanned = [...going.values()].flatMap((g) => g.unscanned)
+    const note = [body.notes?.trim(), unscanned.length ? `Sent without scanning: ${unscanned.join(', ')}` : null].filter(Boolean).join(' · ').slice(0, 1000) || null
     // The challan's form asks its rolls to add up to the line; here a line may carry stock with no sticker beside them.
     const parsed = createJobWorkChallanSchema.parse({
       jobWorkerId: body.jobWorkerId,
@@ -713,7 +793,7 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
       lrDate: body.lrDate ?? null,
       eWayBillNo: eWayOf(fromWarehouseId)?.eWayBillNo || body.eWayBillNo || null,
       eWayBillDate: eWayOf(fromWarehouseId)?.eWayBillDate ?? body.eWayBillDate ?? null,
-      notes: body.notes ?? null,
+      notes: note,
       lines: challanLines.map(({ loose, ...x }) => (loose > 0.0005 ? { ...x, rolls: undefined } : x)),
     })
     const data = { ...parsed, lines: parsed.lines.map((x, i) => ({ ...x, rolls: challanLines[i].rolls })) }
@@ -740,7 +820,7 @@ export async function previewJobWorkOut(moId: string, body: SendJobWorkOut, user
   return rolledBack(on, async (tx) => {
     const mo = await moFor(tx, moId)
     const { target } = await jobWorkOutPlan(tx, moId, body.target)
-    const before = target ? await tx.jobWorkOrder.findFirst({ where: { ...ordersOf(moId, target), vendorId: body.jobWorkerId, status: { in: ['RELEASED', 'IN_PROGRESS', 'OPEN'] } }, select: { orderNumber: true } }) : null
+    const before = target ? await tx.jobWorkOrder.findFirst({ where: { ...ordersOf(moId, target), vendorId: body.jobWorkerId, status: { in: [...APPROVED] } }, select: { orderNumber: true } }) : null
     const typed = new Set(body.eWayBills.filter((w) => cleanEWayNo(w.eWayBillNo)).map((w) => w.warehouseId))
     const sent = await sendJobWorkOut(tx, moId, { ...body, eWayBillNo: cleanEWayNo(body.eWayBillNo) || NOT_TYPED_YET }, user)
     const challans = []

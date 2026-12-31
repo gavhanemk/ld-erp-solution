@@ -32,6 +32,15 @@ async function main() {
   const { createMo, createMoSchema } = await import('../apps/api/src/routes/production.routes')
   const { applyRouting } = await import('../apps/api/src/services/route.service')
   const out = await import('../apps/api/src/services/moJobWorkOut.service')
+  // A send goes on an approved request (31 Dec 2026, the owner): asked for and approved first, as the screens do.
+  const sendOut = async (...[tx, moId, body, u]: Parameters<typeof out.sendJobWorkOut>) => {
+    const asked = await out.requestJobWorkOut(tx, moId, { target: body.target, jobWorkerId: body.jobWorkerId }, u).catch((e) => {
+      if (codeOf(e) === 'NOTHING_OWED') return null
+      throw e
+    })
+    if (asked?.status === 'DRAFT') await out.approveJobWorkOutRequest(tx, asked.id, u)
+    return out.sendJobWorkOut(tx, moId, body, u)
+  }
   const rcv = await import('../apps/api/src/services/jobWork/receive.service')
 
   const style = await prisma.style.findUniqueOrThrow({ where: { code: 'LD-SH-2605' }, include: { sizeGroup: { include: { sizes: true } } } })
@@ -86,7 +95,7 @@ async function main() {
         await applyRouting(tx, mo.id, routing.id)
         const plan = await out.jobWorkOutPlan(tx, mo.id)
         const bLine = plan.lines.find((l) => l.itemId === button.id)!
-        const sent = await out.sendJobWorkOut(tx, mo.id, out.sendJobWorkOutSchema.parse({ target: 'complete', jobWorkerId: w1.id, eWayBillNo: EWAY, lines: [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 800 }] }), user)
+        const sent = await sendOut(tx, mo.id, out.sendJobWorkOutSchema.parse({ target: 'complete', jobWorkerId: w1.id, eWayBillNo: EWAY, lines: [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 800 }] }), user)
         const orderLine = await tx.jobWorkOrderLine.findFirstOrThrow({ where: { orderId: sent.id, inputItemId: button.id }, select: { id: true } })
 
         // Receive back offers the item's packs.

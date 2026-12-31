@@ -145,6 +145,8 @@ export function shapeOrder(o: LoadedOrder, seesMoney: boolean, sent: Map<string,
     process: o.operation,
     mode: o.mode,
     mo: o.mo,
+    /** Made from an MO's Job Work Out request (Part 3): one outside process, or the complete outsource. */
+    moScope: o.moScope,
     step: o.step,
     /** The floor's own (R58): its actions are on the MO stage's sheet, on the Production Floor. */
     floorLink:

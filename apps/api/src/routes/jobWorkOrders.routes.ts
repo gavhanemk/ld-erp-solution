@@ -24,12 +24,12 @@ import {
   loadOrder,
   orderInclude,
   rateFor,
-  releaseOrder,
   sentByLine,
   shapeOrder,
   STATUS_WORDS,
   type LoadedOrder,
 } from '../services/jobWork/order.service'
+import { approveJobWorkOutRequest } from '../services/moJobWorkOut.service'
 import {
   acceptAsBGrade,
   closeOrder,
@@ -714,7 +714,8 @@ router.patch('/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest,
 
 /** POST /:id/release */
 router.post('/:id/release', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
-  const after = await run((tx) => releaseOrder(tx, req.params.id, req.user!.id))
+  // An MO's Job Work Out request is approved by the requisition's rule (31 Dec 2026); the hub's own order is released.
+  const after = await run((tx) => approveJobWorkOutRequest(tx, req.params.id, req.user!))
   await writeAuditLog(req, { module: MODULE, action: 'APPROVE', entityType: 'JobWorkOrder', entityId: after.id, after: { status: after.status, releasedAt: after.releasedAt } })
   const order = await shaped(after, req)
   res.json({

@@ -25,7 +25,23 @@ import { breakupOf, cancelCutting, createCutting, cuttingPrep, cuttingSchema, cu
 import { applyRouting, routingProblem, stylesOfMo } from '../services/route.service'
 import { applyMakePlan, assertHowMadeOpen, assertJobWorkers, bomJobWorkPlan, howMadeBlock, moJobWorkPlan, readAgainstRoute, setOutsideProcesses } from '../services/moHowMade.service'
 import { moJobWork } from '../services/moJobWork.service'
-import { checkSendSticker, checkSendStickerSchema, checkSendStickersInOrder, checkSendStickersSchema, jobWorkOutPlan, jobWorkOutSent, outsideKey, outsideMaterials, outsideSent, previewJobWorkOut, sendJobWorkOut, sendJobWorkOutSchema, sentKey } from '../services/moJobWorkOut.service'
+import {
+  checkSendSticker,
+  checkSendStickerSchema,
+  checkSendStickersInOrder,
+  checkSendStickersSchema,
+  jobWorkOutPlan,
+  jobWorkOutSent,
+  outsideKey,
+  outsideMaterials,
+  outsideSent,
+  previewJobWorkOut,
+  requestJobWorkOut,
+  requestJobWorkOutSchema,
+  sendJobWorkOut,
+  sendJobWorkOutSchema,
+  sentKey,
+} from '../services/moJobWorkOut.service'
 import { bomLabourPerPiece, routeForBom, routeForMo, routeForStyles, type RoutePreview } from '../services/moRoutePreview.service'
 import { garmentsBackPlan, inspectGarments, inspectGarmentsSchema, receiveGarments, receiveGarmentsSchema } from '../services/moGarmentsBack.service'
 import { lossReasonsFor } from '../services/jobWork/lossReasons'
@@ -937,6 +953,35 @@ router.post('/orders/:id/job-work-out/check-sticker', requirePermission('invento
 
 router.post('/orders/:id/job-work-out/check-stickers', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
   res.json({ success: true, data: await checkSendStickersInOrder(req.params.id, checkSendStickersSchema.parse(req.body), req.user) })
+})
+
+/*
+ * The Job Work Out request (31 Dec 2026, the owner: the requisition's way): the MO asks for its outside process's
+ * materials to go; the store approves it in Inventory → Job Work Out, then sends it in one lot or several. Asked by
+ * production or the store; asked again, the open request is brought up to date.
+ */
+router.post('/orders/:id/job-work-out/request', requireAnyPermission([[MODULE, 'create'], ['inventory', 'create']]), async (req: AuthRequest, res) => {
+  const body = requestJobWorkOutSchema.parse(req.body)
+  const load = async (id: string) => {
+    const o = await prisma.jobWorkOrder.findUniqueOrThrow({ where: { id }, select: { id: true, orderNumber: true, status: true } })
+    return { ...o, isNew: false }
+  }
+  const { doc, repeat } = await createOnce({
+    requestId: requestIdOf(req.body),
+    kind: 'MO_JOB_WORK_OUT_REQUEST',
+    userId: req.user!.id,
+    make: (tx) => requestJobWorkOut(tx, req.params.id, body, req.user!),
+    load,
+  })
+  if (!repeat) await writeAuditLog(req, { module: 'inventory', action: doc.isNew ? 'CREATE' : 'UPDATE', entityType: 'JobWorkOrder', entityId: doc.id, after: { ...doc, moId: req.params.id, target: body.target } })
+  res.status(doc.isNew ? 201 : 200).json({
+    success: true,
+    message:
+      doc.status === 'DRAFT'
+        ? `${doc.orderNumber} ${doc.isNew ? 'requested' : 'brought up to date'}: it waits for approval in Inventory → Job Work Out.`
+        : `${doc.orderNumber} is approved already and brought up to date: send it from Inventory → Job Work Out.`,
+    data: doc,
+  })
 })
 
 // Check challan: the send run and rolled back, to show what each challan will carry. Nothing is saved.

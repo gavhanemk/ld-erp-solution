@@ -31,6 +31,15 @@ async function main() {
   const { createMo, createMoSchema } = await import('../apps/api/src/routes/production.routes')
   const { applyRouting } = await import('../apps/api/src/services/route.service')
   const out = await import('../apps/api/src/services/moJobWorkOut.service')
+  // A send goes on an approved request (31 Dec 2026, the owner): asked for and approved first, as the screens do.
+  const sendOut = async (...[tx, moId, body, u]: Parameters<typeof out.sendJobWorkOut>) => {
+    const asked = await out.requestJobWorkOut(tx, moId, { target: body.target, jobWorkerId: body.jobWorkerId }, u).catch((e) => {
+      if (codeOf(e) === 'NOTHING_OWED') return null
+      throw e
+    })
+    if (asked?.status === 'DRAFT') await out.approveJobWorkOutRequest(tx, asked.id, u)
+    return out.sendJobWorkOut(tx, moId, body, u)
+  }
   const g = await import('../apps/api/src/services/moGarmentsBack.service')
   const { moJobWork } = await import('../apps/api/src/services/moJobWork.service')
   const { cancelJobWorkReturn } = await import('../apps/api/src/routes/inventory.routes')
@@ -103,7 +112,7 @@ async function main() {
         // The buttons go out on the order's Job Work Out challan (Part 3).
         const plan = await out.jobWorkOutPlan(tx, mo.id)
         const bLine = plan.lines.find((l) => l.itemId === button.id)!
-        const sent = await out.sendJobWorkOut(tx, mo.id, out.sendJobWorkOutSchema.parse({ target: 'complete', jobWorkerId: w1.id, eWayBillNo: EWAY, lines: [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 800 }] }), user)
+        const sent = await sendOut(tx, mo.id, out.sendJobWorkOutSchema.parse({ target: 'complete', jobWorkerId: w1.id, eWayBillNo: EWAY, lines: [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 800 }] }), user)
         const challanId = sent.challans[0].id
         const p1 = await g.garmentsBackPlan(tx, mo.id)
         const r1 = p1.rows.find((r) => r.sizeId === s1.id)!

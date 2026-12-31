@@ -32,6 +32,15 @@ async function main() {
   const { createMo, createMoSchema, raiseRequisitions } = await import('../apps/api/src/routes/production.routes')
   const { applyRouting } = await import('../apps/api/src/services/route.service')
   const out = await import('../apps/api/src/services/moJobWorkOut.service')
+  // A send goes on an approved request (31 Dec 2026, the owner): asked for and approved first, as the screens do.
+  const sendOut = async (...[tx, moId, body, u]: Parameters<typeof out.sendJobWorkOut>) => {
+    const asked = await out.requestJobWorkOut(tx, moId, { target: body.target, jobWorkerId: body.jobWorkerId }, u).catch((e) => {
+      if (codeOf(e) === 'NOTHING_OWED') return null
+      throw e
+    })
+    if (asked?.status === 'DRAFT') await out.approveJobWorkOutRequest(tx, asked.id, u)
+    return out.sendJobWorkOut(tx, moId, body, u)
+  }
   const { createJobWorkChallan } = await import('../apps/api/src/routes/inventory.routes')
   const { createJobWorkChallanSchema } = await import('../apps/api/src/schemas/inventory.schemas')
   const { createOrder, createJobWorkOrderSchema } = await import('../apps/api/src/services/jobWork/order.service')
@@ -106,13 +115,13 @@ async function main() {
 
         refused = ''
         const lineA = pA.lines[0].key
-        await out.sendJobWorkOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, lines: [{ lineId: lineA, warehouseId: trimStore.id, issueQty: 900 }] }), user).catch((e) => (refused = codeOf(e)))
+        await sendOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, lines: [{ lineId: lineA, warehouseId: trimStore.id, issueQty: 900 }] }), user).catch((e) => (refused = codeOf(e)))
         check('sending more than the order needs is refused', refused === 'MORE_THAN_NEEDED', refused)
         refused = ''
-        await out.sendJobWorkOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, lines: [] }), user).catch((e) => (refused = codeOf(e)))
+        await sendOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, lines: [] }), user).catch((e) => (refused = codeOf(e)))
         check('…and sending nothing', refused === 'NOTHING_TO_SEND', refused)
 
-        const sentA = await out.sendJobWorkOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, eWayBillNo: EWAY, lines: [{ lineId: lineA, warehouseId: trimStore.id, issueQty: 500 }] }), user)
+        const sentA = await sendOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, eWayBillNo: EWAY, lines: [{ lineId: lineA, warehouseId: trimStore.id, issueQty: 500 }] }), user)
         check('500 buttons sent: one challan from the trims store', sentA.challans.length === 1 && sentA.challans[0].lines === 1, sentA.challans)
         const orderA = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: sentA.id }, select: { moId: true, vendorId: true, operationId: true, moScope: true, mode: true, inspectionRequired: true, lossNormPct: true, rate: true, rateBasis: true, plannedQty: true, status: true, source: true } })
         check('…on a job work order for this order, Kaj Button, w2', orderA.moId === moA.id && orderA.vendorId === w2.id && orderA.operationId === kaj.id && orderA.moScope === 'PROCESS', orderA)
@@ -123,10 +132,10 @@ async function main() {
         const pA2 = await out.jobWorkOutPlan(tx, moA.id)
         check('the window now reads 500 sent, 300 still to send', pA2.lines[0].sent === 500 && pA2.lines[0].owed === 300, pA2.lines)
         check('the floor counts the order’s materials as gone out', await out.jobWorkOutSent(tx, moA.id))
-        const sentA2 = await out.sendJobWorkOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, eWayBillNo: EWAY, lines: [{ lineId: lineA, warehouseId: trimStore.id, issueQty: 300 }] }), user)
+        const sentA2 = await sendOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, eWayBillNo: EWAY, lines: [{ lineId: lineA, warehouseId: trimStore.id, issueQty: 300 }] }), user)
         check('the rest goes on the same job work order', sentA2.id === sentA.id && (await tx.jobWorkOrder.count({ where: { moId: moA.id } })) === 1, { a: sentA.id, b: sentA2.id })
         refused = ''
-        await out.sendJobWorkOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, lines: [{ lineId: lineA, warehouseId: trimStore.id, issueQty: 1 }] }), user).catch((e) => (refused = codeOf(e)))
+        await sendOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, lines: [{ lineId: lineA, warehouseId: trimStore.id, issueQty: 1 }] }), user).catch((e) => (refused = codeOf(e)))
         check('…and once all of it has gone, nothing more goes', refused === 'MORE_THAN_NEEDED', refused)
 
         // ── Complete outsource to w1 at ₹120, stages not loaded yet ──
@@ -138,7 +147,7 @@ async function main() {
         const itemsB = new Set(pB0.lines.map((l) => l.itemId))
         check('…it sends denim, buttons and thread, not the poly bag packed here', itemsB.size === 3 && itemsB.has(denim.id) && itemsB.has(button.id) && itemsB.has(thread.id) && !itemsB.has(polybag.id), pB0.lines)
         refused = ''
-        await out.sendJobWorkOut(tx, moB.id, out.sendJobWorkOutSchema.parse({ target: 'complete', jobWorkerId: w1.id, lines: [{ lineId: pB0.lines.find((l) => l.itemId === thread.id)!.key, warehouseId: trimStore.id, issueQty: 1 }] }), user).catch((e) => (refused = codeOf(e)))
+        await sendOut(tx, moB.id, out.sendJobWorkOutSchema.parse({ target: 'complete', jobWorkerId: w1.id, lines: [{ lineId: pB0.lines.find((l) => l.itemId === thread.id)!.key, warehouseId: trimStore.id, issueQty: 1 }] }), user).catch((e) => (refused = codeOf(e)))
         check('a draft order sends nothing', refused === 'NOT_RELEASED', refused)
         await release(moB.id)
 
@@ -197,7 +206,7 @@ async function main() {
         check('“pick for me”: the roll on another challan passed over, then oldest first, 60 then 90', many.length === 2 && many.every((c) => c.ok) && many[0].packageId === older.id && many[0].qty === 60 && many[1].qty === 90, many)
 
         refused = ''
-        await out.sendJobWorkOut(tx, moB.id, out.sendJobWorkOutSchema.parse({ target: 'complete', jobWorkerId: w1.id, lines: [{ lineId: dLine.key, warehouseId: fabricStore.id, issueQty: 150 }] }), user).catch((e) => (refused = codeOf(e)))
+        await sendOut(tx, moB.id, out.sendJobWorkOutSchema.parse({ target: 'complete', jobWorkerId: w1.id, lines: [{ lineId: dLine.key, warehouseId: fabricStore.id, issueQty: 150 }] }), user).catch((e) => (refused = codeOf(e)))
         check('denim typed by quantity is refused: scan its rolls', refused === 'SCAN_STICKERS', refused)
 
         const bodyB = {
@@ -211,11 +220,11 @@ async function main() {
         }
         const pv = await out.previewJobWorkOut(moB.id, out.sendJobWorkOutSchema.parse(bodyB), user, tx)
         const pvFab = pv.challans.find((c) => c.warehouseId === fabricStore.id)
-        check('Check challan: two challans shown, one a store, a new job work order', pv.challans.length === 2 && !!pvFab && pv.order.isNew, pv)
+        check('Check challan: two challans shown, one a store, on the approved request', pv.challans.length === 2 && !!pvFab && !pv.order.isNew && !!pv.order.number, pv)
         check('…the denim on two stickers, 150 in all', pvFab?.lines.length === 1 && pvFab.lines[0].qty === 150 && pvFab.lines[0].stickers === 2, pvFab?.lines)
         check('…each says whether its e-way bill is needed (within the state, under ₹1 lakh: not)', pv.challans.every((c) => !c.eWay.required && /within the state/.test(c.eWay.reason) && !c.eWay.typed), pv.challans.map((c) => c.eWay))
         check('…and nothing was saved', (await tx.jobWorkChallan.count({ where: { moId: moB.id } })) === 0 && (await tx.stockPackage.findUniqueOrThrow({ where: { id: older.id }, select: { warehouseId: true } })).warehouseId === fabricStore.id)
-        const sentB = await out.sendJobWorkOut(
+        const sentB = await sendOut(
           tx,
           moB.id,
           out.sendJobWorkOutSchema.parse({
@@ -262,7 +271,7 @@ async function main() {
         check('the hub’s 100 count as sent, the requisition’s 300 as asked: 400 still to send of 800', !!eLine && eLine.sent === 100 && eLine.onRequisitions === 300 && eLine.owed === 400, pE.lines)
         check('…and the window shows 400 already gone', pE.view?.lines.find((l) => l.id === eLine?.key)?.issuedQty === 400, pE.view?.lines)
         refused = ''
-        await out.sendJobWorkOut(tx, moE.id, out.sendJobWorkOutSchema.parse({ target: pE.target!.key, jobWorkerId: w2.id, eWayBillNo: EWAY, lines: [{ lineId: eLine!.key, warehouseId: trimStore.id, issueQty: 401 }] }), user).catch((e) => (refused = codeOf(e)))
+        await sendOut(tx, moE.id, out.sendJobWorkOutSchema.parse({ target: pE.target!.key, jobWorkerId: w2.id, eWayBillNo: EWAY, lines: [{ lineId: eLine!.key, warehouseId: trimStore.id, issueQty: 401 }] }), user).catch((e) => (refused = codeOf(e)))
         check('…so 401 is more than the order needs', refused === 'MORE_THAN_NEEDED', refused)
 
         // ── One material for two processes: buttons for Kaj Button (outside) and for stitching (here) ──
