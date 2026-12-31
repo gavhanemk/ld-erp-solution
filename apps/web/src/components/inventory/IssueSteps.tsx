@@ -17,6 +17,7 @@ import { r3, type PlanRow } from './processPlan'
 import { NO_SCAN_OTHER, NO_SCAN_REASONS } from '@/lib/noScanReasons'
 import type { IssueCart, IssueWay, Pick } from './issueCart'
 import { StickerScreenQr } from './StickerScreenQr'
+import { NoScanWhy, noWhy, whyOf, whyProblem, type Why } from './NoScanWhy'
 
 /*
  * The Material Issue window in three steps (28 Dec 2026, the owner's designs: "Change only the layout,
@@ -200,6 +201,9 @@ export function IssueChoose({
   const [showAll, setShowAll] = useState<Record<string, boolean>>({})
   /** Going out's stickers shown on the screen to be scanned off it, from this one (29 Dec 2026, the owner). */
   const [screenAt, setScreenAt] = useState<number | null>(null)
+  /** Stickers picked on the screen and not scanned, marked as going without scanning: why, for each material. */
+  const [markWhy, setMarkWhy] = useState<Record<string, Why>>({})
+  const [markTried, setMarkTried] = useState<string | null>(null)
   const r = rows.find((x) => x.l.id === active) ?? rows[0]
   const way = r ? wayOf(r) : 'qty'
   const stickerStores = (x: PlanRow) => x.stores.filter((s) => s.packN > 0 && s.free > 0)
@@ -440,7 +444,18 @@ export function IssueChoose({
   const inStore = listed.filter((x) => !mine.some((p) => p.packageId === x.id))
   const toGo = r3(Math.max(0, r.owed - e))
   const full = e + 1e-9 >= r.owed
-  const needsWhy = !byQuantity.has(r.l.id)
+  // Every item says why it goes without scanning (31 Dec 2026, the owner: "manual issue only as an emergency
+  // alternative, with mandatory reason selection"), whether issued by quantity or by scanning each sticker.
+  const needsWhy = true
+  /** Picked on the screen and not scanned yet: scanned before the desk issues them, or marked, with a reason. */
+  const unchecked = mine.filter((p) => p.via === 'pick')
+  const markProblem = whyProblem(markWhy[r.l.id])
+  const markUnchecked = () => {
+    if (markProblem) return setMarkTried(r.l.id)
+    cart.markNoScan(r.l.id, whyOf(markWhy[r.l.id]))
+    setMarkTried(null)
+    cart.setSay({ tone: 'ok', text: `${unchecked.length} ${unchecked.length === 1 ? 'sticker goes' : 'stickers go'} without scanning: ${whyOf(markWhy[r.l.id])}.` })
+  }
   const word = packWord(r)
   const noScanOpen = noScan?.lineId === r.l.id
   const openNoScan = (qty?: number) =>
@@ -688,6 +703,25 @@ export function IssueChoose({
           })}
         </ul>
       )}
+      {unchecked.length > 0 && (
+        <div className="mt-2 rounded-lg border border-border bg-secondary/30 p-3" data-unchecked>
+          <p className="text-sm text-foreground">
+            <b>
+              {unchecked.length} picked on the screen, not scanned yet.
+            </b>{' '}
+            Scan {unchecked.length === 1 ? 'its sticker' : 'each sticker'} with the scanner or the camera, or Show on screen and scan {unchecked.length === 1 ? 'it' : 'them'} off it
+            {onAllAtOnce ? ', or One QR for all to check every box on the store phone' : ''}.
+          </p>
+          <p className="mt-2 text-xs text-muted-foreground">Emergency only — no way to scan: mark {unchecked.length === 1 ? 'it' : 'them'} as going without scanning. The reason is kept on each sticker.</p>
+          <div className="mt-2 flex flex-wrap items-end gap-3">
+            <NoScanWhy compact name="mark" value={markWhy[r.l.id] ?? noWhy} onChange={(w) => setMarkWhy((m) => ({ ...m, [r.l.id]: w }))} />
+            <button type="button" className="btn-secondary h-9" onClick={markUnchecked} disabled={cart.busy} data-mark-no-scan>
+              <PenLine size={14} /> Mark {unchecked.length} without scanning
+            </button>
+          </div>
+          {markTried === r.l.id && markProblem && <p className="warn-text mt-2 text-xs">{markProblem}</p>}
+        </div>
+      )}
     </div>
   )
 
@@ -882,6 +916,17 @@ export function IssueChoose({
           {tooHigh}
         </p>
       )}
+      {/* Kept on stickers, with none on this stock yet (31 Dec 2026, the owner): stickered and scanned, or as it is with a reason. */}
+      {byQuantity.has(r.l.id) && (
+        <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3" data-typed-no-sticker>
+          <p className="text-sm text-foreground">
+            <b>No sticker on it in store.</b> Best: make its stickers, then scan them. Emergency only: {v.inf} it as it is, with a reason — kept on the stock record.
+          </p>
+          <div className="mt-2 flex flex-wrap items-end gap-3">
+            <NoScanWhy compact name="typed" label="Why without a sticker" value={cart.typedWhy[r.l.id] ?? noWhy} onChange={(w) => cart.setTypedWhy(r.l.id, w)} />
+          </div>
+        </div>
+      )}
     </div>
   )
 
@@ -952,7 +997,10 @@ export function IssueChoose({
               </p>
             )}
             {way === 'qty' ? (
-              r.free > 0 && typedBox
+              <>
+                {makeStickers}
+                {r.free > 0 && typedBox}
+              </>
             ) : (
               <>
                 {r.free > 0 && issueNowBox}

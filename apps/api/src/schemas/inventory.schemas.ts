@@ -354,6 +354,11 @@ export const issueRequisitionSchema = z.object({
          * appear more than once, once per store, to be made up from several.
          */
         warehouseId: z.string().optional().nullable(),
+        /**
+         * Why stock of an item kept on stickers goes with no sticker (31 Dec 2026, the owner: "no material should be
+         * issued without valid scanning or authorised manual issue with a selected reason"). Needed for that stock only.
+         */
+        unscannedReason: z.string().trim().max(200).nullish(),
       }),
     )
     .optional(),
@@ -384,7 +389,7 @@ export const issueAllSchema = z
           toContractorId: z.string().nullish(),
           /** Added without scanning it (29 Dec 2026, the owner): the oldest stickers taken, their quantities going down as if scanned. */
           unscanned: z.boolean().optional(),
-          /** Why, for an item whose category is issued by scanning each sticker. */
+          /** Why (31 Dec 2026, the owner): needed for every sticker added without scanning, whatever its item. */
           unscannedReason: z.string().trim().max(200).nullish(),
         }).refine((s) => !!s.packageId || !!s.code, { message: 'Each sticker needs its code.' }),
       )
@@ -396,6 +401,8 @@ export const issueAllSchema = z
           lineId: z.string().min(1),
           issueQty: z.number({ invalid_type_error: 'Quantity has to be a number' }).positive('Quantity has to be more than nothing'),
           warehouseId: z.string().optional().nullable(),
+          /** Why stock of an item kept on stickers goes with no sticker: needed for that stock only. */
+          unscannedReason: z.string().trim().max(200).nullish(),
         }),
       )
       .max(200)

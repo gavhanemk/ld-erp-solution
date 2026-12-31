@@ -121,7 +121,11 @@ async function main() {
         await sendOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, lines: [] }), user).catch((e) => (refused = codeOf(e)))
         check('…and sending nothing', refused === 'NOTHING_TO_SEND', refused)
 
-        const sentA = await sendOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, eWayBillNo: EWAY, lines: [{ lineId: lineA, warehouseId: trimStore.id, issueQty: 500 }] }), user)
+        // Buttons are kept on stickers (packets), and this stock has none: it goes only with a reason (31 Dec 2026, the owner).
+        refused = ''
+        await sendOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, eWayBillNo: EWAY, lines: [{ lineId: lineA, warehouseId: trimStore.id, issueQty: 500 }] }), user).catch((e) => (refused = codeOf(e)))
+        check('buttons with no sticker, sent with no reason, are refused', refused === 'NO_SCAN_REASON', refused)
+        const sentA = await sendOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, eWayBillNo: EWAY, lines: [{ lineId: lineA, warehouseId: trimStore.id, issueQty: 500, unscannedReason: 'No sticker on this packet' }] }), user)
         check('500 buttons sent: one challan from the trims store', sentA.challans.length === 1 && sentA.challans[0].lines === 1, sentA.challans)
         const orderA = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: sentA.id }, select: { moId: true, vendorId: true, operationId: true, moScope: true, mode: true, inspectionRequired: true, lossNormPct: true, rate: true, rateBasis: true, plannedQty: true, status: true, source: true } })
         check('…on a job work order for this order, Kaj Button, w2', orderA.moId === moA.id && orderA.vendorId === w2.id && orderA.operationId === kaj.id && orderA.moScope === 'PROCESS', orderA)
@@ -129,10 +133,12 @@ async function main() {
         check('…every receipt held for QC, no loss norm on top of the BOM', orderA.inspectionRequired && Number(orderA.lossNormPct ?? 0) === 0 && orderA.mode === 'SAME_ITEM', orderA)
         const chA = await tx.jobWorkChallan.findUniqueOrThrow({ where: { id: sentA.challans[0].id }, select: { status: true, moId: true, toWarehouse: { select: { kind: true } }, lines: { select: { qty: true, itemId: true } } } })
         check('…the challan is sent, for this order, to the job worker’s own store', chA.status === 'SENT' && chA.moId === moA.id && chA.toWarehouse.kind === 'JOB_WORK' && Number(chA.lines[0].qty) === 500, chA)
+        const noteA = (await tx.jobWorkChallan.findUniqueOrThrow({ where: { id: sentA.challans[0].id }, select: { notes: true } })).notes ?? ''
+        check('…its note says they went without a sticker, and why', /Sent without scanning: 500 .*with no sticker \(No sticker on this packet\)/.test(noteA), noteA)
         const pA2 = await out.jobWorkOutPlan(tx, moA.id)
         check('the window now reads 500 sent, 300 still to send', pA2.lines[0].sent === 500 && pA2.lines[0].owed === 300, pA2.lines)
         check('the floor counts the order’s materials as gone out', await out.jobWorkOutSent(tx, moA.id))
-        const sentA2 = await sendOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, eWayBillNo: EWAY, lines: [{ lineId: lineA, warehouseId: trimStore.id, issueQty: 300 }] }), user)
+        const sentA2 = await sendOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, eWayBillNo: EWAY, lines: [{ lineId: lineA, warehouseId: trimStore.id, issueQty: 300, unscannedReason: 'No sticker on this packet' }] }), user)
         check('the rest goes on the same job work order', sentA2.id === sentA.id && (await tx.jobWorkOrder.count({ where: { moId: moA.id } })) === 1, { a: sentA.id, b: sentA2.id })
         refused = ''
         await sendOut(tx, moA.id, out.sendJobWorkOutSchema.parse({ target: pA.target!.key, jobWorkerId: w2.id, lines: [{ lineId: lineA, warehouseId: trimStore.id, issueQty: 1 }] }), user).catch((e) => (refused = codeOf(e)))
@@ -216,8 +222,14 @@ async function main() {
             { packageId: older.id, lineId: dLine.key, qty: 60 },
             { packageId: newer.id, lineId: dLine.key, qty: 90 },
           ],
-          lines: [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 300 }],
+          lines: [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 300, unscannedReason: 'Loose buttons, no packet' }],
         }
+        // A typed quantity takes only stock with no sticker, never a sticker by itself: the button packet is scanned (31 Dec 2026, the owner).
+        const pvTyped = await out.previewJobWorkOut(moB.id, out.sendJobWorkOutSchema.parse(bodyB), user, tx)
+        const pvTrim = pvTyped.challans.find((c) => c.warehouseId === trimStore.id)
+        check('300 buttons typed take no sticker: the packet stays until it is scanned', pvTrim?.lines.length === 1 && pvTrim.lines[0].qty === 300 && pvTrim.lines[0].stickers === 0, pvTrim?.lines)
+        bodyB.stickers.push({ packageId: btnRoll.id, lineId: bLine.key, qty: 200 })
+        bodyB.lines = [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 100, unscannedReason: 'Loose buttons, no packet' }]
         const pv = await out.previewJobWorkOut(moB.id, out.sendJobWorkOutSchema.parse(bodyB), user, tx)
         const pvFab = pv.challans.find((c) => c.warehouseId === fabricStore.id)
         check('Check challan: two challans shown, one a store, on the approved request', pv.challans.length === 2 && !!pvFab && !pv.order.isNew && !!pv.order.number, pv)
@@ -233,8 +245,9 @@ async function main() {
             stickers: [
               { packageId: older.id, lineId: dLine.key, qty: 60 },
               { packageId: newer.id, lineId: dLine.key, qty: 90 },
+              { packageId: btnRoll.id, lineId: bLine.key, qty: 200 },
             ],
-            lines: [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 300 }],
+            lines: [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 100, unscannedReason: 'Loose buttons, no packet' }],
             vehicleNo: 'MH04AB1234',
             eWayBillNo: EWAY,
           }),
@@ -249,7 +262,7 @@ async function main() {
         const newerNow = await tx.stockPackage.findUniqueOrThrow({ where: { id: newer.id }, select: { qty: true, warehouseId: true } })
         check('…the older roll whole (60), and 90 of the newer as a cut piece with its own sticker', rollQty(older.id) === 60 && !!piece && rollQty(piece.id) === 90 && piece.warehouse.kind === 'JOB_WORK', { rolls, piece })
         check('…the newer roll keeps its other 30 in the fabric godown', Number(newerNow.qty) === 30 && newerNow.warehouseId === fabricStore.id, newerNow)
-        check('…the typed buttons taken from their sticker first (200), the rest with none', rollQty(btnRoll.id) === 200, rolls)
+        check('…the scanned button packet (200) on its challan, the other 100 with no sticker', rollQty(btnRoll.id) === 200, rolls)
         const olderNow = await tx.stockPackage.findUniqueOrThrow({ where: { id: older.id }, select: { warehouse: { select: { kind: true } } } })
         check('the whole roll moved to the job worker’s store with its sticker', olderNow.warehouse.kind === 'JOB_WORK', olderNow)
         const again = await out.checkSendSticker(moB.id, { code: older.code, picked: [], lines: linesIn }, user, tx)

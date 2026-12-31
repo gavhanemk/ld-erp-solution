@@ -2709,7 +2709,7 @@ export async function issueRequisition(
    * still owed, from each line's own store. Named, only what is named: a
    * line may come once per store, to be made up from several racks.
    */
-  const plan = new Map<string, Array<{ qty: number; warehouseId: string }>>()
+  const plan = new Map<string, Array<{ qty: number; warehouseId: string; why?: string | null }>>()
   if (body.lines) {
     for (const a of body.lines) {
       if (!(a.issueQty > 0)) continue
@@ -2721,7 +2721,7 @@ export async function issueRequisition(
         throw new AppError(`You approved ${line.item.name.trim()} on ${mr.mrNumber}, so somebody else in the store has to hand it over.`, 403, 'SELF_ISSUE')
       }
       const list = plan.get(a.lineId) ?? []
-      list.push({ qty: a.issueQty, warehouseId: a.warehouseId || line.warehouseId })
+      list.push({ qty: a.issueQty, warehouseId: a.warehouseId || line.warehouseId, why: a.unscannedReason?.trim() || null })
       plan.set(a.lineId, list)
     }
   } else {
@@ -2842,9 +2842,20 @@ export async function issueRequisition(
         const byQuantity = (r?.issueMode ?? 'QUANTITY') === 'QUANTITY'
         if (tracked && byQuantity && a.qty > Math.max(0, pos.loose) + 1e-9) {
           throw new AppError(
-            `${nameWithShade(line.item)}: only ${qtyText(Math.max(0, pos.loose))} ${unit} of it in ${storeNames.get(a.warehouseId) ?? 'that store'} is without a sticker; the rest is taken from its stickers, oldest first. Issue it from the requisition window.`.replace(/\s+/g, ' '),
+            `${nameWithShade(line.item)}: only ${qtyText(Math.max(0, pos.loose))} ${unit} of it in ${storeNames.get(a.warehouseId) ?? 'that store'} is without a sticker; the rest is on its stickers. Select them with Issue now (oldest first) and scan them, in the requisition window.`.replace(/\s+/g, ' '),
             400,
             'FROM_STICKERS',
+            scanData,
+          )
+        }
+        // Stock of an item kept on stickers that has none yet (31 Dec 2026, the owner: "no material should be issued
+        // without valid scanning or authorised manual issue with a selected reason"): stickered first and scanned, or
+        // issued as it is only with a reason, kept on the ledger.
+        if (tracked && byQuantity && !a.why) {
+          throw new AppError(
+            `${nameWithShade(line.item)} in ${storeNames.get(a.warehouseId) ?? 'that store'} has no sticker. Make its stickers and scan them, or pick why it goes without a sticker.`.replace(/\s+/g, ' '),
+            400,
+            'NO_SCAN_REASON',
             scanData,
           )
         }
@@ -2951,7 +2962,7 @@ export async function issueRequisition(
         referenceType: 'MATERIAL_REQUISITION',
         referenceId: mr.id,
         transactionDate: when,
-        notes: `${mr.mrNumber} → ${mr.department.name}${a.warehouseId !== line.warehouseId ? ` (from ${storeNames.get(a.warehouseId)})` : ''}`,
+        notes: `${mr.mrNumber} → ${mr.department.name}${a.warehouseId !== line.warehouseId ? ` (from ${storeNames.get(a.warehouseId)})` : ''}${a.why ? ` · issued without a sticker: ${a.why}` : ''}`,
         reservedFor: [line.id],
         stickers: opts.stickers ?? 'window',
       })
@@ -3035,6 +3046,8 @@ router.post(
   requirePermission(MODULE, 'edit'),
   async (req: AuthRequest, res) => {
     const body = issueRequisitionSchema.parse(req.body ?? {})
+    // An issue that names nothing issued nothing, yet said "Issued against …": refused instead, in words (31 Dec 2026).
+    if (!(body.lines ?? []).some((l) => l.issueQty > 0)) throw new AppError('Nothing to issue: say how much of which material.', 400, 'NOTHING_TO_ISSUE')
 
     let first: { after: { id: string }; handedOver: string[] } | null = null
     const once = await prisma.$transaction((tx) =>

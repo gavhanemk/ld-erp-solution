@@ -123,7 +123,8 @@ async function main() {
             jobWorkerId: w1.id,
             eWayBillNo: EWAY,
             stickers: [{ packageId: older.id, lineId: dLine.key, qty: 60 }],
-            lines: [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 300 }],
+            // Buttons are kept on packets, and this stock has none: it goes with a reason (31 Dec 2026, the owner).
+            lines: [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 300, unscannedReason: 'No sticker on this packet' }],
           }),
           user,
         )

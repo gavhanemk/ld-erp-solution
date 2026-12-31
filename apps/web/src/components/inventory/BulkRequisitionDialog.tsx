@@ -1,7 +1,7 @@
 'use client'
 
-import { Fragment, useEffect, useState } from 'react'
-import { Ban, CheckCircle2, CircleAlert, ClipboardList, Clock, Loader2, PackageCheck, ScanLine, ShoppingCart, Tag, ThumbsUp, X, type LucideIcon } from 'lucide-react'
+import { Fragment, useEffect, useRef, useState } from 'react'
+import { Ban, CheckCircle2, CircleAlert, ClipboardList, Clock, Layers, Loader2, PackageCheck, ScanLine, ShoppingCart, Tag, ThumbsUp, X, type LucideIcon } from 'lucide-react'
 import { api, ApiError, currentUser } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { StepInput } from '@/components/ui/StepInput'
@@ -9,8 +9,8 @@ import { Section } from '@/components/purchase/Section'
 import { formatDate, newRequestId } from '@/lib/utils'
 import type { OutwardRef } from '@/components/packages/packageTypes'
 import { ScanIssue } from '@/components/packages/ScanIssue'
-import { ScanIssueModal, scanBlockOf, type ScanBlock } from '@/components/packages/ScanIssueModal'
-import type { ProcessRequisition } from './ProcessDialog'
+import { ScanIssueModal, type ScanBlock } from '@/components/packages/ScanIssueModal'
+import { ProcessDialog, type ProcessRequisition } from './ProcessDialog'
 import { approvalOf, approvedLines, noBuyBox, planRows, r3, shortOf, spread, startingQty, waitingLines, type FulfilData } from './processPlan'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { isAdminRole } from '@/lib/access'
@@ -51,9 +51,10 @@ const WORDS: Record<BulkAction, { title: string; icon: LucideIcon; what: string;
   issue: {
     title: 'Issue what is in stock',
     icon: PackageCheck,
-    what: 'What the store has for each ticked item is issued to its department: stock kept aside for it first, then the store it asked, then the store with most free.',
+    // 31 Dec 2026, the owner: Bulk issue follows the issue's own way — nothing leaves without a scan, or a reason.
+    what: 'Each ticked requisition opens in its own Issue window, one after another: the oldest stickers are selected first, then scanned — one by one, or with one QR for all on the store phone. Without scanning only with a reason.',
     // n is materials ticked, the same as indent's button — several requisitions' items handed over together.
-    button: (n) => `Issue ${n} ${n === 1 ? 'material' : 'materials'}`,
+    button: (n) => `Scan and issue ${n} ${n === 1 ? 'material' : 'materials'}`,
     none: 'Nothing here can be issued from stock yet.',
   },
 }
@@ -185,6 +186,16 @@ export function BulkRequisitionDialog({
   const [error, setError] = useState<string | null>(null)
   // Lines refused because their stock is stickered: issued by scan in a window of their own, over this one.
   const [scanning, setScanning] = useState<ScanBlock[] | null>(null)
+  /*
+   * Bulk issue (31 Dec 2026, the owner: "materials were issued immediately without any scanning or reason selection
+   * … follow the exact existing material issue workflow"): nothing is issued from this table. Each ticked requisition
+   * opens in its own Issue window in turn — Issue now selects the oldest stickers, each is scanned (or the whole list
+   * checked on the store phone with one QR), and anything without a scan goes only with a reason picked from the list.
+   */
+  const [queue, setQueue] = useState<Array<{ mr: ProcessRequisition; lineIds: string[] }> | null>(null)
+  const [queueAt, setQueueAt] = useState(0)
+  /** What each requisition's window said as it issued, and its typed hand-over for labels. */
+  const issuedIn = useRef<Record<string, { messages: string[]; outward?: OutwardRef }>>({})
 
   // What one requisition would do, worked out from the store's own figures. Run once for every
   // requisition the window opened with, and again for just one after a sticker is scanned off it.
@@ -390,49 +401,6 @@ export function BulkRequisitionDialog({
         ? allIssueRows.filter((r) => rowTicked[r.lineId]).length
         : (plans ?? []).filter((p) => p.call && !results[p.mr.id]).reduce((n, p) => n + waitingLines(p.mr).filter((l) => lineTicked[l.id] && !refuse[l.id]).length, 0)
 
-  /**
-   * One requisition's issue call, several lines at a time: the server refuses
-   * the whole call the moment any one line on it is stickered, so a four-line
-   * call with one stickered line issues nothing at all. Sending it again with
-   * just that line set aside finds the next one the same way — every
-   * stickered line on the one requisition is found this way, not only the
-   * first, and whatever is left over (none stickered, or already resolved)
-   * goes through for real on the call that finally succeeds.
-   */
-  const runIssueCall = async (p: { mr: ProcessRequisition; call: NonNullable<Plan['call']> }): Promise<ScanBlock[]> => {
-    let lines = (p.call.body as { lines: Array<{ lineId: string; warehouseId: string; issueQty: number }> }).lines
-    const blocks: ScanBlock[] = []
-    for (;;) {
-      try {
-        const res = await api.post<{ message?: string }>(p.call.path, { lines, requestId: newRequestId() })
-        const outward: OutwardRef = { type: 'MR', id: p.mr.id, q: lines.map((l) => `${l.lineId}:${l.issueQty}:${l.warehouseId}`).join(',') }
-        setResults((r) => ({ ...r, [p.mr.id]: { ok: true, message: res.message ?? 'Done.', outward, blocks: blocks.length ? blocks : undefined } }))
-        return blocks
-      } catch (err) {
-        const block = scanBlockOf(err)
-        if (!block) {
-          setResults((r) => ({ ...r, [p.mr.id]: { ok: false, message: err instanceof ApiError ? err.message : 'Could not save it.', code: err instanceof ApiError ? err.code : undefined } }))
-          return blocks
-        }
-        blocks.push(block)
-        const before = lines.length
-        lines = lines.filter((l) => l.lineId !== block.lineId)
-        if (!lines.length || lines.length === before) {
-          setResults((r) => ({
-            ...r,
-            [p.mr.id]: {
-              ok: false,
-              message: `${blocks.length} ${blocks.length === 1 ? 'item needs' : 'items need'} its sticker scanned, below.`,
-              code: 'SCAN_TO_ISSUE',
-              blocks,
-            },
-          }))
-          return blocks
-        }
-      }
-    }
-  }
-
   // One at a time, in order: each is its own save, and one refused does not stop the rest.
   const run = async () => {
     if (action === 'approve') {
@@ -442,15 +410,19 @@ export function BulkRequisitionDialog({
         return
       }
     }
+    if (action === 'issue') {
+      // Into each requisition's own Issue window, one after another: nothing is issued from here.
+      setError(null)
+      setSent((s) => ({ ...s, ...Object.fromEntries(chosen.map((c) => [c.mr.id, c.call.body])) }))
+      issuedIn.current = {}
+      setQueue(chosen.map((c) => ({ mr: c.mr, lineIds: (plans ?? []).find((p) => p.mr.id === c.mr.id)?.issueRows?.filter((x) => rowTicked[x.lineId]).map((x) => x.lineId) ?? [] })))
+      setQueueAt(0)
+      return
+    }
     setRunning(true)
     setError(null)
     setSent((s) => ({ ...s, ...Object.fromEntries(chosen.map((c) => [c.mr.id, c.call.body])) }))
-    const toScan: ScanBlock[] = []
     for (const p of chosen) {
-      if (action === 'issue') {
-        toScan.push(...(await runIssueCall(p)))
-        continue
-      }
       try {
         const res =
           p.call!.method === 'patch'
@@ -466,8 +438,6 @@ export function BulkRequisitionDialog({
     }
     setRunning(false)
     onDone()
-    // Anything refused because it is stickered: straight into the scan window, not left as a red line.
-    if (toScan.length) setScanning(toScan)
   }
 
   /** A sticker issued in the scan window: that requisition's figures read again, and it goes back to waiting. */
@@ -618,11 +588,12 @@ export function BulkRequisitionDialog({
       const l = p.mr.lines.find((y) => y.id === x.lineId)
       if (!l) return []
       if (!r) return [out(l, 'Not sent', 'badge-neutral')]
+      if (!r.ok && r.code === 'NOT_ISSUED') return [out(l, 'Not issued', 'badge-neutral')]
       if (!r.ok && !r.blocks?.length) return [out(l, 'Not saved', 'badge-danger')]
       if (r.blocks?.some((b) => b.lineId === l.id)) return [out(l, 'Scan its sticker to issue', 'badge-warning')]
       if (action === 'indent') return [out(l, `On the indent · ${fmt(Number(buyQty[l.id] || 0))} ${l.item.uom.symbol}`, 'badge-info')]
-      const issuing = (p.issueRows ?? []).find((y) => y.lineId === l.id)
-      return [out(l, `Issued · ${fmt(issuing?.issuing ?? 0)} ${l.item.uom.symbol}${issuing?.storesText ? ` from ${issuing.storesText}` : ''}`, 'badge-success')]
+      // Issued in its own window: what went is on the requisition (it may be less than the table offered).
+      return [out(l, 'Issued in its window', 'badge-success')]
     })
   }
   /** A saved approval in a word: what its materials now are (the materials say the rest). */
@@ -656,6 +627,54 @@ export function BulkRequisitionDialog({
   // Owed is 0 everywhere, rather than short, waiting on approval, or someone else's to issue.
   const allAlreadyDone = nothingToDo && plans!.length > 0 && plans!.every((p) => p.why === 'Nothing more is owed on it.')
   const doneState = (ran && !chosen.length) || nothingToDo
+
+  // One requisition at a time, in its own Issue window; this table comes back with how each went.
+  if (queue && queue[queueAt]) {
+    const cur = queue[queueAt]
+    const next = queue[queueAt + 1]
+    const closeOne = () => {
+      const got = issuedIn.current[cur.mr.id]
+      setResults((r) => ({
+        ...r,
+        [cur.mr.id]: got?.messages.length
+          ? { ok: true, message: got.messages[got.messages.length - 1], outward: got.outward }
+          : { ok: false, message: 'Its Issue window was closed without issuing: nothing left the store.', code: 'NOT_ISSUED' },
+      }))
+      if (next) setQueueAt(queueAt + 1)
+      else {
+        setQueue(null)
+        onDone()
+      }
+    }
+    const banner = (
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3.5 py-2.5 text-sm" data-bulk-issue-queue>
+        <Layers size={15} className="text-primary shrink-0" />
+        <span className="text-foreground font-medium">
+          Bulk issue · {queueAt + 1} of {queue.length}
+        </span>
+        <span className="text-muted-foreground">
+          {cur.mr.mrNumber}
+          {next ? ` · next ${next.mr.mrNumber} when this window is closed` : ' · the last one'}
+        </span>
+      </div>
+    )
+    return (
+      <ProcessDialog
+        key={cur.mr.id}
+        mr={cur.mr}
+        startTab="issue"
+        startLineId={cur.lineIds[0] ?? null}
+        switcher={banner}
+        onClose={closeOne}
+        onDone={(message, outward) => {
+          const was = issuedIn.current[cur.mr.id]
+          issuedIn.current[cur.mr.id] = { messages: [...(was?.messages ?? []), message], outward: outward ?? was?.outward }
+          onDone()
+        }}
+      />
+    )
+  }
+
   return (
     <FormFrame
       icon={w.icon}

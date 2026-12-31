@@ -492,7 +492,18 @@ export const sendJobWorkOutSchema = z.object({
     )
     .max(500)
     .default([]),
-  lines: z.array(z.object({ lineId: z.string().min(1), warehouseId: z.string().min(1), issueQty: z.number().positive('A quantity is more than nothing') })).max(200).default([]),
+  lines: z
+    .array(
+      z.object({
+        lineId: z.string().min(1),
+        warehouseId: z.string().min(1),
+        issueQty: z.number().positive('A quantity is more than nothing'),
+        /** Why stock of an item kept on stickers goes with none (31 Dec 2026, the owner): needed for that stock. */
+        unscannedReason: optText(200),
+      }),
+    )
+    .max(200)
+    .default([]),
   challanDate: z.coerce.date().optional(),
   expectedBackOn: z.coerce.date().optional().nullable(),
   vehicleNo: optText(20),
@@ -658,11 +669,11 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
   for (const t of body.lines) {
     if (bySticker.has(t.lineId)) throw new AppError(`${names.get(t.lineId)} goes by its stickers: scan or pick them.`, 400, 'SCAN_STICKERS')
   }
-  // Added without scanning: allowed for every item; one sent by scanning each sticker says why (the issue's own rule).
+  // Added without scanning: an emergency only, and always with a reason, whatever the item (31 Dec 2026, the owner).
+  // Asked after the request and the quantities are checked, so those, which no reason mends, are said first.
+  let noWhy: string | null = null
   for (const s of body.stickers) {
-    if (s.unscanned && !(s.unscannedReason ?? '').trim() && bySticker.has(s.lineId)) {
-      throw new AppError(`${names.get(s.lineId)} goes by scanning its stickers: say why it is added without scanning.`, 400, 'NO_SCAN_REASON')
-    }
+    if (s.unscanned && !(s.unscannedReason ?? '').trim()) noWhy ??= `${names.get(s.lineId)}: pick why a sticker is added without scanning.`
   }
 
   // What goes, store by store and material by material: its stickers, and what goes with no sticker.
@@ -677,7 +688,6 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
   }
   const total = new Map<string, number>()
   const add = (lineId: string, qty: number) => total.set(lineId, round3((total.get(lineId) ?? 0) + qty))
-  const taken = new Set(ids)
   for (const s of body.stickers) {
     const l = lineOf.get(s.lineId)!
     const pkg = await lockPackage(tx, s.packageId)
@@ -694,42 +704,16 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
     if (s.unscanned) g.unscanned.push(`${pkg.code}${s.unscannedReason?.trim() ? ` (${s.unscannedReason.trim()})` : ''}`)
     add(s.lineId, s.qty)
   }
-  // Typed: an item with stickers takes them oldest first, each through the same rules; the rest goes with no sticker.
+  // Typed: stock with no sticker only (31 Dec 2026, the owner: "no material should be issued without valid scanning or
+  // authorised manual issue with a selected reason"). Stickers are selected with Send now and scanned, never taken by a
+  // typed quantity; an item kept on stickers goes with none only with a reason, kept on the challan's note.
   for (const t of body.lines) {
-    const l = lineOf.get(t.lineId)!
-    let left = round3(t.issueQty)
+    const left = round3(t.issueQty)
     if (byQuantity.has(t.lineId)) {
-      const shares = usableShares(l.ownership, mo.brandId)
-      const stickers = await tx.stockPackage.findMany({
-        where: {
-          itemId: l.itemId,
-          warehouseId: t.warehouseId,
-          ownership: l.ownership,
-          ownerCustomerId: l.ownerCustomerId,
-          status: 'IN_STOCK',
-          grade: { notIn: ['R', 'Q'] },
-          qty: { gt: 0 },
-          id: { notIn: [...taken] },
-          OR: shares.map((b) => ({ brandId: b })),
-        },
-        orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
-        select: { id: true, warehouseId: true, qty: true },
-      })
-      const spoken = await rollsOnChallans(tx, stickers.map((p) => ({ id: p.id, warehouseId: p.warehouseId })))
-      for (const p of stickers) {
-        if (left <= 0.0005) break
-        if (spoken.has(p.id)) continue
-        const qty = round3(Math.min(left, Number(p.qty)))
-        taken.add(p.id)
-        await assertSends(tx, await lockPackage(tx, p.id), { itemId: l.itemId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, qty }, {
-          moNumber: mo.moNumber,
-          moBrandId: mo.brandId,
-          user,
-          exclude: [...taken].filter((id) => id !== p.id),
-        })
-        goingOf(t.warehouseId, t.lineId).rolls.push({ packageId: p.id, qty })
-        left = round3(left - qty)
-      }
+      const why = t.unscannedReason?.trim()
+      if (!why) noWhy ??= `${names.get(t.lineId)} has no sticker on this stock: make its stickers and scan them, or pick why it goes without one.`
+      const unit = view.lines.find((x) => x.id === t.lineId)?.item.uom.symbol ?? ''
+      goingOf(t.warehouseId, t.lineId).unscanned.push(`${left} ${unit} ${names.get(t.lineId)} with no sticker (${why})`.replace(/\s+/g, ' '))
     }
     if (left > 0.0005) goingOf(t.warehouseId, t.lineId).loose = round3(goingOf(t.warehouseId, t.lineId).loose + left)
     add(t.lineId, t.issueQty)
@@ -759,7 +743,7 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
       }
       if (g.loose > pos.loose + 0.0005) {
         throw new AppError(
-          `${names.get(lineId)}: ${g.loose} ${unit} more than its stickers in ${store} cover, and only ${Math.max(0, pos.loose)} ${unit} there has no sticker. Make stickers for it, or send less.`,
+          `${names.get(lineId)}: only ${Math.max(0, pos.loose)} ${unit} of it in ${store} has no sticker; the rest is on its stickers. Select them with Send now and scan them, or send less.`,
           409,
           'NOT_ENOUGH_LOOSE',
         )
@@ -768,6 +752,7 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
   }
 
   const orderId = await approvedOrderFor(tx, mo, target, body.jobWorkerId, lines.filter((l) => needOf(l) > 0 || total.has(l.key)))
+  if (noWhy) throw new AppError(noWhy, 400, 'NO_SCAN_REASON')
   const eWayOf = (storeId: string) => body.eWayBills.find((w) => w.warehouseId === storeId)
   const challans = []
   for (const [fromWarehouseId, going] of byStore) {

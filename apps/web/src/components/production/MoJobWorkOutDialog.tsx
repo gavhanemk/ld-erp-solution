@@ -66,7 +66,7 @@ interface SendBody {
   target: string
   jobWorkerId: string
   stickers: Array<{ packageId: string; lineId: string; qty: number; fifoReason?: string | null; unscanned?: boolean; unscannedReason?: string | null }>
-  lines: Array<{ lineId: string; warehouseId: string; issueQty: number }>
+  lines: Array<{ lineId: string; warehouseId: string; issueQty: number; unscannedReason?: string | null }>
 }
 interface Sent {
   id: string
@@ -148,7 +148,8 @@ export function MoJobWorkOutDialog({
   const waysOf = (r: Row): IssueWay[] => {
     const stickers = r.stores.some((s) => s.packN > 0 && s.free > 0)
     if (bySticker.has(r.l.id)) return stickers ? ['sticker', 'multi'] : ['sticker']
-    return stickers ? ['qty', 'sticker', 'multi'] : ['qty']
+    // Stickers in store: by them only, never a typed quantity that would take them unscanned (31 Dec 2026, the owner).
+    return stickers ? ['sticker', 'multi'] : ['qty']
   }
   const wayOf = (r: Row): IssueWay => (r.stores.some((s) => s.packN > 0 && s.free > 0) || bySticker.has(r.l.id) ? 'sticker' : 'qty')
 
@@ -160,6 +161,11 @@ export function MoJobWorkOutDialog({
       lines: rows.map((r) => ({ id: r.l.id, itemId: r.l.item.id, ownership: r.theirs ? 'CUSTOMER_OWNED' : 'OWNED', ownerCustomerId: r.theirs ? (r.l.ownerCustomer?.id ?? null) : null, owed: r.owed })),
     }),
   })
+  // A refusal said before is old once the person changes what goes: a scan, a pick, a quantity or a reason.
+  useEffect(() => {
+    if (step === 'choose') setError(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cart.picks, cart.typed, cart.typedWhy])
   const skip = (lineId: string, on: boolean) =>
     setSkipped((x) => {
       if (x.has(lineId) === on) return x
@@ -208,7 +214,8 @@ export function MoJobWorkOutDialog({
   const check = async () => {
     if (busy || !target) return
     setError(null)
-    const wrong = blockedWhy || (!going.length ? 'Nothing added yet: type a quantity, or scan or add a sticker, for at least one material.' : cart.problemOf(going, wayOf)?.text)
+    const wrong =
+      blockedWhy || (!going.length ? 'Nothing added yet: type a quantity, or scan or add a sticker, for at least one material.' : cart.problemOf(going, wayOf, { typedNeedsWhy: (r) => byQuantity.has(r.l.id) })?.text)
     if (wrong) return setError(wrong)
     const b = cart.body(going, wayOf)
     const body: SendBody = {

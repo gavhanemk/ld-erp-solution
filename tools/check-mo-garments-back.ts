@@ -112,7 +112,7 @@ async function main() {
         // The buttons go out on the order's Job Work Out challan (Part 3).
         const plan = await out.jobWorkOutPlan(tx, mo.id)
         const bLine = plan.lines.find((l) => l.itemId === button.id)!
-        const sent = await sendOut(tx, mo.id, out.sendJobWorkOutSchema.parse({ target: 'complete', jobWorkerId: w1.id, eWayBillNo: EWAY, lines: [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 800 }] }), user)
+        const sent = await sendOut(tx, mo.id, out.sendJobWorkOutSchema.parse({ target: 'complete', jobWorkerId: w1.id, eWayBillNo: EWAY, lines: [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 800, unscannedReason: 'No sticker on this packet' }] }), user)
         const challanId = sent.challans[0].id
         const p1 = await g.garmentsBackPlan(tx, mo.id)
         const r1 = p1.rows.find((r) => r.sizeId === s1.id)!

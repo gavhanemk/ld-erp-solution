@@ -95,7 +95,7 @@ async function main() {
         await applyRouting(tx, mo.id, routing.id)
         const plan = await out.jobWorkOutPlan(tx, mo.id)
         const bLine = plan.lines.find((l) => l.itemId === button.id)!
-        const sent = await sendOut(tx, mo.id, out.sendJobWorkOutSchema.parse({ target: 'complete', jobWorkerId: w1.id, eWayBillNo: EWAY, lines: [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 800 }] }), user)
+        const sent = await sendOut(tx, mo.id, out.sendJobWorkOutSchema.parse({ target: 'complete', jobWorkerId: w1.id, eWayBillNo: EWAY, lines: [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 800, unscannedReason: 'No sticker on this packet' }] }), user)
         const orderLine = await tx.jobWorkOrderLine.findFirstOrThrow({ where: { orderId: sent.id, inputItemId: button.id }, select: { id: true } })
 
         // Receive back offers the item's packs.

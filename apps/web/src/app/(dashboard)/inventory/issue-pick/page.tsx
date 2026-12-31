@@ -9,6 +9,7 @@ import { Scanner } from '@/components/packages/Scanner'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import type { PickList } from '@/components/inventory/issuePickLink'
 import { IssueListsBlock } from '@/components/inventory/IssueListsBlock'
+import { NoScanWhy, noWhy, whyOf, whyProblem, type Why } from '@/components/inventory/NoScanWhy'
 
 /*
  * The issue QR's page on the store phone (29 Dec 2026, the owner: "the phone displays all selected materials, their
@@ -42,7 +43,10 @@ export default function IssuePickPage() {
   const [problem, setProblem] = useState<string | null>(null)
   const [marks, setMarks] = useState<Record<string, Mark>>({})
   const [say, setSay] = useState<{ ok: boolean; text: string } | null>(null)
-  const [hand, setHand] = useState<{ key: string; code: string; needsWhy: boolean } | null>(null)
+  const [hand, setHand] = useState<{ key: string; code: string } | null>(null)
+  /** Why a box is ticked by hand (31 Dec 2026, the owner: a reason picked from the list, whatever the item). */
+  const [handWhy, setHandWhy] = useState<Why>(noWhy)
+  const [handTried, setHandTried] = useState(false)
   const [tried, setTried] = useState(false)
   const [saving, setSaving] = useState(false)
   const [done, setDone] = useState<{ message: string; fresh: number } | null>(null)
@@ -91,8 +95,8 @@ export default function IssuePickPage() {
   const lineOf = (lineId: string) => mr?.lines.find((l) => l.id === lineId)
   const rows = useMemo(() => {
     if (!list) return []
-    const s = list.stickers.map((x) => ({ key: x.packageId, kind: 'sticker' as const, lineId: x.lineId, code: x.code, qty: x.qty }))
-    const t = list.lines.map((x, i) => ({ key: `t:${i}`, kind: 'typed' as const, lineId: x.lineId, code: '', qty: x.issueQty }))
+    const s = list.stickers.map((x) => ({ key: x.packageId, kind: 'sticker' as const, lineId: x.lineId, code: x.code, qty: x.qty, why: null as string | null }))
+    const t = list.lines.map((x, i) => ({ key: `t:${i}`, kind: 'typed' as const, lineId: x.lineId, code: '', qty: x.issueQty, why: x.unscannedReason ?? null }))
     return [...s, ...t]
   }, [list])
   const groups = useMemo(() => {
@@ -299,6 +303,7 @@ export default function IssuePickPage() {
                             {m?.by === 'scan' && <span className="text-emerald-600">Scanned</span>}
                             {m?.by === 'collected' && <span className="text-emerald-600">Collected</span>}
                             {m?.by === 'hand' && <span className="warn-text">By hand{m.reason ? `: ${m.reason}` : ''}</span>}
+                            {r.why && <span className="warn-text">No sticker: {r.why}</span>}
                           </span>
                         </span>
                         {/* Its own column, right-aligned, so figures line up down the list instead of trailing the name at whatever width it happens to be. */}
@@ -311,7 +316,7 @@ export default function IssuePickPage() {
                             <button
                               type="button"
                               className="btn-secondary h-9 px-2.5 text-xs"
-                              onClick={() => (r.kind === 'typed' ? setMarks((x) => ({ ...x, [r.key]: { by: 'collected' } })) : setHand({ key: r.key, code: r.code, needsWhy: !quantityItem }))}
+                              onClick={() => (r.kind === 'typed' ? setMarks((x) => ({ ...x, [r.key]: { by: 'collected' } })) : (setHandWhy(noWhy), setHandTried(false), setHand({ key: r.key, code: r.code })))}
                               data-pick-hand={r.code || r.key}
                             >
                               {r.kind === 'typed' ? 'Collected' : "Can't scan"}
@@ -352,18 +357,26 @@ export default function IssuePickPage() {
       {hand && (
         <ReasonDialog
           title={`Tick ${hand.code} by hand?`}
-          description={hand.needsWhy ? 'Its sticker will not scan. It goes as issued without scanning; say why.' : 'Its sticker will not scan. It goes as issued without scanning.'}
+          description="Emergency only: its sticker will not scan. It goes as issued without scanning — pick why. The reason is kept on the sticker."
           confirmLabel="Tick it"
-          requireReason={hand.needsWhy}
-          minLength={3}
-          placeholder="Sticker torn, will not scan…"
-          onConfirm={(reason) => {
+          requireReason={false}
+          onConfirm={() => {
+            if (whyProblem(handWhy)) return setHandTried(true)
             // The issue keeps up to 200 letters of a reason, as the desk's box does.
-            setMarks((m) => ({ ...m, [hand.key]: { by: 'hand', reason: reason.trim().slice(0, 200) } }))
+            setMarks((m) => ({ ...m, [hand.key]: { by: 'hand', reason: whyOf(handWhy).slice(0, 200) } }))
             setHand(null)
           }}
           onCancel={() => setHand(null)}
-        />
+        >
+          <div className="flex flex-wrap items-end gap-3" data-pick-why>
+            <NoScanWhy name="hand" value={handWhy} onChange={setHandWhy} />
+          </div>
+          {handTried && whyProblem(handWhy) && (
+            <p className="mt-2 text-xs text-red-500" role="alert">
+              {whyProblem(handWhy)}
+            </p>
+          )}
+        </ReasonDialog>
       )}
     </div>
   )
