@@ -2,18 +2,21 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { AlertTriangle, ClipboardList, Factory, Loader2, Send } from 'lucide-react'
+import { AlertTriangle, ChevronRight, ClipboardList, Factory, Loader2, Package, Send } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { formatRupees, newRequestId } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
+import { StepInput } from '@/components/ui/StepInput'
 import type { ProcessLine } from '@/components/inventory/processPlan'
 
 /*
  * An order's Job Work Out request (31 Dec 2026, the owner: "From the MO, generate a Job Work Out request for the
  * materials that need to be sent to the job worker", then "Redirect the user to Inventory → Job Work Out"). What goes
- * out and to whom, the materials it asks for, and a note; Request makes the job work order as a draft that waits for
- * the store's approval, and opens it. Asked again, the open request is brought up to date.
+ * out and to whom, the materials picked to send — all of them, or only some, or part of one ("allow users to select
+ * which materials they want to send") — and a note. Request makes the job work order as a draft that waits for the
+ * store's approval, and opens it. Asked again, the open request takes the materials picked now; the store sends what
+ * was asked, in one lot or on several challans.
  */
 
 interface Target {
@@ -24,16 +27,25 @@ interface Target {
   jobWorker: { id: string; name: string } | null
   rate: number | null
 }
+/** A material as the plan gives it, with the request window's own figures. */
+type OutLine = ProcessLine & {
+  need?: { required: number; sent: number; onRequisitions: number; owed: number; onRequest: number; sendable: number }
+}
 interface OutData {
   mo: { id: string; moNumber: string; status: string; totalPlannedQty: number } | null
   targets: Target[]
   target: Target | null
-  lines: ProcessLine[]
+  lines: OutLine[]
   jobWorkers: Array<{ id: string; name: string }>
 }
 
 const fmt = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 const r3 = (v: number) => Math.round(v * 1000) / 1000
+
+/** What is still to send of a material: needed, less what went and what a requisition asks for. */
+function owedOf(l: OutLine) {
+  return l.need ? l.need.owed : r3(Math.max(0, Number(l.requestedQty) - Number(l.issuedQty)))
+}
 
 export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: string; startTarget?: string | null; onClose: () => void }) {
   const router = useRouter()
@@ -43,6 +55,9 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
   const [jobWorkerId, setJobWorkerId] = useState('')
   const [notes, setNotes] = useState('')
   const [busy, setBusy] = useState(false)
+  // The materials picked to send now, and how much of each (a material's key → its quantity, as typed).
+  const [picked, setPicked] = useState<Record<string, string>>({})
+  const [tried, setTried] = useState(false)
   const requestId = useRef(newRequestId())
 
   const read = useCallback(
@@ -53,6 +68,11 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
         const res = await api.get<{ data: OutData }>(`/production/orders/${moId}/job-work-out${key ? `?target=${encodeURIComponent(key)}` : ''}`, { fresh: true })
         setData(res.data)
         setJobWorkerId(res.data.target?.jobWorker?.id ?? '')
+        // Everything still to send starts picked, at what is still to send: untick or lower what is not going yet.
+        const start: Record<string, string> = {}
+        for (const l of res.data.lines) if (owedOf(l) > 0) start[l.id] = String(owedOf(l))
+        setPicked(start)
+        setTried(false)
       } catch (err) {
         setError(err instanceof ApiError ? err.message : 'Could not read what goes out for this order.')
       } finally {
@@ -68,18 +88,51 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
   const target = data?.target ?? null
   const mo = data?.mo ?? null
   const rows = (data?.lines ?? []).map((l) => {
-    const asked = Number(l.requestedQty)
+    const n = l.need
+    const required = n?.required ?? Number(l.requestedQty)
     // What has gone out already, with what a requisition for our own floor asks for.
-    const sent = Number(l.issuedQty)
-    return { l, asked, sent, owed: r3(Math.max(0, asked - sent)), unit: l.item.uom.symbol }
+    const gone = n ? r3(n.sent + n.onRequisitions) : Number(l.issuedQty)
+    const owed = owedOf(l)
+    const on = picked[l.id] !== undefined
+    const qty = Number(picked[l.id] || 0)
+    return { l, required, gone, owed, onRequest: n?.onRequest ?? 0, unit: l.item.uom.symbol, on, qty, over: on && qty > owed + 1e-9, empty: on && !(qty > 0) }
   })
-  const owed = rows.filter((r) => r.owed > 0)
+  const open = rows.filter((r) => r.owed > 0)
+  const chosen = rows.filter((r) => r.on)
+  const anyOnRequest = rows.some((r) => r.onRequest > 0)
+  const allOn = open.length > 0 && open.every((r) => r.on)
+  const someOn = chosen.length > 0 && !allOn
+  const bad = chosen.find((r) => r.over || r.empty)
   const blockedWhy =
-    mo?.status === 'DRAFT' ? `Release ${mo.moNumber} first: nothing goes out for a draft order.` : !jobWorkerId ? 'Pick the job worker it goes to.' : !owed.length ? 'Nothing is left to send for this process.' : ''
+    mo?.status === 'DRAFT'
+      ? `Release ${mo.moNumber} first: nothing goes out for a draft order.`
+      : !jobWorkerId
+        ? 'Pick the job worker it goes to.'
+        : !open.length
+          ? 'Nothing is left to send for this process.'
+          : !chosen.length
+            ? 'Tick at least one material to send.'
+            : bad?.over
+              ? `${bad.l.item.name.trim()}: only ${fmt(bad.owed)} ${bad.unit} is still to send.`
+              : bad
+                ? `${bad.l.item.name.trim()}: type how much goes, or untick it.`
+                : ''
+
+  const toggle = (id: string, owed: number) =>
+    setPicked((p) => {
+      const next = { ...p }
+      if (next[id] !== undefined) delete next[id]
+      else next[id] = String(owed)
+      return next
+    })
+  const toggleAll = () => setPicked(allOn ? {} : Object.fromEntries(open.map((r) => [r.l.id, picked[r.l.id] ?? String(r.owed)])))
 
   const request = async () => {
     if (busy || !target) return
-    if (blockedWhy) return setError(blockedWhy)
+    if (blockedWhy) {
+      setTried(true)
+      return setError(blockedWhy)
+    }
     setBusy(true)
     setError(null)
     try {
@@ -87,6 +140,7 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
         target: target.key,
         jobWorkerId,
         notes: notes.trim() || null,
+        lines: chosen.map((r) => ({ key: r.l.id, qty: r.qty })),
         requestId: requestId.current,
       })
       requestId.current = newRequestId()
@@ -97,17 +151,24 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
     }
   }
 
+  const num = 'whitespace-nowrap text-right text-sm tabular-nums'
   return (
     <FormFrame
       icon={ClipboardList}
       title="Request Job Work Out"
       subtitle={mo ? `${mo.moNumber}${target ? ` · ${target.process}` : ''}` : 'Ask the store to send this order’s materials to the job worker'}
-      width="max-w-3xl"
+      width="max-w-6xl"
       primaryInHeader={false}
       onClose={onClose}
       busy={busy}
       error={error}
-      footerNote="The store approves it on Inventory → Job Work Out, then scans and sends it out."
+      footerNote={
+        tried && blockedWhy ? (
+          <span className="warn-text">{blockedWhy}</span>
+        ) : (
+          'The store approves it on Inventory → Job Work Out, then scans and sends it, in one lot or on several challans.'
+        )
+      }
       footer={
         <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
           Cancel
@@ -116,6 +177,7 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
       primary={
         <button type="button" className="btn-primary" onClick={() => void request()} disabled={busy || loading || !target} data-jwo-request-send>
           {busy ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />} Request
+          {chosen.length ? ` ${chosen.length} ${chosen.length === 1 ? 'material' : 'materials'}` : ''}
         </button>
       }
     >
@@ -126,7 +188,7 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
           <p className="text-sm">Nothing on {mo?.moNumber ?? 'this order'} is done outside.</p>
         ) : (
           <>
-            <Section icon={Factory} title="What goes out">
+            <Section icon={Factory} title="Work and job worker">
               <div className="space-y-3">
                 {data.targets.length > 1 && (
                   <div className="flex flex-wrap gap-2" role="tablist" aria-label="Outside process">
@@ -147,75 +209,181 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
                     ))}
                   </div>
                 )}
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="border-border bg-secondary/40 rounded-lg border px-3 py-2">
+                <div className="grid items-start gap-4 md:grid-cols-2">
+                  {/* What the job worker does: the stages as steps, and what it costs. */}
+                  <div className="border-border bg-secondary/40 rounded-lg border p-3">
                     <div className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wide">{target.complete ? 'Complete outsource' : 'Outside process'}</div>
-                    <div className="text-foreground mt-0.5 font-semibold">{target.complete ? target.stages.join(' → ') : target.process}</div>
+                    <div className="mt-2 flex flex-wrap items-center gap-1">
+                      {(target.complete && target.stages.length ? target.stages : [target.process]).map((s, i) => (
+                        <span key={`${s}-${i}`} className="inline-flex items-center gap-1">
+                          {i > 0 && <ChevronRight size={13} className="text-muted-foreground" aria-hidden />}
+                          <span className="border-border bg-card text-foreground rounded-md border px-2 py-0.5 text-xs font-medium">{s}</span>
+                        </span>
+                      ))}
+                    </div>
                     {target.rate != null && mo && (
-                      <div className="text-muted-foreground text-xs">
-                        {formatRupees(target.rate)}/pc × {fmt(mo.totalPlannedQty)} pcs
+                      <div className="text-muted-foreground mt-2.5 text-xs">
+                        {formatRupees(target.rate)}/pc × {fmt(mo.totalPlannedQty)} pcs ={' '}
+                        <b className="text-foreground font-semibold">{formatRupees(target.rate * mo.totalPlannedQty)}</b>
                       </div>
                     )}
                   </div>
-                  <label className="block min-w-0">
-                    <span className="form-label">Job worker</span>
-                    <select className="form-input" value={jobWorkerId} onChange={(e) => setJobWorkerId(e.target.value)} aria-label="Job worker" data-jwo-request-worker>
-                      <option value="">Pick the job worker</option>
-                      {data.jobWorkers.map((w) => (
-                        <option key={w.id} value={w.id}>
-                          {w.name}
-                          {w.id === target.jobWorker?.id ? ' (on the order)' : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <div className="space-y-3">
+                    <label className="block min-w-0">
+                      <span className="form-label">Job worker</span>
+                      <select
+                        className={`form-input ${tried && !jobWorkerId ? 'border-accent' : ''}`}
+                        value={jobWorkerId}
+                        onChange={(e) => setJobWorkerId(e.target.value)}
+                        aria-label="Job worker"
+                        data-jwo-request-worker
+                      >
+                        <option value="">Pick the job worker</option>
+                        {data.jobWorkers.map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.name}
+                            {w.id === target.jobWorker?.id ? ' (on the order)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="form-label">Note for the store</span>
+                      <input className="form-input" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={1000} placeholder="Optional" />
+                    </label>
+                  </div>
                 </div>
               </div>
             </Section>
-            <Section icon={ClipboardList} title="Materials asked for">
+
+            <Section
+              icon={Package}
+              title="Materials to send"
+              actions={
+                rows.length ? (
+                  <span className="text-muted-foreground text-xs" data-jwo-request-count>
+                    {chosen.length} of {open.length} picked
+                  </span>
+                ) : undefined
+              }
+            >
               {!rows.length ? (
                 <p className="flex items-start gap-2 text-sm">
                   <AlertTriangle size={15} className="mt-0.5 shrink-0 text-amber-500" /> No material of {mo?.moNumber} is for {target.process}. Check the BOM.
                 </p>
               ) : (
-                <div className="-mx-4 -mb-3.5 -mt-3 overflow-x-auto">
-                  <table className="data-table" data-jwo-request-lines>
-                    <thead>
-                      <tr>
-                        <th>Material</th>
-                        <th>Whose</th>
-                        <th style={{ textAlign: 'right' }}>Needed</th>
-                        <th style={{ textAlign: 'right' }} title="Sent already, or asked for on a requisition for our floor">Sent or on a requisition</th>
-                        <th style={{ textAlign: 'right' }}>Asked for now</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {rows.map((r) => (
-                        <tr key={r.l.id} data-jwo-request-line={r.l.item.code}>
-                          <td className="text-sm">
-                            {r.l.item.name.trim()}
-                            <span className="text-muted-foreground block font-mono text-[11px]">{r.l.item.code}</span>
-                          </td>
-                          <td className="whitespace-nowrap text-sm">{r.l.ownership === 'CUSTOMER_OWNED' ? `${r.l.ownerCustomer?.name ?? 'Customer'}'s` : 'Ours'}</td>
-                          <td className="whitespace-nowrap text-right text-sm tabular-nums">
-                            {fmt(r.asked)} {r.unit}
-                          </td>
-                          <td className="whitespace-nowrap text-right text-sm tabular-nums">{fmt(r.sent)}</td>
-                          <td className={`whitespace-nowrap text-right text-sm tabular-nums ${r.owed > 0 ? 'font-semibold' : 'text-muted-foreground'}`}>
-                            {fmt(r.owed)} {r.unit}
-                          </td>
+                <>
+                  <p className="text-muted-foreground mb-3 text-sm">
+                    Tick what goes now and how much. Leave out what is not ready: it can be asked for later, on the same request.
+                  </p>
+                  <div className="-mx-4 -mb-3.5 overflow-x-auto">
+                    <table className="data-table w-full table-fixed" data-jwo-request-lines>
+                      <colgroup>
+                        <col style={{ width: '3rem' }} />
+                        <col />
+                        <col style={{ width: '9.5rem' }} />
+                        <col style={{ width: '7.5rem' }} />
+                        <col style={{ width: '8rem' }} />
+                        {anyOnRequest && <col style={{ width: '8rem' }} />}
+                        <col style={{ width: '8rem' }} />
+                        <col style={{ width: '10rem' }} />
+                      </colgroup>
+                      <thead>
+                        <tr>
+                          <th>
+                            <input
+                              type="checkbox"
+                              className="accent-primary h-4 w-4 align-middle"
+                              checked={allOn}
+                              ref={(el) => {
+                                if (el) el.indeterminate = someOn
+                              }}
+                              onChange={toggleAll}
+                              disabled={!open.length || busy}
+                              aria-label={allOn ? 'Untick every material' : 'Tick every material'}
+                              data-jwo-request-all
+                            />
+                          </th>
+                          <th>Material</th>
+                          <th>Whose</th>
+                          <th style={{ textAlign: 'right' }}>Needed</th>
+                          <th style={{ textAlign: 'right' }} title="Sent already, or asked for on a requisition for our floor">
+                            Sent · on req.
+                          </th>
+                          {anyOnRequest && (
+                            <th style={{ textAlign: 'right' }} title="On the open request, not sent yet">
+                              On request
+                            </th>
+                          )}
+                          <th style={{ textAlign: 'right' }}>Still to send</th>
+                          <th style={{ textAlign: 'right' }}>Send now</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody>
+                        {rows.map((r) => {
+                          const theirs = r.l.ownership === 'CUSTOMER_OWNED'
+                          const done = r.owed <= 0
+                          return (
+                            <tr key={r.l.id} className={done ? 'opacity-60' : r.on ? 'bg-primary/5' : undefined} data-jwo-request-line={r.l.item.code}>
+                              <td>
+                                <input
+                                  type="checkbox"
+                                  className="accent-primary h-4 w-4 align-middle"
+                                  checked={r.on}
+                                  disabled={done || busy}
+                                  onChange={() => toggle(r.l.id, r.owed)}
+                                  aria-label={`Send ${r.l.item.name.trim()}`}
+                                  data-jwo-request-pick={r.l.item.code}
+                                />
+                              </td>
+                              <td className="min-w-0 text-sm">
+                                <span className="block truncate" title={r.l.item.name.trim()}>
+                                  {r.l.item.name.trim()}
+                                </span>
+                                <span className="text-muted-foreground block font-mono text-[11px]">{r.l.item.code}</span>
+                              </td>
+                              <td>
+                                <span
+                                  className={`inline-block max-w-full truncate rounded-full px-2 py-0.5 text-xs font-medium ${theirs ? 'bg-violet-500/10 text-violet-700 dark:text-violet-300' : 'bg-secondary text-muted-foreground'}`}
+                                  title={theirs ? `${r.l.ownerCustomer?.name ?? 'Customer'}'s material` : 'Our own'}
+                                >
+                                  {theirs ? `${r.l.ownerCustomer?.name ?? 'Customer'}'s` : 'Ours'}
+                                </span>
+                              </td>
+                              <td className={num}>
+                                {fmt(r.required)} <span className="text-muted-foreground text-xs">{r.unit}</span>
+                              </td>
+                              <td className={num}>{fmt(r.gone)}</td>
+                              {anyOnRequest && <td className={num}>{r.onRequest > 0 ? fmt(r.onRequest) : <span className="text-muted-foreground">—</span>}</td>}
+                              <td className={`${num} ${done ? 'text-muted-foreground' : 'font-semibold'}`}>{done ? 'Sent in full' : fmt(r.owed)}</td>
+                              <td>
+                                {done ? null : r.on ? (
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <StepInput
+                                      decimals
+                                      className={`form-input h-8 text-right text-sm tabular-nums ${r.over || (tried && r.empty) ? 'border-accent' : ''}`}
+                                      value={picked[r.l.id] ?? ''}
+                                      max={r.owed}
+                                      placeholder="0"
+                                      onValueChange={(v) => setPicked((p) => ({ ...p, [r.l.id]: v }))}
+                                      aria-label={`${r.l.item.name.trim()} to send now`}
+                                      data-jwo-request-qty={r.l.item.code}
+                                    />
+                                    <span className="text-muted-foreground w-8 shrink-0 truncate text-xs">{r.unit}</span>
+                                  </div>
+                                ) : (
+                                  <span className="text-muted-foreground block text-right text-xs">Not now</span>
+                                )}
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
             </Section>
-            <label className="block">
-              <span className="form-label">Note for the store</span>
-              <input className="form-input" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={1000} placeholder="Anything the store should know" />
-            </label>
-            {blockedWhy && <p className="warn-text text-xs">{blockedWhy}</p>}
           </>
         )}
       </div>

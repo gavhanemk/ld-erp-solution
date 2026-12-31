@@ -94,6 +94,10 @@ interface OutLine {
   /** Asked for on the order's requisitions before it went outside (an open one at what it asks, a closed one at what it issued). */
   onRequisitions: number
   owed: number
+  /** On the order's open requests and not sent yet (waiting or approved). */
+  onRequest: number
+  /** What may go now: still owed, and no more than the approved request leaves (its materials, picked when asked). */
+  sendable: number
 }
 
 const keyOf = (itemId: string, ownership: string, ownerCustomerId: string | null | undefined) => `${itemId}|${ownership}|${ownerCustomerId ?? ''}`
@@ -189,7 +193,7 @@ async function sentFor(db: Db, moId: string, t: JobWorkOutTarget) {
  * this order, already sent as "issued", free stock store by store, the stickered packages on the racks, and which
  * go by their stickers. Reads only.
  */
-export async function jobWorkOutPlan(db: Db, moId: string, targetKey?: string | null) {
+export async function jobWorkOutPlan(db: Db, moId: string, targetKey?: string | null, opts: { forSend?: boolean } = {}) {
   const { mode, route, targets } = await jobWorkOutTargets(db, moId)
   const target = targets.find((t) => t.key === targetKey) ?? (targetKey ? null : targets[0] ?? null)
   if (!target) {
@@ -203,7 +207,7 @@ export async function jobWorkOutPlan(db: Db, moId: string, targetKey?: string | 
   for (const r of rows) {
     const k = keyOf(r.item.id, r.ownership, r.ownerCustomerId)
     const g = grouped.get(k) ?? {
-      line: { key: k, itemId: r.item.id, ownership: r.ownership, ownerCustomerId: r.ownerCustomerId, required: 0, sent: sent.get(k) ?? 0, onRequisitions: 0, owed: 0 },
+      line: { key: k, itemId: r.item.id, ownership: r.ownership, ownerCustomerId: r.ownerCustomerId, required: 0, sent: sent.get(k) ?? 0, onRequisitions: 0, owed: 0, onRequest: 0, sendable: 0 },
       stores: r.stores,
       defaultStoreId: r.defaultStoreId,
       styles: new Set<string>(),
@@ -216,6 +220,41 @@ export async function jobWorkOutPlan(db: Db, moId: string, targetKey?: string | 
   // Asked for on a requisition already (before the process went outside): the store issues that, so it is not sent too.
   for (const g of grouped.values()) g.line.owed = round3(Math.max(0, g.line.required - g.line.sent - g.line.onRequisitions))
   const lines = [...grouped.values()].map((g) => g.line)
+  /*
+   * What the open requests ask for and have not sent yet, material by material (31 Dec 2026, the owner: "select which
+   * materials they want to send"): a send goes no further than the approved request, so picking some materials, or
+   * part of one, holds the rest back until it is asked for. With no approved request the send is refused anyway.
+   */
+  const open = await db.jobWorkOrder.findMany({
+    where: { ...ordersOf(moId, target), status: { in: [...APPROVED, 'DRAFT'] } },
+    select: {
+      status: true,
+      lines: { select: { inputItemId: true, ownership: true, ownerCustomerId: true, plannedQty: true } },
+      challans: { where: { status: { not: 'CANCELLED' } }, select: { lines: { select: { itemId: true, ownership: true, ownerCustomerId: true, qty: true } } } },
+    },
+  })
+  const askedLeft = new Map<string, number>()
+  const approvedLeft = new Map<string, number>()
+  for (const o of open) {
+    const gone = new Map<string, number>()
+    for (const l of o.challans.flatMap((c) => c.lines)) {
+      const k = keyOf(l.itemId, l.ownership, l.ownerCustomerId)
+      gone.set(k, round3((gone.get(k) ?? 0) + Number(l.qty)))
+    }
+    for (const l of o.lines) {
+      const k = keyOf(l.inputItemId, l.ownership, l.ownerCustomerId)
+      const left = Math.max(0, round3(Number(l.plannedQty) - (gone.get(k) ?? 0)))
+      askedLeft.set(k, round3((askedLeft.get(k) ?? 0) + left))
+      if (o.status !== 'DRAFT') approvedLeft.set(k, round3((approvedLeft.get(k) ?? 0) + left))
+    }
+  }
+  const anyApproved = open.some((o) => o.status !== 'DRAFT')
+  for (const l of lines) {
+    l.onRequest = askedLeft.get(l.key) ?? 0
+    l.sendable = anyApproved ? round3(Math.min(l.owed, approvedLeft.get(l.key) ?? 0)) : l.owed
+  }
+  // The send window reads "still to send" as asked − gone: for it, what is asked is what the approved request lets go.
+  const askedShown = (l: OutLine) => (opts.forSend ? round3(l.sent + l.onRequisitions + l.sendable) : l.required)
   const itemIds = [...new Set(lines.map((l) => l.itemId))]
   const [items, packs, stickered, rule] = await Promise.all([
     db.item.findMany({
@@ -267,8 +306,10 @@ export async function jobWorkOutPlan(db: Db, moId: string, targetKey?: string | 
       const storeId = g.defaultStoreId ?? plan.warehouses[0]?.id ?? ''
       return {
         id: g.line.key,
-        requestedQty: g.line.required,
+        requestedQty: askedShown(g.line),
         issuedQty: round3(g.line.sent + g.line.onRequisitions),
+        // The request window's figures for it (Request Job Work Out).
+        need: { required: g.line.required, sent: g.line.sent, onRequisitions: g.line.onRequisitions, owed: g.line.owed, onRequest: g.line.onRequest, sendable: g.line.sendable },
         purpose: null,
         styleNo: [...g.styles].join(', ') || null,
         ownership: g.line.ownership,
@@ -278,7 +319,7 @@ export async function jobWorkOutPlan(db: Db, moId: string, targetKey?: string | 
       }
     }),
     data: {
-      lines: lines.map((l) => ({ id: l.key, requestedQty: l.required, issuedQty: round3(l.sent + l.onRequisitions), purchaseQty: null, fulfilment: 'PENDING' })),
+      lines: lines.map((l) => ({ id: l.key, requestedQty: askedShown(l), issuedQty: round3(l.sent + l.onRequisitions), purchaseQty: null, fulfilment: 'PENDING' })),
       bought: [],
       events: [],
       reservations: [],
@@ -539,17 +580,26 @@ const openRequest = (tx: Prisma.TransactionClient, moId: string, target: JobWork
     select: { id: true, orderNumber: true, status: true, lines: { select: { id: true, lineNo: true, inputItemId: true, ownership: true, ownerCustomerId: true, plannedQty: true } } },
   }).then((all) => all.find((o) => (APPROVED as readonly string[]).includes(o.status)) ?? all[0] ?? null)
 
-/** A request's lines brought up to what is needed now: a material it lacks added, one needing more raised. */
-async function topUp(tx: Prisma.TransactionClient, order: NonNullable<Awaited<ReturnType<typeof openRequest>>>, lines: OutLine[]) {
+/**
+ * A request's lines brought up to what is asked now: a material it lacks added, one asking more raised — to what has
+ * gone on it plus what is asked now, never lowered. `askOf` is what is asked of a material now (picked, or all owed).
+ */
+async function topUp(tx: Prisma.TransactionClient, order: NonNullable<Awaited<ReturnType<typeof openRequest>>>, lines: OutLine[], askOf: (l: OutLine) => number) {
   let no = Math.max(0, ...order.lines.map((l) => l.lineNo))
+  const gone = new Map<string, number>()
+  for (const l of await tx.jobWorkChallanLine.findMany({ where: { challan: { orderId: order.id, status: { not: 'CANCELLED' } } }, select: { itemId: true, ownership: true, ownerCustomerId: true, qty: true } })) {
+    const k = keyOf(l.itemId, l.ownership, l.ownerCustomerId)
+    gone.set(k, round3((gone.get(k) ?? 0) + Number(l.qty)))
+  }
   for (const l of lines) {
-    const need = needOf(l)
+    const ask = askOf(l)
+    if (ask <= 0.0005 || needOf(l) <= 0) continue
+    const need = round3((gone.get(l.key) ?? 0) + ask)
     const have = order.lines.find((x) => keyOf(x.inputItemId, x.ownership, x.ownerCustomerId) === l.key)
     if (have) {
       if (Number(have.plannedQty) + 1e-9 < need) await tx.jobWorkOrderLine.update({ where: { id: have.id }, data: { plannedQty: need, expectedOutputQty: need } })
       continue
     }
-    if (need <= 0) continue
     await tx.jobWorkOrderLine.create({
       data: { orderId: order.id, lineNo: ++no, inputItemId: l.itemId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, plannedQty: need, outputItemId: l.itemId, yieldPerInput: 1, expectedOutputQty: need },
     })
@@ -557,13 +607,13 @@ async function topUp(tx: Prisma.TransactionClient, order: NonNullable<Awaited<Re
 }
 
 /** The approved request a send goes on (31 Dec 2026, the owner: the MO asks, the store approves, then sends). */
-async function approvedOrderFor(tx: Prisma.TransactionClient, mo: Awaited<ReturnType<typeof moFor>>, target: JobWorkOutTarget, jobWorkerId: string, lines: OutLine[]) {
+async function approvedOrderFor(tx: Prisma.TransactionClient, mo: Awaited<ReturnType<typeof moFor>>, target: JobWorkOutTarget, jobWorkerId: string) {
   const found = await openRequest(tx, mo.id, target, jobWorkerId)
   if (!found) {
     throw new AppError(`Nothing is requested for ${target.process} of ${mo.moNumber} to this job worker. Raise the Job Work Out request on the order's Job work tab first.`, 409, 'NOT_REQUESTED')
   }
   if (found.status === 'DRAFT') throw new AppError(`${found.orderNumber} waits for approval. Approve it first, then send.`, 409, 'NOT_APPROVED')
-  await topUp(tx, found, lines)
+  // Never grown here: what goes is what was asked for and approved (the send is checked against it above).
   return found.id
 }
 
@@ -572,6 +622,11 @@ export const requestJobWorkOutSchema = z.object({
   jobWorkerId: z.string({ required_error: 'Pick the job worker' }).min(1, 'Pick the job worker'),
   notes: optText(1000),
   requestId: z.string().optional(),
+  /** The materials picked to send, each with how much (31 Dec 2026, the owner): left out, everything still owed. */
+  lines: z
+    .array(z.object({ key: z.string().min(1), qty: z.number().positive('A quantity is more than nothing') }))
+    .max(200)
+    .optional(),
 })
 
 /**
@@ -586,16 +641,28 @@ export async function requestJobWorkOut(tx: Prisma.TransactionClient, moId: stri
   if (mo.status === 'DRAFT') throw new AppError(`Release ${mo.moNumber} before sending anything out for it.`, 409, 'NOT_RELEASED')
   if (mo.status === 'CLOSED' || mo.status === 'COMPLETED') throw new AppError(`${mo.moNumber} is ${mo.status.toLowerCase()}, so nothing more goes out for it.`, 409, 'NOT_OPEN')
   await assertNotCancelling(tx, mo.soId, 'nothing more goes out for it')
-  const { target, lines } = await jobWorkOutPlan(tx, moId, body.target)
+  const { target, lines, view } = await jobWorkOutPlan(tx, moId, body.target)
   if (!target) throw new AppError(`Nothing of ${mo.moNumber} is done outside.`, 409, 'NOT_OUTSIDE')
+  // Picked materials and quantities: each still owed, none over what is still to send. Not picked: all that is owed.
+  const nameOf = (key: string) => view?.lines.find((v) => v.id === key)?.item.name.trim() ?? 'A material'
+  const picks = body.lines ? new Map<string, number>() : null
+  for (const p of body.lines ?? []) {
+    const l = lines.find((x) => x.key === p.key)
+    if (!l || l.owed <= 0.0005) throw new AppError(`${nameOf(p.key)} has nothing left to send for ${mo.moNumber}. Close the window and open it again.`, 409, 'NOTHING_OWED')
+    const qty = round3((picks!.get(p.key) ?? 0) + p.qty)
+    if (qty > l.owed + 1e-6) throw new AppError(`${nameOf(p.key)}: only ${l.owed} is still to send for ${mo.moNumber}, and ${qty} is asked.`, 400, 'MORE_THAN_OWED')
+    picks!.set(p.key, qty)
+  }
+  if (picks && !picks.size) throw new AppError('Pick at least one material to send.', 400, 'NOTHING_PICKED')
+  const askOf = (l: OutLine) => (picks ? (picks.get(l.key) ?? 0) : l.owed)
   const worker = await tx.supplier.findUnique({ where: { id: body.jobWorkerId }, select: { isActive: true, isJobWorker: true } })
   if (!worker?.isActive || !worker.isJobWorker) throw new AppError('Pick an active job worker.', 400, 'BAD_JOB_WORKER')
   const open = await openRequest(tx, mo.id, target, body.jobWorkerId)
   if (open) {
-    await topUp(tx, open, lines)
+    await topUp(tx, open, lines, askOf)
     return { id: open.id, orderNumber: open.orderNumber, status: open.status, isNew: false }
   }
-  const asked = lines.filter((l) => l.owed > 0 && needOf(l) > 0)
+  const asked = lines.filter((l) => askOf(l) > 0.0005 && needOf(l) > 0)
   if (!asked.length) throw new AppError(`Everything for ${target.process} of ${mo.moNumber} has gone out already, or is on a requisition.`, 409, 'NOTHING_OWED')
   const made = await createOrder(
     tx,
@@ -609,7 +676,7 @@ export async function requestJobWorkOut(tx: Prisma.TransactionClient, moId: stri
       inspectionRequired: true,
       notes: body.notes?.trim() || `${target.process} for ${mo.moNumber}, requested from its Job work tab`,
       release: false,
-      lines: asked.map((l) => ({ inputItemId: l.itemId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, plannedQty: needOf(l) })),
+      lines: asked.map((l) => ({ inputItemId: l.itemId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, plannedQty: askOf(l) })),
     },
     user.id,
     { fromMoPlan: true },
@@ -739,6 +806,16 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
         'MORE_THAN_NEEDED',
       )
     }
+    // No further than the approved request: a material not picked, or more than was asked, is asked for first.
+    if (qty > l.sendable + 1e-6) {
+      throw new AppError(
+        l.sendable > 0
+          ? `${names.get(lineId)}: the approved request lets only ${l.sendable} more go, and this sends ${qty}. Ask for the rest with Request Job Work Out on the order's Job work tab.`
+          : `${names.get(lineId)} is not on the approved request. Ask for it with Request Job Work Out on the order's Job work tab, and have it approved.`,
+        409,
+        'MORE_THAN_REQUESTED',
+      )
+    }
   }
 
   // What goes with no sticker comes from the stock there that has none: stickers and stock move together.
@@ -763,7 +840,7 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
     }
   }
 
-  const orderId = await approvedOrderFor(tx, mo, target, body.jobWorkerId, lines.filter((l) => needOf(l) > 0 || total.has(l.key)))
+  const orderId = await approvedOrderFor(tx, mo, target, body.jobWorkerId)
   if (noWhy) throw new AppError(noWhy, 400, 'NO_SCAN_REASON')
   const eWayOf = (storeId: string) => body.eWayBills.find((w) => w.warehouseId === storeId)
   const challans = []

@@ -156,6 +156,38 @@ async function main() {
         const again2 = await out.requestJobWorkOut(tx, mo.id, { target: 'complete', jobWorkerId: w1.id }, clerk)
         check('asked again while part sent: the approved request, still one', again2.id === asked.id && again2.status === 'IN_PROGRESS' && !again2.isNew, again2)
 
+        // ── Materials picked to send (31 Dec 2026, the owner): only some, or part of one; the rest asked for later ──
+        const mo2 = await createMo(tx, createMoSchema.parse({ ...base, makeMode: 'COMPLETE_OUTSOURCE', outsourceJobWorkerId: w1.id, outsourceRate: 120, lines: [line] }), admin.id)
+        await tx.manufacturingOrder.update({ where: { id: mo2.id }, data: { status: 'RELEASED' } })
+        const keyOf2 = (itemId: string) => plan.lines.find((l) => l.itemId === itemId)!.key
+        const send2 = (lines: Array<{ lineId: string; warehouseId: string; issueQty: number; unscannedReason?: string }>) =>
+          out.sendJobWorkOut(tx, mo2.id, out.sendJobWorkOutSchema.parse({ target: 'complete', jobWorkerId: w1.id, eWayBillNo: EWAY, lines }), user)
+        const btn = (issueQty: number) => ({ lineId: keyOf2(button.id), warehouseId: trimStore.id, issueQty, unscannedReason: 'No sticker on this packet' })
+        refused = ''
+        await out.requestJobWorkOut(tx, mo2.id, { target: 'complete', jobWorkerId: w1.id, lines: [{ key: keyOf2(button.id), qty: 900 }] }, clerk).catch((e) => (refused = codeOf(e)))
+        check('picked: no more than is still to send (800 buttons)', refused === 'MORE_THAN_OWED', refused)
+        refused = ''
+        await out.requestJobWorkOut(tx, mo2.id, { target: 'complete', jobWorkerId: w1.id, lines: [] }, clerk).catch((e) => (refused = codeOf(e)))
+        check('picked: nothing picked is refused', refused === 'NOTHING_PICKED', refused)
+        const r2 = await out.requestJobWorkOut(tx, mo2.id, { target: 'complete', jobWorkerId: w1.id, lines: [{ key: keyOf2(button.id), qty: 30 }] }, clerk)
+        const lines2 = await tx.jobWorkOrderLine.findMany({ where: { orderId: r2.id }, select: { inputItemId: true, plannedQty: true } })
+        check('picked: the request asks only for 30 buttons, nothing else', lines2.length === 1 && lines2[0].inputItemId === button.id && Number(lines2[0].plannedQty) === 30, lines2)
+        await out.approveJobWorkOutRequest(tx, r2.id, user)
+        refused = ''
+        await send2([{ lineId: keyOf2(thread.id), warehouseId: trimStore.id, issueQty: 5 }]).catch((e) => (refused = codeOf(e)))
+        check('a material not picked does not go (thread)', refused === 'MORE_THAN_REQUESTED', refused)
+        await send2([btn(20)])
+        refused = ''
+        await send2([btn(15)]).catch((e) => (refused = codeOf(e)))
+        check('part sent: no more than the request leaves (10 of 30 buttons)', refused === 'MORE_THAN_REQUESTED', refused)
+        await send2([btn(10)])
+        check('part by part: two challans on the one request', (await tx.jobWorkChallan.count({ where: { orderId: r2.id } })) === 2)
+        const r3 = await out.requestJobWorkOut(tx, mo2.id, { target: 'complete', jobWorkerId: w1.id, lines: [{ key: keyOf2(button.id), qty: 20 }, { key: keyOf2(thread.id), qty: 10 }] }, clerk)
+        const p5 = await out.jobWorkOutPlan(tx, mo2.id)
+        const of5 = (itemId: string) => p5.lines.find((l) => l.itemId === itemId)!
+        check('asked for the rest later: the same request, still one order', r3.id === r2.id && (await tx.jobWorkOrder.count({ where: { moId: mo2.id } })) === 1, r3)
+        check('…now 20 more buttons and 10 thread may go', of5(button.id).sendable === 20 && of5(thread.id).sendable === 10 && of5(denim.id).sendable === 0, p5.lines)
+
         // ── The hub's own job work order keeps its old release ──
         const hub = await createOrder(tx, createJobWorkOrderSchema.parse({ jobWorkerId: w1.id, operationId: kaj.id, mode: 'SAME_ITEM', lines: [{ inputItemId: button.id, plannedQty: 50 }] }), clerk.id)
         await out.approveJobWorkOutRequest(tx, hub.id, noApprove)

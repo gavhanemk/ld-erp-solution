@@ -941,7 +941,7 @@ router.get('/orders/:id/job-work-out', requireAnyPermission([[MODULE, 'view'], [
   const target = typeof req.query.target === 'string' && req.query.target ? req.query.target : null
   await attachLateBoms(prisma, req.params.id)
   const [plan, jobWorkers, mo] = await Promise.all([
-    jobWorkOutPlan(prisma, req.params.id, target),
+    jobWorkOutPlan(prisma, req.params.id, target, { forSend: req.query.for === 'send' }),
     prisma.supplier.findMany({ where: { isJobWorker: true, isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     prisma.manufacturingOrder.findUnique({ where: { id: req.params.id }, select: { id: true, moNumber: true, status: true, totalPlannedQty: true, so: { select: { soNumber: true, customer: { select: { name: true } } } } } }),
   ])

@@ -18,7 +18,7 @@ import { StagesDialog } from './StagesDialog'
 import { MoDetailsDialog } from './MoDetailsDialog'
 import { LinkMoDialog } from './LinkMoDialog'
 import { SalesOrderDialog } from '@/components/sales/SalesOrderDialog'
-import { MoFlowStrip, currentMoTab, type MoFlowFacts, type MoTab } from './MoFlowStrip'
+import { MoFlowStrip, currentMoTab, type JobWorkFacts, type MoFlowFacts, type MoTab } from './MoFlowStrip'
 import { BomLinks, OrderBomWindow, type OrderBomAsk } from '@/components/masters/OrderBomWindow'
 import { MoProductionPanel } from './floor/MoProductionPanel'
 import { MoExtraMaterial } from './MoExtraMaterial'
@@ -278,6 +278,8 @@ export function ManufacturingOrderDetailDialog({
   // Work allowed ahead of its material (26 Dec 2026): the header says "Material pending"; read again as the order is.
   const material = useMaterial(mo?.steps?.length ? mo.id : null, mo)
   const [plan, setPlan] = useState<MaterialPlan | null>(null)
+  /** A complete outsource's work out and back, for the steps. */
+  const [jw, setJw] = useState<JobWorkFacts | null>(null)
   const [ask, setAsk] = useState<Ask>({})
   const [requiredDate, setRequiredDate] = useState('')
   const [loading, setLoading] = useState(false)
@@ -327,6 +329,27 @@ export function ManufacturingOrderDetailDialog({
         const data = (await api.get<{ data: MoDetail }>(`/production/orders/${id}`)).data
         setMo(data)
         setEditNote(null)
+        // Made by a job worker: the steps follow its work out and back (the Job work tab's figures), read quietly.
+        if (data.makeMode === 'COMPLETE_OUTSOURCE') {
+          void api
+            .get<{ data: { rows: Array<{ orders: Array<{ status: string }>; challans: unknown[]; jobWorker: { name: string } | null }>; garments: { planned: number; received: number; atQc: number; due: number } | null } }>(
+              `/production/orders/${id}/job-work`,
+              { fresh: true },
+            )
+            .then(({ data: w }) =>
+              setJw({
+                requested: w.rows.some((r) => r.orders.length > 0),
+                approved: w.rows.some((r) => r.orders.some((o) => o.status !== 'DRAFT' && o.status !== 'CANCELLED')),
+                sent: w.rows.some((r) => r.challans.length > 0),
+                jobWorker: w.rows.find((r) => r.jobWorker)?.jobWorker?.name ?? null,
+                planned: w.garments?.planned ?? data.totalPlannedQty,
+                received: w.garments?.received ?? 0,
+                atQc: w.garments?.atQc ?? 0,
+                due: w.garments?.due ?? data.totalPlannedQty,
+              }),
+            )
+            .catch(() => setJw(null))
+        } else setJw(null)
         if (data.steps?.length) {
           // Its sizes alongside, quietly: a failure leaves the Sizes section out, never the window.
           void api
@@ -694,6 +717,8 @@ export function ManufacturingOrderDetailDialog({
         orderClosed: mo.stage === 'ORDER_CLOSED',
         moNumber: mo.moNumber,
         jobWork: (!!mo.makeMode && mo.makeMode !== 'IN_HOUSE') || !!mo.steps?.some((x) => x.execution === 'OUTSOURCED') || (mo.jobWorkOrderCount ?? 0) > 0,
+        completeOutsource: mo.makeMode === 'COMPLETE_OUTSOURCE',
+        jw,
       }
     : null
   const picked = mo && tabPick?.moId === mo.id ? tabPick.tab : (openOn ?? null)

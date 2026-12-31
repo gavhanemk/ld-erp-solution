@@ -132,7 +132,8 @@ export function MoJobWorkOutDialog({
       setLoading(true)
       setError(null)
       try {
-        const res = await api.get<{ data: OutData }>(`/production/orders/${moId}/job-work-out${key ? `?target=${encodeURIComponent(key)}` : ''}`, { fresh: true })
+        // For a send: what the approved request still lets go, not all the order needs.
+        const res = await api.get<{ data: OutData }>(`/production/orders/${moId}/job-work-out?for=send${key ? `&target=${encodeURIComponent(key)}` : ''}`, { fresh: true })
         setData(res.data)
         setTargetKey(res.data.target?.key ?? null)
         if (!opts.keepWorker) setJobWorkerId(request?.jobWorker.id ?? res.data.target?.jobWorker?.id ?? '')

@@ -126,7 +126,7 @@ try {
 
   // ── The Job work tab: Garments back, all still due ──
   await page.goto(`${WEB}/production/orders?open=${moId}`)
-  const jwTab = page.getByRole('tab', { name: /Job work/ })
+  const jwTab = page.locator('[role="tab"][data-tab="jobwork"]').first()
   await jwTab.waitFor({ timeout: 120_000 })
   await jwTab.click()
   const panel = page.getByRole('tabpanel', { name: 'Job work' })
@@ -272,6 +272,8 @@ try {
       const cuts = (await q(`SELECT "cutOrderNumber" AS n FROM cutting_orders WHERE "moId" = $1`, [moId])).map((r) => r.n)
       const receipts = (await q(`SELECT id, "returnNumber" AS n FROM job_work_returns WHERE "challanId" = ANY($1::text[])`, [challanIds]))
       await q(`DELETE FROM trace_links WHERE "childCode" = ANY($1::text[]) OR "parentCode" = ANY($2::text[])`, [codes, [...cuts, ...receipts.map((r) => r.n)]])
+      // The job worker's charges made at Incoming QC (job work Part 5) hang on the pieces lines.
+      await q(`DELETE FROM job_work_charges WHERE "piecesLineId" IN (SELECT id FROM job_work_pieces_lines WHERE "moId" = $1)`, [moId])
       await q(`DELETE FROM job_work_pieces_lines WHERE "moId" = $1`, [moId])
       await q(`DELETE FROM wip_entries WHERE "moId" = $1`, [moId])
       await q(`DELETE FROM wip_events WHERE "moId" = $1`, [moId])
