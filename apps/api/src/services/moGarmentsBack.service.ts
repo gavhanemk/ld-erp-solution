@@ -9,6 +9,8 @@ import { syncProgress } from './floor.service'
 import { writeLinks, type LinkInput } from './sticker/traceLinks.service'
 import { namedReasons } from './jobWork/lossReasons'
 import { assertTheirChallanNew } from './jobWork/theirChallan'
+import { earnsCharge, orderChargeTerms, propose, recordCharge, type ChargeTerms } from './jobWork/charges.service'
+import { pieceValues } from './jobWork/moSettle.service'
 
 /**
  * Garments back from an order's complete outsource (job work design Part 4, 31 Dec 2026).
@@ -19,7 +21,9 @@ import { assertTheirChallanNew } from './jobWork/theirChallan'
  * the first stage of ours after the outside work — Final QC — as bundles: passed in hand there, B-grade set aside,
  * rejected and damaged held for the floor's decision, each with its reason. Rework goes back to the job worker and
  * is still due from them. Packing books finished goods as for garments made on our floor; Incoming QC never stands in
- * for Final QC, and nothing here posts to the stock ledger. The material the garments used is settled in Part 5.
+ * for Final QC, and nothing here posts to the stock ledger. The material the garments used is settled in Part 5
+ * (Settle); Incoming QC makes the job worker's charges — passed, B-grade, and rejected or damaged we pay for, at the
+ * order's rate — and proposes a debit note for those they pay for, at the value of the material in one garment.
  *
  * Each checked line makes one bundle (stickers printed and scanned on, as every bundle is) and one floor event
  * (JOB_WORK_IN), hanging off a cutting record made outside (madeOutside, one per colour per check, JW/<order>/nn).
@@ -397,11 +401,18 @@ export async function inspectGarments(tx: Tx, moId: string, data: z.infer<typeof
   if (ids.length !== data.lines.length) throw new AppError('A line is there twice: check each line once.', 400, 'TWICE')
   const found = await tx.jobWorkPiecesLine.findMany({
     where: { id: { in: ids }, moId },
-    select: { id: true, moLineId: true, sizeId: true, receivedQty: true, inspectionStatus: true, jobWorkReturn: { select: { id: true, returnNumber: true, cancelledAt: true, jobWorker: { select: { name: true } } } } },
+    select: {
+      id: true,
+      moLineId: true,
+      sizeId: true,
+      receivedQty: true,
+      inspectionStatus: true,
+      jobWorkReturn: { select: { id: true, returnNumber: true, cancelledAt: true, jobWorker: { select: { name: true } }, challan: { select: { orderId: true } } } },
+    },
   })
   const byId = new Map(found.map((f) => [f.id, f]))
   const slots = new Map(slotsOf(mo).map((s) => [slotKey(s.moLineId, s.sizeId), s]))
-  const { check } = await namedReasons(tx, data.lines.flatMap((l) => [l.rejectedQty ? l.rejectReasonId : null, l.damagedQty ? l.damagedReasonId : null]))
+  const { check, reasons } = await namedReasons(tx, data.lines.flatMap((l) => [l.rejectedQty ? l.rejectReasonId : null, l.damagedQty ? l.damagedReasonId : null]))
   for (const l of data.lines) {
     const f = byId.get(l.id)
     if (!f) throw new AppError(`One of those lines is not a receipt of garments for ${mo.moNumber}.`, 404, 'NOT_FOUND')
@@ -528,6 +539,38 @@ export async function inspectGarments(tx: Tx, moId: string, data: z.infer<typeof
   }
   await writeLinks(tx, links)
   if (made.length) await syncProgress(tx, moId)
+
+  // What the job worker earns, and what they pay for (Part 5): passed and B-grade earn the order's rate, and rejected or
+  // damaged pieces we pay for; those they pay for are proposed for a debit note at the value of one garment's material.
+  const terms = new Map<string, ChargeTerms>()
+  const values = new Map<string, Awaited<ReturnType<typeof pieceValues>>>()
+  let proposed = 0
+  let unpriced = 0
+  for (const l of data.lines) {
+    const f = byId.get(l.id)!
+    const orderId = f.jobWorkReturn.challan.orderId
+    if (!orderId) continue
+    if (!terms.has(orderId)) terms.set(orderId, await orderChargeTerms(tx, orderId))
+    const t = terms.get(orderId)!
+    const rej = l.rejectedQty && l.rejectReasonId ? reasons.get(l.rejectReasonId) : undefined
+    const dmg = l.damagedQty && l.damagedReasonId ? reasons.get(l.damagedReasonId) : undefined
+    if (l.passedQty) await recordCharge(tx, { terms: t, source: 'INSPECTION', pieces: l.passedQty, piecesLineId: l.id, grade: 'A', chargeDate: now, valueAdded: 0 })
+    if (l.bGradeQty) await recordCharge(tx, { terms: t, source: 'INSPECTION', pieces: l.bGradeQty, piecesLineId: l.id, grade: 'B', chargeDate: now, valueAdded: 0 })
+    const weOwe = (rej && earnsCharge(rej.paidBy) ? l.rejectedQty : 0) + (dmg && earnsCharge(dmg.paidBy) ? l.damagedQty : 0)
+    if (weOwe) await recordCharge(tx, { terms: t, source: 'INSPECTION', pieces: weOwe, piecesLineId: l.id, grade: 'R', chargeDate: now, valueAdded: 0 })
+    for (const [kind, qty, r] of [
+      ['REJECTED', l.rejectedQty, rej],
+      ['DAMAGED', l.damagedQty, dmg],
+    ] as const) {
+      if (!qty || !r || earnsCharge(r.paidBy)) continue
+      if (!values.has(orderId)) values.set(orderId, await pieceValues(tx, orderId))
+      const each = values.get(orderId)!(f.moLineId, f.sizeId)
+      if (each > 0) {
+        await propose(tx, { terms: t, kind, qty, valuePerUnit: each, piecesLineId: l.id, reasonId: r.id })
+        proposed += qty
+      } else unpriced += qty
+    }
+  }
   const sum = (k: 'passedQty' | 'bGradeQty' | 'reworkQty' | 'rejectedQty' | 'damagedQty') => data.lines.reduce((t, l) => t + l[k], 0)
   return {
     moNumber: mo.moNumber,
@@ -539,5 +582,9 @@ export async function inspectGarments(tx: Tx, moId: string, data: z.infer<typeof
     rejected: sum('rejectedQty'),
     damaged: sum('damagedQty'),
     jobWorker: found[0]?.jobWorkReturn.jobWorker?.name ?? null,
+    /** Rejected or damaged pieces the job worker pays for: on the Settle list for a debit note. */
+    proposed,
+    /** …and those that could not be valued (no value on what went out): to raise by hand. */
+    unpriced,
   }
 }

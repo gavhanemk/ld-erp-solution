@@ -90,6 +90,14 @@ const proposalSelect = {
   itemId: true,
   item: { select: { name: true, hsnCode: true } },
   wipEvent: { select: { theirChallanNo: true, eventDate: true } },
+  // Garments back from a complete outsource, rejected or damaged at Incoming QC (Part 5): no receipt line, no stock.
+  piecesLine: {
+    select: {
+      moLine: { select: { color: true, style: { select: { id: true, code: true, name: true, fabricItemId: true } } } },
+      size: { select: { code: true } },
+      jobWorkReturn: { select: { returnNumber: true, receiveNumber: true, challan: { select: { challanNumber: true } } } },
+    },
+  },
   returnLine: {
     select: {
       id: true,
@@ -174,8 +182,37 @@ export async function raiseDebitNote(tx: Tx, data: z.infer<typeof raiseSchema>, 
   const kind = ps[0].kind
   const worker = ps[0].jobWorker.name
   const orders = [...new Set(ps.map((p) => p.order.orderNumber))]
+  // Garments back from a complete outsource (Part 5): charged as the garment — the style's finished item in that
+  // colour, else any of its finished items, else the fabric it is made of.
+  const garmentItem = new Map<string, { id: string; hsnCode: string | null }>()
+  for (const p of ps) {
+    if (!p.piecesLine) continue
+    const st = p.piecesLine.moLine.style
+    const leaf = { styleId: st.id, type: 'FINISHED_GOOD' as const, isActive: true, variants: { none: {} } }
+    const g =
+      (await tx.item.findFirst({ where: { ...leaf, color: { equals: p.piecesLine.moLine.color, mode: 'insensitive' } }, orderBy: { code: 'asc' }, select: { id: true, hsnCode: true } })) ??
+      (await tx.item.findFirst({ where: leaf, orderBy: { code: 'asc' }, select: { id: true, hsnCode: true } })) ??
+      (st.fabricItemId ? await tx.item.findUnique({ where: { id: st.fabricItemId }, select: { id: true, hsnCode: true } }) : null)
+    if (!g) throw new AppError(`${st.code} has no finished item in Masters → Items to put the debit note's line on. Add it first.`, 400, 'NO_GARMENT_ITEM')
+    garmentItem.set(p.id, g)
+  }
+  // The order's Service Purchase Order (Part 5): the note is filed against it, so Purchase sees it with the bill.
+  const spoIds = [...new Set((await tx.jobWorkOrder.findMany({ where: { id: { in: [...new Set(ps.map((p) => p.orderId))] } }, select: { servicePoId: true } })).map((o) => o.servicePoId))]
+  const spo = spoIds.length === 1 && spoIds[0] ? await tx.purchaseOrder.findUnique({ where: { id: spoIds[0] }, select: { id: true, poNumber: true } }) : null
   const lines = ps.map((p) => {
     const qtyOf = Number(p.qty)
+    if (p.piecesLine) {
+      const g = garmentItem.get(p.id)!
+      const pl = p.piecesLine
+      return {
+        itemId: g.id,
+        description: `${KIND_WORDS[p.kind][0].toUpperCase()}${KIND_WORDS[p.kind].slice(1)} garments from ${worker} — ${p.order.orderNumber}, ${pl.moLine.style.code} ${pl.moLine.color}${pl.size ? ` size ${pl.size.code}` : ''}, ${pl.jobWorkReturn.receiveNumber ?? pl.jobWorkReturn.returnNumber} against ${pl.jobWorkReturn.challan.challanNumber}${p.reason ? `: ${p.reason.name}` : ''}`.slice(0, 500),
+        hsnCode: g.hsnCode ?? null,
+        qty: qtyOf,
+        unitPrice: Math.round((Number(p.amount) / qtyOf) * 10000) / 10000,
+        gstRate,
+      }
+    }
     if (!p.returnLine && p.itemId && p.item) {
       // Damaged on a Production Floor return: the piece itself, at the value it went out at.
       return {
@@ -211,7 +248,8 @@ export async function raiseDebitNote(tx: Tx, data: z.infer<typeof raiseSchema>, 
       issuedBy: 'OUR_COMPANY',
       docType: 'OUR_DEBIT_NOTE',
       supplierId: ps[0].jobWorkerId,
-      withoutBillReason: `Job work, ${KIND_WORDS[kind]}: ${orders.join(', ')}`.slice(0, 300),
+      withoutBillReason: `Job work, ${KIND_WORDS[kind]}: ${orders.join(', ')}${spo ? ` (Service PO ${spo.poNumber})` : ''}`.slice(0, 300),
+      poId: spo?.id ?? null,
       noteDate: data.noteDate ?? new Date(),
       notes: data.notes ?? undefined,
       lines,
@@ -635,6 +673,7 @@ export async function settleView(db: Tx, q: { orderId?: string; jobWorkerId?: st
         warehouse: { select: { name: true } },
         returnLine: { select: { item: { select: { code: true, name: true, uom: { select: { symbol: true } } } }, jobWorkReturn: { select: { returnNumber: true, receiveNumber: true } } } },
         wipEvent: { select: { theirChallanNo: true } },
+        piecesLine: { select: { moLine: { select: { color: true, style: { select: { code: true } } } }, size: { select: { code: true } }, jobWorkReturn: { select: { returnNumber: true, receiveNumber: true } } } },
         inspectionLine: { select: { inspection: { select: { inspectionNumber: true } } } },
         billings: { where: { purchaseInvoice: { status: { not: 'CANCELLED' } } }, select: { qty: true, rate: true, amount: true, reason: true, purchaseInvoice: { select: { id: true, billNumber: true, supplierInvoiceNo: true } } } },
       },
@@ -653,15 +692,24 @@ export async function settleView(db: Tx, q: { orderId?: string; jobWorkerId?: st
       process: p.order.operation?.name ?? null,
       jobWorker: { id: p.jobWorkerId, name: p.jobWorker.name },
       reason: p.reason?.name ?? null,
-      item: p.returnLine ? (p.kind === 'LOST' || p.kind === 'EXCESS_LOSS' ? p.returnLine.challanLine.item.name : p.returnLine.item.name) : (p.item?.name ?? null),
-      unit: (p.returnLine ? (p.kind === 'LOST' || p.kind === 'EXCESS_LOSS' ? p.returnLine.challanLine.item.uom?.symbol : p.returnLine.item.uom?.symbol) : p.item?.uom?.symbol) ?? null,
+      item: p.returnLine
+        ? p.kind === 'LOST' || p.kind === 'EXCESS_LOSS'
+          ? p.returnLine.challanLine.item.name
+          : p.returnLine.item.name
+        : p.piecesLine
+          ? `${p.piecesLine.moLine.style.code} ${p.piecesLine.moLine.color}${p.piecesLine.size ? ` size ${p.piecesLine.size.code}` : ''}`
+          : (p.item?.name ?? null),
+      unit: (p.returnLine ? (p.kind === 'LOST' || p.kind === 'EXCESS_LOSS' ? p.returnLine.challanLine.item.uom?.symbol : p.returnLine.item.uom?.symbol) : p.piecesLine ? 'pcs' : p.item?.uom?.symbol) ?? null,
       // Excess loss, explained: wasted at the job worker, of which the order allowed this much (its loss %).
       loss:
         p.kind === 'EXCESS_LOSS' && p.returnLine
           ? { wasted: Number(p.returnLine.wastedQty), allowed: round3(Number(p.returnLine.wastedQty) - Number(p.returnLine.excessLossQty)), pct: Number(p.order.lossNormPct) }
           : null,
-      receipt: p.returnLine?.jobWorkReturn.returnNumber ?? (p.wipEvent ? `Floor return${p.wipEvent.theirChallanNo ? ` (their ${p.wipEvent.theirChallanNo})` : ''}` : null),
-      challan: p.returnLine?.jobWorkReturn.challan.challanNumber ?? null,
+      receipt:
+        p.returnLine?.jobWorkReturn.returnNumber ??
+        (p.piecesLine ? (p.piecesLine.jobWorkReturn.receiveNumber ?? p.piecesLine.jobWorkReturn.returnNumber) : null) ??
+        (p.wipEvent ? `Floor return${p.wipEvent.theirChallanNo ? ` (their ${p.wipEvent.theirChallanNo})` : ''}` : null),
+      challan: p.returnLine?.jobWorkReturn.challan.challanNumber ?? p.piecesLine?.jobWorkReturn.challan.challanNumber ?? null,
       store: p.warehouse?.name ?? null,
       note: p.note,
       dismissReason: p.dismissReason,
@@ -680,8 +728,12 @@ export async function settleView(db: Tx, q: { orderId?: string; jobWorkerId?: st
         orderNumber: c.order.orderNumber,
         process: c.order.operation?.name ?? null,
         jobWorker: c.jobWorker,
-        item: c.returnLine?.item ?? null,
-        receipt: c.returnLine?.jobWorkReturn.receiveNumber ?? c.returnLine?.jobWorkReturn.returnNumber ?? (c.wipEvent ? `Floor return${c.wipEvent.theirChallanNo ? ` (their ${c.wipEvent.theirChallanNo})` : ''}` : null),
+        item: c.returnLine?.item ?? (c.piecesLine ? { code: c.piecesLine.moLine.style.code, name: `${c.piecesLine.moLine.style.code} ${c.piecesLine.moLine.color}${c.piecesLine.size ? ` size ${c.piecesLine.size.code}` : ''}`, uom: { symbol: 'pcs' } } : null),
+        receipt:
+          c.returnLine?.jobWorkReturn.receiveNumber ??
+          c.returnLine?.jobWorkReturn.returnNumber ??
+          (c.piecesLine ? (c.piecesLine.jobWorkReturn.receiveNumber ?? c.piecesLine.jobWorkReturn.returnNumber) : null) ??
+          (c.wipEvent ? `Floor return${c.wipEvent.theirChallanNo ? ` (their ${c.wipEvent.theirChallanNo})` : ''}` : null),
         inspection: c.inspectionLine?.inspection.inspectionNumber ?? null,
         pieces: Number(c.pieces),
         qty: Number(c.qty),

@@ -125,6 +125,8 @@ export async function recordCharge(
     inspectionLineId?: string | null
     /** A Production Floor vendor return (source FLOOR_RETURN). */
     wipEventId?: string | null
+    /** Garments back from a complete outsource, through Incoming QC (Part 5). */
+    piecesLineId?: string | null
     warehouseId?: string | null
     grade?: string | null
     chargeDate?: Date
@@ -142,6 +144,7 @@ export async function recordCharge(
       returnLineId: a.returnLineId ?? null,
       inspectionLineId: a.inspectionLineId ?? null,
       wipEventId: a.wipEventId ?? null,
+      piecesLineId: a.piecesLineId ?? null,
       chargeDate: a.chargeDate ?? new Date(),
       pieces: c.pieces,
       qty: c.qty,
@@ -175,6 +178,8 @@ export async function propose(
     wipEventId?: string | null
     itemId?: string | null
     sizeId?: string | null
+    /** Garments back from a complete outsource, rejected or damaged at Incoming QC (Part 5). */
+    piecesLineId?: string | null
   },
 ) {
   if (!(a.qty > 0)) return null
@@ -195,6 +200,7 @@ export async function propose(
       wipEventId: a.wipEventId ?? null,
       itemId: a.itemId ?? null,
       sizeId: a.sizeId ?? null,
+      piecesLineId: a.piecesLineId ?? null,
     },
     select: { id: true, amount: true },
   })

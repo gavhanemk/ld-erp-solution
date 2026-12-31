@@ -10,6 +10,7 @@ import { createJobWorkChallan, rollsOnChallans } from '../routes/inventory.route
 import { createJobWorkChallanSchema } from '../schemas/inventory.schemas'
 import { cleanEWayNo, eWayFor } from './jobWork/eway'
 import { createOrder, releaseOrder } from './jobWork/order.service'
+import { ensureServicePo, sendServicePo } from './jobWork/servicePo.service'
 import { materialPlan } from './manufacturing.service'
 import { plannedRoute, type MoRouteStage } from './moJobWork.service'
 import { assertNotCancelling } from './orderCancel.service'
@@ -623,6 +624,8 @@ export async function requestJobWorkOut(tx: Prisma.TransactionClient, moId: stri
       ...(rate != null ? { rate, rateBasis: 'PER_PIECE', rateCardId: null, rateSource: `${mo.moNumber}'s job work rate, ₹${rate} a piece` } : {}),
     },
   })
+  // Its Service Purchase Order, made with it (Part 5): the process as the service, the order's pieces at its rate.
+  await ensureServicePo(tx, made.id, user.id)
   const order = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: made.id }, select: { id: true, orderNumber: true, status: true } })
   return { ...order, isNew: true }
 }
@@ -641,7 +644,13 @@ export async function approveJobWorkOutRequest(tx: Prisma.TransactionClient, ord
     // The hub's own order: released by whoever may change job work orders, as before.
     throw new AppError(`Releasing ${o.orderNumber} needs Inventory's edit right.`, 403, 'FORBIDDEN')
   }
-  return releaseOrder(tx, orderId, user.id)
+  const released = await releaseOrder(tx, orderId, user.id)
+  // The job worker is given the work: its Service Purchase Order goes out with it (Part 5).
+  if (o.moScope) {
+    await ensureServicePo(tx, orderId, user.id)
+    await sendServicePo(tx, orderId)
+  }
+  return released
 }
 
 /**

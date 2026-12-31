@@ -5358,11 +5358,25 @@ export async function createCustomerReturn(tx: Prisma.TransactionClient, data: z
       }
     }
   }
-  // The order the leftover is from: given, or the receipt's.
-  const soId = data.soId ?? (data.grnId ? (await tx.customerGRN.findUnique({ where: { id: data.grnId }, select: { soId: true } }))?.soId ?? null : null)
+  // The manufacturing order it is left over from (job work Part 5): the customer's, a direct MO's or its sales order's.
+  const mo = data.moId
+    ? await tx.manufacturingOrder.findUnique({ where: { id: data.moId }, select: { id: true, moNumber: true, soId: true, customerId: true, so: { select: { customerId: true } } } })
+    : null
+  if (data.moId && (!mo || (mo.so?.customerId ?? mo.customerId) !== data.customerId)) throw new AppError("That manufacturing order is not this customer's", 400, 'MO_NOT_THEIRS')
+  // Back from a job worker first: the receipt it came back on, on this order's challans when an order is named.
+  if (data.jobWorkReturnId) {
+    const jr = await tx.jobWorkReturn.findUnique({ where: { id: data.jobWorkReturnId }, select: { returnNumber: true, cancelledAt: true, challan: { select: { moId: true, order: { select: { moId: true } } } } } })
+    if (!jr) throw new AppError('That job work receipt does not exist', 404, 'NOT_FOUND')
+    if (jr.cancelledAt) throw new AppError(`${jr.returnNumber} was cancelled.`, 400, 'RECEIPT_CANCELLED')
+    const its = jr.challan.moId ?? jr.challan.order?.moId ?? null
+    if (mo && its && its !== mo.id) throw new AppError(`${jr.returnNumber} came back on another order's challan.`, 400, 'NOT_THIS_ORDER')
+  }
+  // The order the leftover is from: given, or the receipt's, or the manufacturing order's.
+  const soId = data.soId ?? (data.grnId ? (await tx.customerGRN.findUnique({ where: { id: data.grnId }, select: { soId: true } }))?.soId ?? null : null) ?? mo?.soId ?? null
   if (data.soId) {
     const so = await tx.salesOrder.findUnique({ where: { id: data.soId }, select: { customerId: true, soNumber: true } })
     if (!so || so.customerId !== data.customerId) throw new AppError("That order is not this customer's", 400, 'ORDER_NOT_THEIRS')
+    if (mo?.soId && mo.soId !== data.soId) throw new AppError(`${mo.moNumber} is another sales order's.`, 400, 'MO_NOT_ON_ORDER')
   }
 
   const items = await tx.item.findMany({
@@ -5378,6 +5392,8 @@ export async function createCustomerReturn(tx: Prisma.TransactionClient, data: z
       customerId: data.customerId,
       grnId: data.grnId ?? null,
       soId,
+      moId: mo?.id ?? null,
+      jobWorkReturnId: data.jobWorkReturnId ?? null,
       warehouseId: data.warehouseId,
       returnDate: when,
       reason: data.reason,
@@ -7004,6 +7020,8 @@ async function parentChallansOf(tx: Prisma.TransactionClient, challanId: string)
  * body may: each line's excess loss, why damaged, and what is written off as lost (D2).
  */
 type JobWorkReturnIn = Omit<z.infer<typeof createJobWorkReturnSchema>, 'lines'> & {
+  /** Booked by Settle (job work Part 5): what was used, returned, consumed beyond and lost — no goods arrived. */
+  settlement?: boolean
   lines: Array<
     z.infer<typeof createJobWorkReturnSchema>['lines'][number] & {
       excessLossQty?: number
@@ -7029,6 +7047,8 @@ type JobWorkReturnIn = Omit<z.infer<typeof createJobWorkReturnSchema>, 'lines'> 
       uomFactor?: number | null
       /** Short in transit, and why (Part 4). */
       shortReasonId?: string | null
+      /** Used in the pieces the job worker made and sent back, by the BOM (Settle, Part 5). */
+      usedQty?: number
     }
   >
 }
@@ -7083,10 +7103,10 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
     // The same thing back: every piece settled is good, rejected, damaged,
     // wasted or lost. "600 sent, 597 back" must say where the other 3 went.
     if (line.itemId === o.line.itemId) {
-      const accounted = round3(line.receivedQty + (line.unworkedQty ?? 0) + (line.rejectedQty ?? 0) + (line.damagedQty ?? 0) + (line.wastedQty ?? 0) + (line.lostQty ?? 0))
+      const accounted = round3(line.receivedQty + (line.unworkedQty ?? 0) + (line.rejectedQty ?? 0) + (line.damagedQty ?? 0) + (line.wastedQty ?? 0) + (line.lostQty ?? 0) + (line.usedQty ?? 0))
       if (accounted !== round3(line.consumedQty)) {
         throw new AppError(
-          `${nameWithShade(o.line.item)}: ${line.receivedQty} good + ${line.rejectedQty ?? 0} rejected + ${line.damagedQty ?? 0} damaged + ${line.wastedQty ?? 0} wasted${line.lostQty ? ` + ${line.lostQty} lost` : ''} is ${accounted}, but ${line.consumedQty} is being settled. They have to add up.`,
+          `${nameWithShade(o.line.item)}: ${line.usedQty ? `${line.usedQty} used + ` : ''}${line.receivedQty} good + ${line.rejectedQty ?? 0} rejected + ${line.damagedQty ?? 0} damaged + ${line.wastedQty ?? 0} wasted${line.lostQty ? ` + ${line.lostQty} lost` : ''} is ${accounted}, but ${line.consumedQty} is being settled. They have to add up.`,
           400,
           'RETURN_NOT_ACCOUNTED',
         )
@@ -7120,6 +7140,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
       eWayBillNo: data.eWayBillNo?.trim() || null,
       notes: data.notes ?? null,
       receivedById: userId,
+      settlement: data.settlement ?? false,
       lines: {
         create: data.lines.map((l) => ({
           challanLineId: l.challanLineId,
@@ -7127,6 +7148,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
           itemId: l.itemId,
           receivedQty: l.receivedQty,
           wastedQty: l.wastedQty ?? 0,
+          usedQty: l.usedQty ?? 0,
           excessLossQty: l.excessLossQty ?? 0,
           damagedQty: l.damagedQty ?? 0,
           damagedReasonId: l.damagedReasonId ?? null,
@@ -7314,10 +7336,12 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
     // for the job worker's bill) takes its own value out, as damaged pieces do;
     // unworked input went back as itself above (R25).
     // Lost input (close by hand) is not in what came back either: it left as lost, not into the pieces.
-    const carriedValue = round2((consumed - unworked - Number(line.excessLossQty) - Number(line.lostQty)) * usedRate)
+    // What Settle booked as used went into the garments, not into these pieces.
+    const intoOthers = Number(line.usedQty)
+    const carriedValue = round2((consumed - unworked - Number(line.excessLossQty) - Number(line.lostQty) - intoOthers) * usedRate)
     const pieces = received + rejected + damaged
     // A customer's piece carries nothing of ours into stock, but what it is worth to them is what is charged for it.
-    const each = theirs ? round4(((consumed - unworked - Number(line.excessLossQty) - Number(line.lostQty)) * claimRate) / pieces) : round4(carriedValue / pieces)
+    const each = theirs ? round4(((consumed - unworked - Number(line.excessLossQty) - Number(line.lostQty) - intoOthers) * claimRate) / pieces) : round4(carriedValue / pieces)
     // Each part that comes in takes exactly its share of the value, at ledger rates to the paisa.
     const partsOf = (q: number) => (theirs ? [{ qty: q, unitRate: 0 }] : partsForValue(q, round2((carriedValue * q) / pieces)))
     // What one piece that came back is worth, frozen on the line: the debit note

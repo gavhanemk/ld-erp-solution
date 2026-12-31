@@ -716,6 +716,10 @@ export const createCustomerReturnSchema = z
     grnId: z.string().optional().nullable(),
     /** The order the leftover is from, so the order's fabric reconciles. */
     soId: z.string().optional().nullable(),
+    /** The manufacturing order it is left over from (job work Part 5), also for an MO made with no sales order. */
+    moId: z.string().optional().nullable(),
+    /** Back from a job worker first: the receipt it came back on (job work Part 5). */
+    jobWorkReturnId: z.string().optional().nullable(),
     warehouseId: id('the store it leaves from'),
     returnDate: z.coerce.date().optional(),
     reason: z.enum(CUSTOMER_RETURN_REASONS, { errorMap: () => ({ message: 'Say why it is going back' }) }),

@@ -45,6 +45,10 @@ export interface MoJobWorkRow {
   receiveOrderId: string | null
   /** Receipts on its orders still waiting for QC, oldest first: Inspect opens them. */
   toInspectReceipts: Array<{ id: string; number: string }>
+  /** Settle (Part 5): the order Settle opens on — its store order, else its floor one. */
+  settleOrderId: string | null
+  /** The Service Purchase Order the job worker's bill is booked against (Part 5). */
+  servicePo: { id: string; poNumber: string; status: string } | null
 }
 
 const DONE = ['COMPLETED', 'CLOSED', 'SHORT_CLOSED']
@@ -111,6 +115,7 @@ export async function moJobWork(db: Db, moId: string) {
       operationId: true,
       operation: { select: { name: true } },
       vendor: { select: { id: true, name: true } },
+      servicePo: { select: { id: true, poNumber: true, status: true } },
       lines: { select: { id: true, inputItem: { select: { uom: { select: { symbol: true } } } }, outputItem: { select: { uom: { select: { symbol: true } } } } } },
       challans: { where: { status: { not: 'CANCELLED' } }, orderBy: { challanDate: 'asc' }, select: { id: true, challanNumber: true, challanDate: true, fromWarehouse: { select: { id: true, name: true } } } },
     },
@@ -192,6 +197,8 @@ export async function moJobWork(db: Db, moId: string) {
         status: 'NOT_SENT',
         receiveOrderId: its.find((o) => o.source === 'STORE' && !DONE.includes(o.status))?.id ?? null,
         toInspectReceipts: waitingQc.filter((w) => its.some((o) => o.id === w.challan.orderId)).map((w) => ({ id: w.id, number: w.returnNumber })),
+        settleOrderId: (its.find((o) => o.source === 'STORE') ?? its[0])?.id ?? null,
+        servicePo: its.find((o) => o.servicePo)?.servicePo ?? null,
       }
       const count = (f: LineFigures, input: string, output: string) => {
         add(row.sent, input, f.sent)
@@ -279,6 +286,8 @@ const emptyRow = (key: string, process: string, jobWorker: { id: string; name: s
   status: 'NOT_SENT',
   receiveOrderId: null,
   toInspectReceipts: [],
+  settleOrderId: null,
+  servicePo: null,
 })
 
 /** An order's route as planned now — where each stage is done, by whom, at what rate — for its Job Work Out (Part 3). */

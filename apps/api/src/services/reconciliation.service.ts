@@ -73,7 +73,7 @@ export async function orderReconciliation(db: Db, soId: string) {
       select: { itemId: true, issuedQty: true, returnedQty: true, item: itemSelect },
     }),
     db.customerMaterialReturnLine.findMany({
-      where: { return: { cancelledAt: null, OR: [{ soId }, { grn: { soId } }] } },
+      where: { return: { cancelledAt: null, OR: [{ soId }, { grn: { soId } }, { mo: { soId } }] } },
       select: { itemId: true, qty: true, return: { select: { reason: true } } },
     }),
     db.cuttingOrder.findMany({

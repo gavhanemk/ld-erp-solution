@@ -6,6 +6,7 @@ import { linesForColour } from '../../lib/bomColours'
 import { jobWorkerOf, rateFor } from './order.service'
 import { rateWords } from './rates'
 import { FLOOR_LIVE } from './floorOrders'
+import { ensureServicePo } from './servicePo.service'
 
 /**
  * The Production Floor's job work (docs/15 §16, Phase 5): its outside steps
@@ -103,7 +104,15 @@ export async function floorOrderFor(
     })
   }
   await jobWorkerOf(tx, a.vendorId)
-  const terms = await floorTerms(tx, { moId: a.mo.id, step: a.step, vendorId: a.vendorId, on: a.on })
+  const found = await floorTerms(tx, { moId: a.mo.id, step: a.step, vendorId: a.vendorId, on: a.on })
+  // The order's own job work for this process and job worker (Part 6): its pieces go at the rate its materials went at
+  // — the MO's, from its BOM — and one Service Purchase Order backs both.
+  const ours = await tx.jobWorkOrder.findFirst({
+    where: { moId: a.mo.id, vendorId: a.vendorId, operationId: a.step.operationId, source: 'STORE', moScope: 'PROCESS', status: { not: 'CANCELLED' }, rate: { not: null }, rateBasis: 'PER_PIECE' },
+    orderBy: { createdAt: 'asc' },
+    select: { orderNumber: true, rate: true, rateSource: true },
+  })
+  const terms = ours?.rate != null ? { ...found, rate: Number(ours.rate), basis: 'PER_PIECE' as RateBasis, rateCardId: null, rateSource: ours.rateSource ?? `${a.mo.moNumber}'s job work rate (${ours.orderNumber})` } : found
   const stitches = stitchesFor({ basis: terms.basis, orderNumber: null, has: null, asked: a.stitchesPerPiece, step: a.step.name })
   const [count, unit] = await Promise.all([
     // JW1, JW2… count the floor's own; a store order for this MO takes none of them.
@@ -111,7 +120,7 @@ export async function floorOrderFor(
     a.step.workstationId ? tx.workstation.findUnique({ where: { id: a.step.workstationId }, select: { id: true, supplierId: true } }) : null,
   ])
   const now = new Date()
-  return tx.jobWorkOrder.create({
+  const made = await tx.jobWorkOrder.create({
     data: {
       orderNumber: `${a.mo.moNumber}-JW${count + 1}`,
       source: 'FLOOR',
@@ -137,6 +146,13 @@ export async function floorOrderFor(
       releasedById: a.userId,
     },
   })
+  // The Service Purchase Order behind the work (Part 5): the order's own, shared with its materials' order.
+  const poId = await ensureServicePo(tx, made.id, a.userId)
+  if (poId) {
+    await tx.purchaseOrder.updateMany({ where: { id: poId, status: 'DRAFT', deletedAt: null }, data: { status: 'SENT', sentAt: now } })
+    return tx.jobWorkOrder.findUniqueOrThrow({ where: { id: made.id } })
+  }
+  return made
 }
 
 // ─── The value a floor challan carries (R56) ─────────────────

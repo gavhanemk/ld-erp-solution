@@ -51,6 +51,8 @@ import {
 import { bomLabourPerPiece, routeForBom, routeForMo, routeForStyles, type RoutePreview } from '../services/moRoutePreview.service'
 import { garmentsBackPlan, inspectGarments, inspectGarmentsSchema, receiveGarments, receiveGarmentsSchema } from '../services/moGarmentsBack.service'
 import { lossReasonsFor } from '../services/jobWork/lossReasons'
+import { orderSettleView, settleOrder, settleSchema } from '../services/jobWork/moSettle.service'
+import { moCustomerMaterial } from '../services/jobWork/moCustomerMaterial.service'
 import floorRoutes from './productionFloor.routes'
 import washLotRoutes from './washLots.routes'
 import paperCardRoutes from './paperCards.routes'
@@ -1094,6 +1096,60 @@ router.post('/orders/:id/job-work/garments', requirePermission('inventory', 'cre
   })
 })
 
+/*
+ * Settle an order's job work (job work design Part 5): per material, Sent · Used · Returned · Left to explain, and
+ * what is left split into returned, consumed beyond the allowance and short. The store books it, so Inventory's create;
+ * consumed and short write material off, so they need its approve right too (checked in the service).
+ */
+router.get('/orders/:id/job-work/settle/:orderId', requireAnyPermission([[MODULE, 'view'], ['inventory', 'view']]), async (req: AuthRequest, res) => {
+  const view = await orderSettleView(prisma, req.params.orderId)
+  if (view.mo.id !== req.params.id) throw new AppError('That job work is not this order’s.', 404, 'NOT_FOUND')
+  const [reasons, stores] = await Promise.all([
+    lossReasonsFor(prisma),
+    prisma.warehouse.findMany({ where: { isActive: true, kind: { not: 'JOB_WORK' } }, orderBy: { name: 'asc' }, select: { id: true, code: true, name: true } }),
+  ])
+  res.json({
+    success: true,
+    data: { ...view, reasons, stores, maySettle: userCan(req.user, 'inventory', 'create'), mayWriteOff: userCan(req.user, 'inventory', 'approve') },
+  })
+})
+
+/** The customer's material on this order (Part 5): issued, sent to job workers, used, returned, short, back to them. */
+router.get('/orders/:id/customer-material', requireAnyPermission([[MODULE, 'view'], ['inventory', 'view']]), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await moCustomerMaterial(prisma, req.params.id) })
+})
+
+router.post('/orders/:id/job-work/settle/:orderId', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
+  const body = settleSchema.parse(req.body ?? {})
+  const user = req.user!
+  const { result, repeat } = await runLong((tx) =>
+    onceFor(tx, requestIdOf(req.body), 'MO_JOB_WORK_SETTLE', user.id, async () => {
+      const r = await settleOrder(tx, req.params.orderId, body, user)
+      if (r.moId !== req.params.id) throw new AppError('That job work is not this order’s.', 404, 'NOT_FOUND')
+      return r as unknown as Prisma.InputJsonValue
+    }),
+  )
+  const r = result as unknown as Awaited<ReturnType<typeof settleOrder>>
+  if (!repeat) await writeAuditLog(req, { module: 'inventory', action: 'UPDATE', entityType: 'JobWorkOrder', entityId: req.params.orderId, after: { settled: r, lines: body.lines } })
+  const words = (xs: Array<{ name: string; uom: string; qty: number }>) => xs.map((x) => `${x.qty.toLocaleString('en-IN')} ${x.uom} ${x.name}`).join(', ')
+  res.status(repeat ? 200 : 201).json({
+    success: true,
+    message:
+      [
+        `${r.written.map((w) => w.returnNumber).join(', ')}: settled with ${r.jobWorker}.`,
+        r.used.length ? `Used in the pieces back: ${words(r.used)}.` : null,
+        r.returned.length ? `Returned: ${words(r.returned)}.` : null,
+        r.consumed.length ? `Consumed beyond the allowance: ${words(r.consumed)}.` : null,
+        r.lost.length ? `Short: ${words(r.lost)}${r.theyPay ? ' — the job worker pays: it is on the Settle list for a debit note' : ''}.` : null,
+        repeat ? '(That was the same request again: nothing more was saved.)' : null,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    data: r,
+    repeat,
+  })
+})
+
 router.post('/orders/:id/job-work/garments/inspect', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
   const data = inspectGarmentsSchema.parse(req.body)
   const userId = req.user!.id
@@ -1115,6 +1171,8 @@ router.post('/orders/:id/job-work/garments/inspect', requirePermission('inventor
       [
         said.length ? `${said.join(', ')}: on the floor at ${q.stage} as ${q.bundles.length} bundle${q.bundles.length === 1 ? '' : 's'}. Print their stickers and scan them on.` : null,
         q.rework ? `${n(q.rework)} for rework: still due from ${q.jobWorker ?? 'the job worker'}.` : null,
+        q.proposed ? `${n(q.proposed)} they pay for: on the Settle list for a debit note.` : null,
+        q.unpriced ? `${n(q.unpriced)} they pay for could not be valued (no value on what went out): raise that debit note by hand.` : null,
         repeat ? '(That was the same request again: nothing more was saved.)' : null,
       ]
         .filter(Boolean)

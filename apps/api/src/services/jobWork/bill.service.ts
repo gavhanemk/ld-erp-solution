@@ -8,6 +8,7 @@ import { bookBill } from '../../routes/purchase.routes'
 import { createBillSchema } from '../../schemas/bill.schemas'
 import { billedThisYear, rateFor, sectionTermsOn, tdsOn } from '../tds.service'
 import { carryTds } from '../tdsPending.service'
+import { servicePoLineFor } from './servicePo.service'
 
 /**
  * A job worker's bill (docs/15 §15, Phase 4; R39–R45, D8).
@@ -82,6 +83,7 @@ export async function unbilledCharges(db: Tx, jobWorkerId: string) {
       order: { select: { orderNumber: true, operation: { select: { name: true } } } },
       returnLine: { select: { item: { select: { code: true, name: true, uom: { select: { symbol: true } } } }, jobWorkReturn: { select: { returnNumber: true, receiveNumber: true } } } },
       wipEvent: { select: { theirChallanNo: true } },
+      piecesLine: { select: { moLine: { select: { color: true, style: { select: { code: true } } } }, size: { select: { code: true } }, jobWorkReturn: { select: { returnNumber: true, receiveNumber: true } } } },
       inspectionLine: { select: { inspection: { select: { inspectionNumber: true } } } },
     },
   })
@@ -96,8 +98,12 @@ export async function unbilledCharges(db: Tx, jobWorkerId: string) {
         orderId: c.orderId,
         orderNumber: c.order.orderNumber,
         process: c.order.operation?.name ?? null,
-        item: c.returnLine?.item ?? null,
-        receipt: c.returnLine?.jobWorkReturn.receiveNumber ?? c.returnLine?.jobWorkReturn.returnNumber ?? (c.wipEvent ? `Floor return${c.wipEvent.theirChallanNo ? ` (their ${c.wipEvent.theirChallanNo})` : ''}` : null),
+        item: c.returnLine?.item ?? (c.piecesLine ? { code: c.piecesLine.moLine.style.code, name: `${c.piecesLine.moLine.style.code} ${c.piecesLine.moLine.color}${c.piecesLine.size ? ` size ${c.piecesLine.size.code}` : ''}`, uom: { symbol: 'pcs' } } : null),
+        receipt:
+          c.returnLine?.jobWorkReturn.receiveNumber ??
+          c.returnLine?.jobWorkReturn.returnNumber ??
+          (c.piecesLine ? (c.piecesLine.jobWorkReturn.receiveNumber ?? c.piecesLine.jobWorkReturn.returnNumber) : null) ??
+          (c.wipEvent ? `Floor return${c.wipEvent.theirChallanNo ? ` (their ${c.wipEvent.theirChallanNo})` : ''}` : null),
         inspection: c.inspectionLine?.inspection.inspectionNumber ?? null,
         pieces: Number(c.pieces),
         qty: Number(c.qty),
@@ -158,6 +164,7 @@ async function prepare(tx: Tx, data: JobWorkBillIn) {
     where: { id: { in: ids } },
     select: {
       id: true,
+      orderId: true,
       jobWorkerId: true,
       waived: true,
       chargeDate: true,
@@ -167,6 +174,7 @@ async function prepare(tx: Tx, data: JobWorkBillIn) {
       rate: true,
       order: { select: { orderNumber: true, operation: { select: { name: true, jobWorkSac: true, jobWorkExpenseItemId: true, departmentId: true } } } },
       returnLine: { select: { item: { select: { name: true } } } },
+      piecesLine: { select: { moLine: { select: { color: true, style: { select: { code: true } } } }, size: { select: { code: true } } } },
       inspectionLine: { select: { inspection: { select: { inspectionNumber: true } } } },
     },
   })
@@ -181,7 +189,8 @@ async function prepare(tx: Tx, data: JobWorkBillIn) {
   const lines = []
   for (const l of data.lines) {
     const c = charges.find((x) => x.id === l.chargeId)!
-    const what = `${c.order.orderNumber}${c.returnLine ? ` (${c.returnLine.item.name})` : ''}`
+    const garment = c.piecesLine ? `${c.piecesLine.moLine.style.code} ${c.piecesLine.moLine.color}${c.piecesLine.size ? ` size ${c.piecesLine.size.code}` : ''}` : null
+    const what = `${c.order.orderNumber}${c.returnLine ? ` (${c.returnLine.item.name})` : garment ? ` (${garment})` : ''}`
     if (c.jobWorkerId !== data.jobWorkerId) throw new AppError(`The charge on ${what} is another job worker's.`, 400, 'WRONG_JOB_WORKER')
     if (c.waived) throw new AppError(`The charge on ${what} is waived: nothing is left to bill.`, 409, 'WAIVED')
     if (c.rate == null) {
@@ -217,6 +226,9 @@ async function prepare(tx: Tx, data: JobWorkBillIn) {
     }
     lines.push({
       chargeId: c.id,
+      orderId: c.orderId,
+      basis: c.basis,
+      poLineId: null as string | null,
       itemId: headId,
       departmentId: op?.departmentId ?? null,
       sac,
@@ -227,7 +239,7 @@ async function prepare(tx: Tx, data: JobWorkBillIn) {
       amount: round2(l.qty * l.rate),
       reason: l.reason?.trim() || null,
       passedOn: c.chargeDate,
-      description: `${op?.name ?? 'Job work'}: ${c.order.orderNumber}${c.inspectionLine ? `, ${c.inspectionLine.inspection.inspectionNumber}` : ''}${c.returnLine ? `, ${c.returnLine.item.name}` : ''} — ${round3(l.qty)} ${BASIS_UNIT[c.basis]} @ ₹${l.rate}${l.rate !== rate ? ` (order ₹${rate}${l.reason ? `: ${l.reason}` : ''})` : ''}`.slice(0, 300),
+      description: `${op?.name ?? 'Job work'}: ${c.order.orderNumber}${c.inspectionLine ? `, ${c.inspectionLine.inspection.inspectionNumber}` : ''}${c.returnLine ? `, ${c.returnLine.item.name}` : garment ? `, ${garment}` : ''} — ${round3(l.qty)} ${BASIS_UNIT[c.basis]} @ ₹${l.rate}${l.rate !== rate ? ` (order ₹${rate}${l.reason ? `: ${l.reason}` : ''})` : ''}`.slice(0, 300),
     })
   }
   // The heads named must be expense heads, whichever way they were picked.
@@ -325,6 +337,14 @@ export async function bookJobWorkBill(tx: Tx, data: JobWorkBillIn, user: { id: s
     where: { id: data.jobWorkerId },
     select: { id: true, name: true, creditDays: true, isMsme: true, msmeCategory: true, msmeWrittenAgreement: true, tdsSectionId: true, pan: true },
   })
+  // An order's job work is billed against its Service Purchase Order (Part 5): each order's lines on its one line,
+  // made room for when pieces back within the allowance go past the order's pieces.
+  const perPiece = new Map<string, number>()
+  for (const l of lines) if (l.basis === 'PER_PIECE') perPiece.set(l.orderId, round3((perPiece.get(l.orderId) ?? 0) + l.qty))
+  for (const [orderId, qty] of perPiece) {
+    const at = await servicePoLineFor(tx, orderId, qty, user.id)
+    if (at) for (const l of lines) if (l.orderId === orderId && l.basis === 'PER_PIECE') l.poLineId = at.poLineId
+  }
   const passed = new Date(Math.min(...lines.map((l) => l.passedOn.getTime())))
   const due = dueDateFor(supplier, passed, data.supplierInvoiceDate)
   const billDate = new Date()
@@ -344,9 +364,12 @@ export async function bookJobWorkBill(tx: Tx, data: JobWorkBillIn, user: { id: s
       tdsAuto: tds.amount == null,
       ...(tds.amount != null ? { tdsAmount: tds.amount } : {}),
       notes: [data.notes, approval ? 'Rate above the order approved.' : null, tds.note && /catch-up/.test(tds.note) ? tds.note : null].filter(Boolean).join(' · ') || null,
-      lines: lines.map((l) => ({ itemId: l.itemId, description: l.description, qty: l.qty, unitPrice: l.rate, gstRate: l.gstRate, departmentId: l.departmentId })),
+      lines: lines.map((l) => ({ itemId: l.itemId, description: l.description, qty: l.qty, unitPrice: l.rate, gstRate: l.gstRate, departmentId: l.departmentId, poLineId: l.poLineId })),
     }),
     user.id,
+    false,
+    true,
+    true,
   )
   // What this bill could not carry of the catch-up: pending TDS on the job worker.
   if (tds.carried > 0) await carryTds(tx, { supplierId: supplier.id, tdsSectionId: tds.tdsSectionId, amount: tds.carried, billId: bill.id, note: `Catch-up not carried by ${bill.billNumber}` })
