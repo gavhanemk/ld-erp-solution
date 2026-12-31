@@ -329,3 +329,24 @@ the issue window (welcome if it costs little); the reason list's home in setting
 Each part on its own branch and PR, shown to the owner before the next: 1 BOM → 2 How it's made, SO start and Job Work
 tab → 3 Job Work Out challan (with the Service Purchase Order made alongside) → 4 Receive and QC → 5 Settle, bill and
 debit note → 6 Floor, with harshalilinkd. Card: LD Boards, "LD Cotton ERP System".
+
+## As built: Parts 5 and 6, and the 31 Dec changes
+
+Calls made while building, for the owner to check:
+
+- **Service PO.** Made with the request (draft), sent when the store approves it. Store and floor orders for one job share
+  one SPO. Debit notes carry the SPO.
+- **Settle.** Per job work order, from the MO's Job work tab: used, returned (into a store), used beyond the norm (with
+  why) and short (with a reason, and whether the job worker pays). Booked oldest challan first, the customer's material
+  first. Garment charges are made at Incoming QC.
+- **Outside stages on the floor.** Shown as "Outside · job worker" with sent, back, accepted, rejected, pending. Accepted
+  pieces go straight into the next stage of ours. Outside stages are left out of floor output, floor performance, My Work,
+  contractor pay and the stitched totals; the MO's progress still counts pieces by how far they have got.
+- **Cutting by a job worker.** Uses the cutting sheet's own issue and Receive cut, on the MO's Job Work Out order, against
+  the fabric its challans took. Cut pieces come back as bundles.
+- **Picking materials (31 Dec).** Request Job Work Out takes all or some materials, and how much of each. A send goes no
+  further than the approved request; the rest is asked for later on the same request. Several sends make several challans.
+- **MO steps (31 Dec).** Job work is the third step. A complete outsource reads Order → Materials → Job Work Out → At job
+  worker → Back & QC → Final QC & packing → Packed & dispatch. Only what goes out and comes back is tracked, not the job
+  worker's own production. Stages still need setting up before the garments come back, for our Final QC and Packing.
+- **Not done.** The floor's Send on window does not yet list the BOM materials owed to an outside unit.
