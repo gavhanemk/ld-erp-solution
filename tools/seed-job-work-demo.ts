@@ -1,0 +1,192 @@
+/**
+ * Ready-made Job Work test orders on the local demo database, for testing the whole job work flow by hand
+ * (docs/superpowers/specs/2026-12-30-job-work-from-orders-design.md). Each run makes a fresh set, kept (not rolled back):
+ *
+ *   A  Complete outsource, start here: released, nothing sent. Request, approve, send in parts, receive, QC, settle.
+ *   B  Complete outsource, garments back: all sent, 95 of 100 back and passed QC, 5 still due. Receive the rest, settle.
+ *   C  Washing outside on our floor: 60 pieces with the washing unit, 40 ready at Final QC to send on to it.
+ *   D  Cutting by a job worker: the denim sent to them on Job Work Out. Lay it on the cutting sheet, receive the cut.
+ *
+ * Denim goes by its roll stickers: each run adds new denim rolls to WH-FAB (the loose denim already there is left alone),
+ * so scanning and oldest-first can be tried. Buttons and thread go typed, with a reason.
+ *
+ *   cd apps/api && npx tsx ../../tools/seed-job-work-demo.ts
+ *
+ * Runs on lderp_demo only. Prints each order's number and what to try on it.
+ */
+const EWAY = '123456789012'
+
+async function main() {
+  const { prisma } = await import('../packages/database/src/index')
+  const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`
+  if (db !== 'lderp_demo') {
+    console.log(`Refusing to run on ${db}: the local test database lderp_demo only.`)
+    process.exitCode = 2
+    await prisma.$disconnect()
+    return
+  }
+  const { createMo, createMoSchema } = await import('../apps/api/src/routes/production.routes')
+  const { applyRouting } = await import('../apps/api/src/services/route.service')
+  const { ensureJobCards } = await import('../apps/api/src/services/jobCard.service')
+  const { recordMovement } = await import('../apps/api/src/services/stock.service')
+  const out = await import('../apps/api/src/services/moJobWorkOut.service')
+  const g = await import('../apps/api/src/services/moGarmentsBack.service')
+  const floor = await import('../apps/api/src/services/floor.service')
+  const { confirmSticker } = await import('../apps/api/src/services/sticker/confirm.service')
+
+  const style = await prisma.style.findUniqueOrThrow({ where: { code: 'LD-SH-2605' }, include: { sizeGroup: { include: { sizes: true } } } })
+  const routing = await prisma.routing.findFirstOrThrow({ where: { code: 'RT-SH-WASH' }, select: { id: true } })
+  const fgTemplate = await prisma.item.findUniqueOrThrow({ where: { code: 'FG-SHRT-001' } })
+  const item = (code: string) => prisma.item.findUniqueOrThrow({ where: { code }, select: { id: true, categoryId: true } })
+  const [denim, button, thread] = await Promise.all([item('FAB-DEN-001'), item('BTN-PLY-001'), item('THR-PC-001')])
+  const admin = await prisma.user.findFirstOrThrow({ where: { email: 'admin@ldcottonmills.com' }, select: { id: true, email: true, name: true, roleId: true, role: { select: { name: true } } } })
+  const user = { id: admin.id, email: admin.email, name: admin.name, roleId: admin.roleId, role: admin.role?.name ?? 'Super Admin', superAdmin: true, permissions: [] as string[] }
+  const [w1, w2] = await prisma.supplier.findMany({ where: { isActive: true, state: { not: null } }, orderBy: { code: 'asc' }, take: 2, select: { id: true, name: true } })
+  const fabStore = await prisma.warehouse.findUniqueOrThrow({ where: { code: 'WH-FAB' }, select: { id: true } })
+  const trimStore = await prisma.warehouse.findUniqueOrThrow({ where: { code: 'WH-TRIM' }, select: { id: true } })
+  const washing = await prisma.operation.findFirstOrThrow({ where: { name: 'Washing' }, select: { id: true, name: true, kind: true, departmentId: true } })
+  const cutOp = await prisma.operation.findFirstOrThrow({ where: { name: 'Cutting' }, select: { id: true } })
+  const brand = await prisma.brand.findFirstOrThrow({ where: { isActive: true, type: 'LD_COTTON_MILLS' }, select: { id: true } })
+  const [s1, s2] = (style.sizeGroup?.sizes ?? []).sort((a, b) => a.sequence - b.sequence)
+  if (!s1 || !s2 || !w2) throw new Error('The demo needs LD-SH-2605 with two sizes, and two suppliers')
+  const stamp = Date.now().toString(36).toUpperCase().slice(-5)
+  const brandId = style.brandId ?? brand.id
+  const report: string[] = []
+
+  await prisma.supplier.updateMany({ where: { id: { in: [w1.id, w2.id] } }, data: { isJobWorker: true } })
+  // The floor's job work receipts need their number series.
+  const jwr = await prisma.numberSeries.findFirst({ where: { docType: 'JWR' } })
+  if (jwr && !(await prisma.numberSeries.findFirst({ where: { docType: 'JWB', companyId: jwr.companyId } }))) {
+    await prisma.numberSeries.create({ data: { companyId: jwr.companyId, docType: 'JWB', prefix: 'JWB', separator: jwr.separator, financialYear: jwr.financialYear, lastNumber: 0, padding: 4, isActive: true } })
+  }
+
+  /** A colour of LD-SH-2605 of its own, with its finished item and an approved BOM: denim, buttons, thread. */
+  const colourFor = async (tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0], label: string) => {
+    const color = `JW ${label} ${stamp}`
+    await tx.style.update({ where: { id: style.id }, data: { colors: { push: color } } })
+    await tx.item.create({
+      data: { code: `JW-FG-${label}-${stamp}`, name: `Test shirt ${color}`, type: 'FINISHED_GOOD', categoryId: fgTemplate.categoryId, uomId: fgTemplate.uomId, styleId: style.id, color, standardRate: 300, hsnCode: fgTemplate.hsnCode ?? '6205', taxRateId: fgTemplate.taxRateId },
+    })
+    const comp = (componentItemId: string, qtyPerUnit: number, unitCost: number, sortOrder: number) => ({ componentItemId, qtyPerUnit, wastagePercent: 0, effectiveQty: qtyPerUnit, unitCost, totalCost: qtyPerUnit * unitCost, sortOrder })
+    await tx.bOM.create({ data: { styleId: style.id, color, version: '1.0', status: 'APPROVED', approvedAt: new Date(), lines: { create: [comp(denim.id, 1.5, 100, 0), comp(button.id, 8, 1, 1), comp(thread.id, 0.1, 50, 2)] } } })
+    return color
+  }
+  const lines = (color: string) => [{ styleId: style.id, color, sizes: [{ sizeId: s1.id, qty: 60 }, { sizeId: s2.id, qty: 40 }] }]
+  /** New denim rolls with stickers in WH-FAB, oldest first in the order given: the loose denim the checks use is left alone. */
+  let rollNo = 0
+  // This set's rolls are the store's oldest, so oldest-first points at them, not at an earlier set's unsent rolls.
+  const firstRoll = await prisma.stockPackage.findFirst({ where: { itemId: denim.id, warehouseId: fabStore.id, status: 'IN_STOCK' }, orderBy: { createdAt: 'asc' }, select: { createdAt: true } })
+  const before = Math.min(Date.now(), firstRoll?.createdAt.getTime() ?? Date.now()) - 60 * 60_000
+  const rolls = async (tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0], qtys: number[]) => {
+    const made = []
+    for (const qty of qtys) {
+      rollNo++
+      await recordMovement(tx, { itemId: denim.id, warehouseId: fabStore.id, transactionType: 'OPENING', direction: 'IN', qty, unitRate: 100, referenceType: 'ZZTEST_OPENING', referenceId: `jw-demo-${stamp}-${rollNo}`, notes: 'Job work test roll' })
+      made.push(
+        await tx.stockPackage.create({
+          data: { code: `PK-JW${stamp}-${rollNo}`, itemId: denim.id, warehouseId: fabStore.id, initialQty: qty, qty, sourceType: 'STOCK', brandId, createdAt: new Date(before - (100 - rollNo) * 60_000) },
+          select: { id: true, code: true, qty: true },
+        }),
+      )
+    }
+    return made
+  }
+  /** Everything the order needs out to the job worker: requested, approved and sent, denim by its rolls. */
+  const sendAll = async (tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0], moId: string, target: string, jobWorkerId: string, denimRolls: Array<{ id: string; qty: unknown }>) => {
+    const plan = await out.jobWorkOutPlan(tx, moId, target)
+    const asked = await out.requestJobWorkOut(tx, moId, { target, jobWorkerId }, user)
+    if (asked.status === 'DRAFT') await out.approveJobWorkOutRequest(tx, asked.id, user)
+    const key = (itemId: string) => plan.lines.find((l) => l.itemId === itemId)?.key
+    const typed = [button.id, thread.id].filter((id) => key(id) && (plan.lines.find((l) => l.itemId === id)?.owed ?? 0) > 0)
+    return out.sendJobWorkOut(
+      tx,
+      moId,
+      out.sendJobWorkOutSchema.parse({
+        target,
+        jobWorkerId,
+        eWayBillNo: EWAY,
+        stickers: key(denim.id) ? denimRolls.map((r) => ({ packageId: r.id, lineId: key(denim.id)!, qty: Number(r.qty), fifoReason: 'Test scenario set-up' })) : [],
+        lines: typed.map((id) => ({ lineId: key(id)!, warehouseId: trimStore.id, issueQty: plan.lines.find((l) => l.itemId === id)!.owed, unscannedReason: 'No sticker on this stock' })),
+      }),
+      user,
+    )
+  }
+  const opts = { timeout: 600_000, maxWait: 30_000 }
+  /** Released as the MO window releases it: on the floor, with a work card per colour for the floor's sheets. */
+  const release = async (tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0], moId: string) => {
+    await tx.manufacturingOrder.update({ where: { id: moId }, data: { status: 'RELEASED' } })
+    await ensureJobCards(tx, moId)
+  }
+
+  // ── A: complete outsource, nothing sent yet ──
+  await prisma.$transaction(async (tx) => {
+    const color = await colourFor(tx, 'A')
+    const mo = await createMo(tx, createMoSchema.parse({ brandId, purpose: 'STOCK', makeMode: 'COMPLETE_OUTSOURCE', outsourceJobWorkerId: w1.id, outsourceRate: 120, lines: lines(color) }), admin.id)
+    await release(tx, mo.id)
+    // Rolls for the denim, oldest first, a fifth over what the order needs: scan them in the send window.
+    const made = await rolls(tx, [40, 50, 60, 70])
+    report.push(`A  ${mo.moNumber}  Complete outsource to ${w1.name}, 100 pcs, nothing sent yet. Denim rolls in WH-FAB: ${made.map((r) => `${r.code} (${Number(r.qty)} m)`).join(', ')}.`)
+  }, opts)
+
+  // ── B: complete outsource, 95 of 100 back and passed, 5 still due ──
+  await prisma.$transaction(async (tx) => {
+    const color = await colourFor(tx, 'B')
+    const mo = await createMo(tx, createMoSchema.parse({ brandId, purpose: 'STOCK', makeMode: 'COMPLETE_OUTSOURCE', outsourceJobWorkerId: w1.id, outsourceRate: 120, lines: lines(color) }), admin.id)
+    await release(tx, mo.id)
+    await applyRouting(tx, mo.id, routing.id)
+    const sent = await sendAll(tx, mo.id, 'complete', w1.id, await rolls(tx, [75, 75]))
+    const lineId = (await g.garmentsBackPlan(tx, mo.id)).rows[0].moLineId
+    await g.receiveGarments(tx, mo.id, g.receiveGarmentsSchema.parse({ orderId: sent.id, theirChallanNo: `TC-B-${stamp}`, lines: [{ moLineId: lineId, sizeId: s1.id, receivedQty: 60 }, { moLineId: lineId, sizeId: s2.id, receivedQty: 35 }] }), admin.id)
+    const qc = (await g.garmentsBackPlan(tx, mo.id)).toInspect[0].lines
+    await g.inspectGarments(tx, mo.id, g.inspectGarmentsSchema.parse({ lines: qc.map((l) => ({ id: l.id, passedQty: l.received })) }), admin.id)
+    report.push(`B  ${mo.moNumber}  Complete outsource to ${w1.name}: everything sent; 95 of 100 back and passed Incoming QC, 5 still due.`)
+  }, opts)
+
+  // ── C: washing outside on our floor ──
+  await prisma.$transaction(async (tx) => {
+    const color = await colourFor(tx, 'C')
+    const mo = await createMo(tx, createMoSchema.parse({ brandId, purpose: 'STOCK', makeMode: 'COMPLETE_OUTSOURCE', outsourceJobWorkerId: w1.id, outsourceRate: 120, lines: lines(color) }), admin.id)
+    await release(tx, mo.id)
+    await applyRouting(tx, mo.id, routing.id)
+    const steps = await tx.mOStep.findMany({ where: { moId: mo.id }, orderBy: { sequence: 'asc' }, select: { id: true, name: true, sequence: true } })
+    const fqc = steps.find((s) => s.name === 'Final QC')!
+    const pkg = steps.find((s) => s.name === 'Packing')!
+    const sent = await sendAll(tx, mo.id, 'complete', w1.id, await rolls(tx, [150]))
+    const lineId = (await g.garmentsBackPlan(tx, mo.id)).rows[0].moLineId
+    await g.receiveGarments(tx, mo.id, g.receiveGarmentsSchema.parse({ orderId: sent.id, theirChallanNo: `TC-C-${stamp}`, lines: [{ moLineId: lineId, sizeId: s1.id, receivedQty: 60 }, { moLineId: lineId, sizeId: s2.id, receivedQty: 40 }] }), admin.id)
+    const qc = (await g.garmentsBackPlan(tx, mo.id)).toInspect[0].lines
+    const done = await g.inspectGarments(tx, mo.id, g.inspectGarmentsSchema.parse({ lines: qc.map((l) => ({ id: l.id, passedQty: l.received })) }), admin.id)
+    const [b1, b2] = done.bundles
+    // A wash at a second unit after Final QC, before Packing: outside, on our floor's route.
+    await tx.mOStep.update({ where: { id: pkg.id }, data: { sequence: pkg.sequence + 20 } })
+    const wash = await tx.mOStep.create({ data: { moId: mo.id, sequence: pkg.sequence + 10, operationId: washing.id, name: `${washing.name} (outside)`, kind: washing.kind, departmentId: washing.departmentId, execution: 'OUTSOURCED', jobWorkerId: w2.id } })
+    await floor.recordWork(tx, mo.id, fqc.id, floor.workSchema.parse({ lines: [{ bundleId: b1.id, done: b1.qty }, { bundleId: b2.id, done: b2.qty }] }), admin.id)
+    await confirmSticker(tx, { code: b1.code, moId: mo.id }, admin.id)
+    await confirmSticker(tx, { code: b2.code, moId: mo.id }, admin.id)
+    await floor.dispatch(tx, mo.id, floor.dispatchSchema.parse({ fromStepId: fqc.id, toStepId: wash.id, vendorId: w2.id, eWayBillNo: EWAY, lines: [{ bundleId: b1.id, qty: b1.qty }] }), admin.id)
+    report.push(`C  ${mo.moNumber}  Washing outside at ${w2.name}: bundle ${b1.code} (${b1.qty} pcs) is with them; bundle ${b2.code} (${b2.qty} pcs) waits at Final QC to send on.`)
+  }, opts)
+
+  // ── D: cutting by a job worker, the denim sent ──
+  await prisma.$transaction(async (tx) => {
+    const color = await colourFor(tx, 'D')
+    const mo = await createMo(
+      tx,
+      createMoSchema.parse({ brandId, purpose: 'STOCK', makeMode: 'SOME_OUTSIDE', outsideProcesses: [{ operationId: cutOp.id, jobWorkerId: w1.id, rate: 5 }], lines: lines(color) }),
+      admin.id,
+    )
+    await release(tx, mo.id)
+    await applyRouting(tx, mo.id, routing.id)
+    const plan = await out.jobWorkOutPlan(tx, mo.id)
+    await sendAll(tx, mo.id, plan.target!.key, w1.id, await rolls(tx, [80, 70]))
+    report.push(`D  ${mo.moNumber}  Cutting by ${w1.name}: 150 m denim sent to them on Job Work Out; nothing laid or cut yet.`)
+  }, opts)
+
+  console.log(`\nJob work test orders made (set ${stamp}):\n${report.map((r) => `  ${r}`).join('\n')}\n`)
+  await prisma.$disconnect()
+}
+
+main().catch(async (e) => {
+  console.error('Stopped:', e)
+  process.exitCode = 1
+})
