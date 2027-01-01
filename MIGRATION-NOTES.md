@@ -24,7 +24,7 @@ Delete an entry once its branch is merged and everybody has pulled.
   and job work challan rolls and lines (`scanned`, `manualReason`).
 - `issue_pick_lists.mrId` is now optional: a pick list can belong to an MO's Job Work Out instead.
 
-**On live:** applied on 1 Jan 2027, 10:40 IST, with `migrate deploy`, before the PR merged, as the owner approved.
+**On live:** applied on 1 Jan 2027, 10:40 IST, with `migrate deploy`, before the PR merged, with approval for live.
 A backup of the `ld_erp` schema was taken first (10:40 IST, all 233 tables). Live API health was OK after.
 Test copy `lderp_demo`: applied.
 
