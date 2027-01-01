@@ -823,8 +823,11 @@ export function Signatures({
   /** Shorter, and straight after what comes before rather than at the foot of the page. */
   dense?: boolean
   company?: string | null
-  /** A role, or a role with the name the system knows ("Received by — Ramesh"); `image` prints above that block. */
-  roles: Array<string | { role: string; who?: string | null; sub?: string | null; image?: string | null; space?: number }>
+  /**
+   * A role, or a role with the name the system knows ("Received by — Ramesh"); `image` prints above that block;
+   * `fields` are ruled lines to fill in under it ("Name", "Date") — the job work challan's receiver (1 Jan 2027).
+   */
+  roles: Array<string | { role: string; who?: string | null; sub?: string | null; image?: string | null; space?: number; fields?: string[] }>
   /** Printed above the first role. */
   signatureUrl?: string | null
 }) {
@@ -835,7 +838,8 @@ export function Signatures({
         display: 'flex',
         gap: dense ? '16px' : '22px',
         paddingTop: dense ? '6px' : '14px',
-        alignItems: dense ? 'flex-start' : 'flex-end',
+        // Lines to fill in under one of them: every signing rule on one level, the lines hanging below.
+        alignItems: dense || roles.some((r) => typeof r !== 'string' && r.fields?.length) ? 'flex-start' : 'flex-end',
         breakInside: 'avoid',
       }}
     >
@@ -864,6 +868,16 @@ export function Signatures({
             <div style={{ borderTop: '1pt solid #000', paddingTop: '3px', marginTop: '3px' }}>
               <div style={{ fontSize: '10px', fontWeight: 700 }}>{role}</div>
               {sub && <div style={{ fontSize: '9px', marginTop: '1px' }}>{sub}</div>}
+              {typeof r !== 'string' && r.fields?.length ? (
+                <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', columnGap: '5px', rowGap: '7px', marginTop: '6px', fontSize: '9px', alignItems: 'end' }}>
+                  {r.fields.map((f) => (
+                    <Fragment key={f}>
+                      <span style={{ fontWeight: 600 }}>{f}</span>
+                      <span style={{ borderBottom: HAIR, height: '10px' }} />
+                    </Fragment>
+                  ))}
+                </div>
+              ) : null}
             </div>
           </div>
         )

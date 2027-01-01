@@ -77,8 +77,8 @@ interface MoJobWork {
 const STATUS: Record<RowStatus, { label: string; cls: string }> = {
   NOT_SENT: { label: 'Not sent yet', cls: 'badge-neutral' },
   SENT: { label: 'At the job worker', cls: 'badge-info' },
-  PART_BACK: { label: 'Part back', cls: 'badge-warning' },
-  BACK: { label: 'All back', cls: 'badge-success' },
+  PART_BACK: { label: 'Partially received', cls: 'badge-warning' },
+  BACK: { label: 'Received', cls: 'badge-success' },
   SETTLED: { label: 'Settled', cls: 'badge-success' },
 }
 
