@@ -10,6 +10,12 @@
  *      still owed to them.
  *   F  Mixed material: the customer's own denim (two rolls, on a receipt with no value per metre), our buttons and
  *      thread; complete outsource, nothing sent. Send the customer's denim on Job Work Out.
+ *   G  Delivery challans in lots (1 Jan 2027): one order sent in two lots — a roll scanned with the buttons, then a
+ *      roll picked by hand (with why) with the thread — and 40 of 100 pieces back. Of the trims, 4 of 10 thread came
+ *      back unused (Partially received) and the buttons were settled 792 back and 8 wasted (Short received). Each
+ *      challan prints its own stickers, how each went, and what has come back and what is pending.
+ *   H  Rolls for Send out on its own: our own poplin on three roll stickers in WH-FAB, to scan, tick (with a reason)
+ *      or type by quantity on Job Work Out → Send out.
  *
  * Denim goes by its roll stickers: each run adds new denim rolls to WH-FAB (the loose denim already there is left alone),
  * so scanning and oldest-first can be tried. Buttons and thread go typed, with a reason.
@@ -38,15 +44,15 @@ async function main() {
   const floor = await import('../apps/api/src/services/floor.service')
   const { confirmSticker } = await import('../apps/api/src/services/sticker/confirm.service')
   const cutting = await import('../apps/api/src/services/cutting.service')
-  const { createCustomerGrn } = await import('../apps/api/src/routes/inventory.routes')
-  const { createCustomerGrnSchema } = await import('../apps/api/src/schemas/inventory.schemas')
+  const { createCustomerGrn, createJobWorkReturn } = await import('../apps/api/src/routes/inventory.routes')
+  const { createCustomerGrnSchema, createJobWorkReturnSchema } = await import('../apps/api/src/schemas/inventory.schemas')
   const { autoStickers } = await import('../apps/api/src/services/stickers.service')
 
   const style = await prisma.style.findUniqueOrThrow({ where: { code: 'LD-SH-2605' }, include: { sizeGroup: { include: { sizes: true } } } })
   const routing = await prisma.routing.findFirstOrThrow({ where: { code: 'RT-SH-WASH' }, select: { id: true } })
   const fgTemplate = await prisma.item.findUniqueOrThrow({ where: { code: 'FG-SHRT-001' } })
   const item = (code: string) => prisma.item.findUniqueOrThrow({ where: { code }, select: { id: true, categoryId: true } })
-  const [denim, button, thread] = await Promise.all([item('FAB-DEN-001'), item('BTN-PLY-001'), item('THR-PC-001')])
+  const [denim, button, thread, poplin] = await Promise.all([item('FAB-DEN-001'), item('BTN-PLY-001'), item('THR-PC-001'), item('FAB-COT-001')])
   const admin = await prisma.user.findFirstOrThrow({ where: { email: 'admin@ldcottonmills.com' }, select: { id: true, email: true, name: true, roleId: true, role: { select: { name: true } } } })
   const user = { id: admin.id, email: admin.email, name: admin.name, roleId: admin.roleId, role: admin.role?.name ?? 'Super Admin', superAdmin: true, permissions: [] as string[] }
   const [w1, w2] = await prisma.supplier.findMany({ where: { isActive: true, state: { not: null } }, orderBy: { code: 'asc' }, take: 2, select: { id: true, name: true } })
@@ -256,6 +262,72 @@ async function main() {
   report.push(
     `F  ${theirDenim.mo.moNumber}  Mixed material for ${customer.name}, complete outsource to ${w1.name}, nothing sent yet: the denim is ${theirs} (receipt ${theirDenim.grn.grnNumber}, no value per metre on it${theirRolls.length ? `; rolls ${theirRolls.map((r) => `${r.code} (${Number(r.qty)} m)`).join(', ')}` : ''}), the buttons and thread ours.`,
   )
+
+  // ── G: Delivery challans in lots: one order, two challans, some back ──
+  await prisma.$transaction(async (tx) => {
+    const color = await colourFor(tx, 'G')
+    const mo = await createMo(tx, createMoSchema.parse({ brandId, purpose: 'STOCK', makeMode: 'COMPLETE_OUTSOURCE', outsourceJobWorkerId: w2.id, outsourceRate: 120, lines: lines(color) }), admin.id)
+    await release(tx, mo.id)
+    await applyRouting(tx, mo.id, routing.id)
+    const [r1, r2] = await rolls(tx, [80, 70])
+    const plan = await out.jobWorkOutPlan(tx, mo.id, 'complete')
+    const asked = await out.requestJobWorkOut(tx, mo.id, { target: 'complete', jobWorkerId: w2.id }, user)
+    if (asked.status === 'DRAFT') await out.approveJobWorkOutRequest(tx, asked.id, user)
+    const lineOf = (itemId: string) => plan.lines.find((l) => l.itemId === itemId)!
+    const send = (stickers: unknown[], typed: string[], vehicleNo: string) =>
+      out.sendJobWorkOut(
+        tx,
+        mo.id,
+        out.sendJobWorkOutSchema.parse({
+          target: 'complete',
+          jobWorkerId: w2.id,
+          eWayBillNo: EWAY,
+          vehicleNo,
+          transporter: 'Test Roadways',
+          stickers,
+          lines: typed.map((id) => ({ lineId: lineOf(id).key, warehouseId: trimStore.id, issueQty: lineOf(id).owed, unscannedReason: 'No sticker on this stock' })),
+        }),
+        user,
+      )
+    // Lot 1: one roll scanned, the buttons typed. Lot 2: the other roll picked by hand, with why, and the thread.
+    // Each store the goods leave gives its own challan: the denim from WH-FAB, the trims from WH-TRIM.
+    const numbers = async () => (await tx.jobWorkChallan.findMany({ where: { order: { moId: mo.id } }, orderBy: { createdAt: 'asc' }, select: { challanNumber: true } })).map((c) => c.challanNumber)
+    const sent = await send([{ packageId: r1.id, lineId: lineOf(denim.id).key, qty: 80, fifoReason: 'Test scenario set-up' }], [button.id], 'MH04AB1234')
+    const lot1 = await numbers()
+    await send([{ packageId: r2.id, lineId: lineOf(denim.id).key, qty: 70, fifoReason: 'Test scenario set-up', unscanned: true, unscannedReason: 'Scanner not working' }], [thread.id], 'MH04CD5678')
+    const lot2 = (await numbers()).filter((n) => !lot1.includes(n))
+    const lineId = (await g.garmentsBackPlan(tx, mo.id)).rows[0].moLineId
+    await g.receiveGarments(tx, mo.id, g.receiveGarmentsSchema.parse({ orderId: sent.id, theirChallanNo: `TC-G-${stamp}`, lines: [{ moLineId: lineId, sizeId: s1.id, receivedQty: 40 }] }), admin.id)
+    // Passed at Incoming QC: the material in them is settled off the challans, so they read partly received.
+    const qcG = (await g.garmentsBackPlan(tx, mo.id)).toInspect[0].lines
+    await g.inspectGarments(tx, mo.id, g.inspectGarmentsSchema.parse({ lines: qcG.map((l) => ({ id: l.id, passedQty: l.received })) }), admin.id)
+    // Trims back on their own challans: 4 of the 10 thread unused (partly back); the 800 buttons 792 back, 8 wasted (short).
+    const trims = await tx.jobWorkChallan.findMany({ where: { order: { moId: mo.id }, fromWarehouseId: trimStore.id }, select: { id: true, lines: { select: { id: true, itemId: true, qty: true } } } })
+    for (const c of trims) {
+      const l = c.lines[0]
+      const isThread = l.itemId === thread.id
+      const back = isThread ? { consumedQty: 4, receivedQty: 4 } : { consumedQty: Number(l.qty), receivedQty: Number(l.qty) - 8, wastedQty: 8 }
+      await createJobWorkReturn(
+        tx,
+        createJobWorkReturnSchema.parse({ challanId: c.id, theirChallanNo: `TC-G${isThread ? 3 : 2}-${stamp}`, lines: [{ challanLineId: l.id, itemId: l.itemId, warehouseId: trimStore.id, ...back }] }),
+        admin.id,
+      )
+    }
+    report.push(
+      `G  ${mo.moNumber}  Sent to ${w2.name} in two lots, a challan per store it left: lot 1 ${lot1.join(' + ')} (denim roll ${r1.code} scanned; the buttons), lot 2 ${lot2.join(' + ')} (denim roll ${r2.code} picked by hand, "Scanner not working"; the thread). 40 of 100 pcs back and passed QC; 4 of 10 thread back unused (Partially received); buttons 792 back, 8 wasted (Short received).`,
+    )
+  }, opts)
+
+  // ── H: our own poplin on roll stickers in WH-FAB, for Send out on its own ──
+  const poplinRolls = await prisma.$transaction(async (tx) => {
+    const made = []
+    for (const [n, qty] of [30, 35, 40].entries()) {
+      await recordMovement(tx, { itemId: poplin.id, warehouseId: fabStore.id, transactionType: 'OPENING', direction: 'IN', qty, unitRate: 85, referenceType: 'ZZTEST_OPENING', referenceId: `jw-demo-${stamp}-pop-${n + 1}`, notes: 'Job work test roll' })
+      made.push(await tx.stockPackage.create({ data: { code: `PK-JP${stamp}-${n + 1}`, itemId: poplin.id, warehouseId: fabStore.id, initialQty: qty, qty, sourceType: 'STOCK', createdAt: new Date(Date.now() - (3 - n) * 60_000) }, select: { code: true, qty: true } }))
+    }
+    return made
+  }, opts)
+  report.push(`H  Rolls of our own Cotton Poplin 40s in WH-FAB for Job Work Out → Send out: ${poplinRolls.map((r) => `${r.code} (${Number(r.qty)} m)`).join(', ')}.`)
 
   console.log(`\nJob work test orders made (set ${stamp}):\n${report.map((r) => `  ${r}`).join('\n')}\n`)
   await prisma.$disconnect()

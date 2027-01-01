@@ -77,6 +77,9 @@ async function main() {
 
         const roll = (code: string, itemId: string, warehouseId: string, qty: number, daysAgo: number) =>
           tx.stockPackage.create({ data: { code, itemId, warehouseId, initialQty: qty, qty, sourceType: 'STOCK', brandId: base.brandId, createdAt: new Date(Date.now() - daysAgo * 86_400_000) } })
+        // Rolls already in the store (the demo seed leaves some unsent) are made the newest, in this rolled-back run
+        // only, so first-in-first-out reads this check's own older and newer rolls as it means them.
+        await tx.stockPackage.updateMany({ where: { itemId: denim.id, warehouseId: fabricStore.id, status: 'IN_STOCK' }, data: { createdAt: new Date() } })
         const n = Date.now()
         const older = await roll(`PK-${n}1`, denim.id, fabricStore.id, 60, 10)
         const newer = await roll(`PK-${n}2`, denim.id, fabricStore.id, 120, 1)
