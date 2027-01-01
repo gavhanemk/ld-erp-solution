@@ -7,6 +7,31 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 1 Jan 2027 — Job Work redesign and the delivery challan (11 migrations)
+
+**Migrations** (after `20261229190000_issue_pick_list_result`):
+`20261230120000_bom_cost_line_job_worker`, `20261230140000_mo_how_made`, `20261231090000_mo_outside_processes`,
+`20261231120000_mo_job_work_scope`, `20261231150000_job_work_garments_back`, `20261231170000_so_line_job_work`,
+`20261231190000_job_work_out_pick_lists`, `20261231200000_material_source`, `20261231220000_job_work_settle`,
+`20261231230000_cutting_at_job_worker`, `20270101100000_job_work_challan_scan_record`.
+**Branch:** `deploy/job-work-and-issue-rules` (PR #259; it holds #257 and #258).
+
+**What it changes:** additive; no existing row changes.
+- New tables `mo_outside_processes` and `job_work_pieces_lines`.
+- New enums `MOMakeMode`, `MoJobWorkScope` and `MaterialSource`, and a new `WipEventType` value, `JOB_WORK_IN`.
+- New columns, each optional or with a default, on: BOM cost lines, MOs and MO steps, SO lines, sales orders,
+  job work orders, returns, return lines, charges and proposals, customer material returns, cutting orders,
+  and job work challan rolls and lines (`scanned`, `manualReason`).
+- `issue_pick_lists.mrId` is now optional: a pick list can belong to an MO's Job Work Out instead.
+
+**On live:** applied on 1 Jan 2027, 10:40 IST, with `migrate deploy`, before the PR merged, as the owner approved.
+A backup of the `ld_erp` schema was taken first (10:40 IST, all 233 tables). Live API health was OK after.
+Test copy `lderp_demo`: applied.
+
+**To do after:** `git pull`, `pnpm install`, `pnpm db:generate` (stop the API first).
+
+---
+
 ## 24 Dec 2026 — Packing lists
 
 **Migration:** `20261224100000_packing_lists` (after `20261223180000_carton_packing`, below)
