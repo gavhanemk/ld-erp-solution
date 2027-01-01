@@ -145,6 +145,8 @@ export function shapeOrder(o: LoadedOrder, seesMoney: boolean, sent: Map<string,
     process: o.operation,
     mode: o.mode,
     mo: o.mo,
+    /** Made from an MO's Job Work Out request (Part 3): one outside process, or the complete outsource. */
+    moScope: o.moScope,
     step: o.step,
     /** The floor's own (R58): its actions are on the MO stage's sheet, on the Production Floor. */
     floorLink:
@@ -399,13 +401,17 @@ async function shapeLines(tx: Tx, data: OrderInput, mode: 'SAME_ITEM' | 'CONVERT
   return out
 }
 
-/** Everything an order's header and lines need, worked out from what was sent. */
-async function prepare(tx: Tx, data: OrderInput) {
+/**
+ * Everything an order's header and lines need, worked out from what was sent. `fromMoPlan`: made by the MO's own Job
+ * Work Out (job work design Part 3), which sends the materials of its outside processes from the store — the BOM's
+ * fabric and trims, never pieces — so the floor's own sending of pieces is no reason to refuse it.
+ */
+async function prepare(tx: Tx, data: OrderInput, opts: { fromMoPlan?: boolean } = {}) {
   await jobWorkerOf(tx, data.jobWorkerId)
   const target = await orderFor(tx, data)
   // Pieces of an MO whose route sends this process out from the Production Floor go from there, or
   // the same work would be counted twice (two pending rows, two ITC-04 rows). Its fabric may still go from a store.
-  if (target.moId) {
+  if (target.moId && !opts.fromMoPlan) {
     const stage = await tx.mOStep.findFirst({ where: { moId: target.moId, operationId: data.operationId, execution: 'OUTSOURCED', skippedAt: null }, select: { name: true, mo: { select: { moNumber: true } } } })
     if (stage) {
       const items = await tx.item.findMany({ where: { id: { in: data.lines.map((l) => l.inputItemId) } }, select: { name: true, category: { select: { name: true, parent: { select: { name: true } } } } } })
@@ -455,7 +461,7 @@ async function prepare(tx: Tx, data: OrderInput) {
 /** A store order, locked, for an action that changes it. `floorToo`: a Production Floor order is let through (its rate and due date, Phase 5). */
 async function storeOrder(tx: Tx, orderId: string, opts: { floorToo?: boolean } = {}) {
   await lockRow(tx, 'jobWorkOrder', orderId)
-  const o = await tx.jobWorkOrder.findUnique({ where: { id: orderId }, select: { id: true, orderNumber: true, source: true, status: true, createdById: true, rate: true, rateBasis: true } })
+  const o = await tx.jobWorkOrder.findUnique({ where: { id: orderId }, select: { id: true, orderNumber: true, source: true, status: true, createdById: true, rate: true, rateBasis: true, moScope: true } })
   if (!o) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
   if (o.source !== 'STORE' && !(opts.floorToo && o.source === 'FLOOR')) {
     throw new AppError(`${o.orderNumber} is the Production Floor's. Change it from the MO's stage on the Production Floor.`, 409, 'NOT_STORE_ORDER')
@@ -466,8 +472,8 @@ async function storeOrder(tx: Tx, orderId: string, opts: { floorToo?: boolean } 
 // ── The actions ──────────────────────────────────────────────────────────────
 
 /** Save draft, or Save and release. */
-export async function createOrder(tx: Tx, data: z.infer<typeof createJobWorkOrderSchema>, userId: string) {
-  const { on, header, lines } = await prepare(tx, data)
+export async function createOrder(tx: Tx, data: z.infer<typeof createJobWorkOrderSchema>, userId: string, opts: { fromMoPlan?: boolean } = {}) {
+  const { on, header, lines } = await prepare(tx, data, opts)
   const release = data.release === true
   const order = await tx.jobWorkOrder.create({
     data: {
@@ -565,6 +571,10 @@ export async function amendOrder(
   }
   if ((data.lossNormPct !== undefined || data.inspectionRequired !== undefined) && o.status !== 'DRAFT') {
     throw new AppError(`${o.orderNumber} is ${STATUS_WORDS[o.status]}: its loss norm and inspection are fixed once it is released.`, 409, 'FIXED_ON_RELEASE')
+  }
+  // An order's own job work is always inspected (job work Part 4): its inspection cannot be switched off.
+  if (data.inspectionRequired === false && o.moScope != null) {
+    throw new AppError(`${o.orderNumber} is a production order's job work: everything that comes back on it is inspected.`, 409, 'ALWAYS_INSPECTED')
   }
   const update: Prisma.JobWorkOrderUpdateInput = {}
   if (data.rate !== undefined) {

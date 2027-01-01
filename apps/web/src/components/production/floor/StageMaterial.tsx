@@ -37,6 +37,13 @@ export function useMaterial(moId: string | null | undefined, version: unknown = 
 /** "Not issued yet on MR-…" — the requisitions to issue for the items short. */
 export const requisitionsOf = (items: MaterialItem[]) => [...new Set(items.flatMap((i) => i.mrNumbers))]
 
+/** Every piece of the stage is with outside units (a complete outsource's stages, Part 4): their material is theirs. */
+const allOut = (st: StageMaterial) => st.inHouse.of === 0 && st.units.length > 0
+const unitDone = (u: StageMaterial['units'][number]) => u.readyFor >= u.of && !u.short.length
+/** "Sent to X", "Sent to X: enough for 60 of 100 pcs", or "Not sent to X yet". */
+const unitWord = (u: StageMaterial['units'][number]) =>
+  unitDone(u) ? `Sent to ${u.vendorName}` : u.readyFor > 0 ? `Sent to ${u.vendorName}: enough for ${n(u.readyFor)} of ${pcs(u.of)}` : `Not sent to ${u.vendorName} yet`
+
 /**
  * The stage's line in Production Progress, in a word or two (28 Dec 2026, the owner): Issued, Not issued, Part issued
  * (enough for how many pieces), or Not requested, with the requisition to issue under it; a dash where the stage needs
@@ -45,6 +52,17 @@ export const requisitionsOf = (items: MaterialItem[]) => [...new Set(items.flatM
 export function MaterialCell({ st, onOpen }: { st: StageMaterial | undefined; onOpen: (st: StageMaterial) => void }) {
   if (!st || st.kind === 'NONE') return <span className="text-muted-foreground">—</span>
   if (st.kind === 'BY_ROLLS') return <span className="text-muted-foreground text-xs">Fabric rolls</span>
+  if (allOut(st))
+    return (
+      <button type="button" className="group text-left" onClick={() => onOpen(st)} data-stage-material={st.name} title={`${st.name}: each item`}>
+        {st.units.map((u) => (
+          <span key={u.vendorId} className={cn('flex items-center gap-1 text-xs font-medium', unitDone(u) ? 'text-emerald-600' : 'warn-text')}>
+            {unitDone(u) ? <CheckCircle2 size={13} className="shrink-0" /> : <AlertTriangle size={13} className="shrink-0" />}
+            <span className="group-hover:underline">{unitWord(u)}</span>
+          </span>
+        ))}
+      </button>
+    )
   const p = st.inHouse
   const full = p.readyFor >= p.of && !p.short.length
   const mrs = requisitionsOf(p.short)
@@ -342,11 +360,13 @@ export function StageMaterialDialog({ st, onClose }: { st: StageMaterial; onClos
   const status = statusOf(p)
   const full = status === 'Issued'
   const cls = full ? 'badge-success' : status === 'Part issued' ? 'badge-warning' : 'badge-danger'
+  const away = allOut(st)
+  const names = st.units.map((u) => u.vendorName).join(', ')
   return (
     <FormFrame
       icon={Package}
       title={`Material · ${st.name}`}
-      subtitle={`For ${pcs(p.of)}${mrs.length ? ` · ${mrs.join(', ')}` : ' · no requisition raised yet'}`}
+      subtitle={away ? `All ${pcs(Math.max(...st.units.map((u) => u.of)))} made by ${names}` : `For ${pcs(p.of)}${mrs.length ? ` · ${mrs.join(', ')}` : ' · no requisition raised yet'}`}
       width="max-w-5xl"
       sheet
       primaryInHeader={false}
@@ -362,53 +382,65 @@ export function StageMaterialDialog({ st, onClose }: { st: StageMaterial; onClos
           </a>
         ) : undefined
       }
-      footerNote={full ? 'Everything is issued' : shortMrs.length ? 'The store issues it from Material Requisitions' : 'Raise a requisition from the order’s Materials'}
+      footerNote={
+        away
+          ? 'Their material goes out on the order’s Job Work Out; what they used is settled on its Job work tab'
+          : full
+            ? 'Everything is issued'
+            : shortMrs.length
+              ? 'The store issues it from Material Requisitions'
+              : 'Raise a requisition from the order’s Materials'
+      }
       onClose={onClose}
     >
       <div data-stage-material-list>
-        <Section icon={ClipboardList} title="Summary">
-          <div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
-            <Fact label="Pieces at this stage">{n(p.of)}</Fact>
-            <Fact label="Material ready for">
-              <span className={full ? 'text-emerald-600' : 'warn-text'}>{pcs(p.readyFor)}</span>
-            </Fact>
-            <Fact label="Status">
-              <span className={`badge ${cls}`}>{status}</span>
-            </Fact>
-            <Fact label="Requisition">
-              <span className="font-mono text-sm">{mrs.length ? mrs.join(', ') : '—'}</span>
-            </Fact>
-          </div>
-        </Section>
+        {!away && (
+          <>
+            <Section icon={ClipboardList} title="Summary">
+              <div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
+                <Fact label="Pieces at this stage">{n(p.of)}</Fact>
+                <Fact label="Material ready for">
+                  <span className={full ? 'text-emerald-600' : 'warn-text'}>{pcs(p.readyFor)}</span>
+                </Fact>
+                <Fact label="Status">
+                  <span className={`badge ${cls}`}>{status}</span>
+                </Fact>
+                <Fact label="Requisition">
+                  <span className="font-mono text-sm">{mrs.length ? mrs.join(', ') : '—'}</span>
+                </Fact>
+              </div>
+            </Section>
 
-        <Section icon={Boxes} title="Items">
-          <ItemTable items={p.items} outside={false} />
-          <div
-            className={cn(
-              'mt-3 flex items-start gap-2 rounded-lg border px-3 py-2.5 text-sm',
-              full ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700' : 'border-amber-500/40 bg-amber-500/10 warn-text',
-            )}
-          >
-            {full ? <CheckCircle2 size={16} className="mt-0.5 shrink-0" /> : <AlertTriangle size={16} className="mt-0.5 shrink-0" />}
-            <span>
-              {full ? (
-                <>All of {st.name}&apos;s material is issued for {pcs(p.of)}.</>
-              ) : (
-                <>
-                  <strong>
-                    {st.name} can record work for {n(p.readyFor)} of {pcs(p.of)}.
-                  </strong>{' '}
-                  {shortMrs.length ? `The store has not issued ${shortMrs.join(', ')} in full yet.` : 'No requisition is raised for the rest yet.'}
-                </>
+            <Section icon={Boxes} title="Items">
+              <ItemTable items={p.items} outside={false} />
+              <div
+                className={cn(
+                  'mt-3 flex items-start gap-2 rounded-lg border px-3 py-2.5 text-sm',
+                  full ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700' : 'border-amber-500/40 bg-amber-500/10 warn-text',
+                )}
+              >
+                {full ? <CheckCircle2 size={16} className="mt-0.5 shrink-0" /> : <AlertTriangle size={16} className="mt-0.5 shrink-0" />}
+                <span>
+                  {full ? (
+                    <>All of {st.name}&apos;s material is issued for {pcs(p.of)}.</>
+                  ) : (
+                    <>
+                      <strong>
+                        {st.name} can record work for {n(p.readyFor)} of {pcs(p.of)}.
+                      </strong>{' '}
+                      {shortMrs.length ? `The store has not issued ${shortMrs.join(', ')} in full yet.` : 'No requisition is raised for the rest yet.'}
+          </>
               )}
             </span>
           </div>
         </Section>
+          </>
+        )}
 
         {st.units.map((u) => (
           <Section key={u.vendorId} icon={Boxes} title={`With ${u.vendorName}`}>
             <p className="text-muted-foreground mb-2 text-xs">
-              Enough for {n(u.readyFor)} of {pcs(u.of)} sent there.
+              {away ? `${unitWord(u)}.` : `Enough for ${n(u.readyFor)} of ${pcs(u.of)} sent there.`}
             </p>
             <ItemTable items={u.items} outside />
           </Section>

@@ -18,7 +18,7 @@ import { StagesDialog } from './StagesDialog'
 import { MoDetailsDialog } from './MoDetailsDialog'
 import { LinkMoDialog } from './LinkMoDialog'
 import { SalesOrderDialog } from '@/components/sales/SalesOrderDialog'
-import { MoFlowStrip, currentMoTab, type MoFlowFacts, type MoTab } from './MoFlowStrip'
+import { MoFlowStrip, currentMoTab, type JobWorkFacts, type MoFlowFacts, type MoTab } from './MoFlowStrip'
 import { BomLinks, OrderBomWindow, type OrderBomAsk } from '@/components/masters/OrderBomWindow'
 import { MoProductionPanel } from './floor/MoProductionPanel'
 import { MoExtraMaterial } from './MoExtraMaterial'
@@ -34,6 +34,9 @@ import { NotNeededDialog } from './NotNeededDialog'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { FLOOR_NOTE, LIVE_MO, moStage } from './status'
 import { directFor } from '@/components/production/moCustomer'
+import { MoJobWorkTab } from './MoJobWorkTab'
+import { RequestJobWorkOutDialog } from './RequestJobWorkOutDialog'
+import type { MakeMode } from '@ld-erp/shared'
 
 interface MoDetail {
   id: string
@@ -102,6 +105,15 @@ interface MoDetail {
   heldAt: string | null
   /** Made from the customer's own material: from its sales order, or a direct job-work MO. */
   isJobWork?: boolean
+  /** Whose material (31 Dec 2026): the customer's, ours or mixed; null on orders from before. */
+  materialSource?: 'CUSTOMER' | 'OURS' | 'MIXED' | null
+  /** How it's made (job work design Part 2): empty while not chosen. */
+  makeMode?: MakeMode | null
+  outsourceJobWorker?: { id: string; code: string; name: string } | null
+  /** Work has gone out to a job worker: how it's made is fixed. */
+  howMadeFixed?: boolean
+  /** Job work orders raised for it, cancelled ones left out. */
+  jobWorkOrderCount?: number
   /** Why it is on hold: a floor hold, or its sales order's cancellation waiting for approval. */
   holdReason?: string | null
   totalStitchedQty?: number
@@ -174,16 +186,25 @@ interface PlanRow {
   /** Of what is asked, still waiting for approval; and what was refused (not counted as asked). */
   waitingApproval?: number
   refused?: number
+  /**
+   * For a process done outside, or the complete outsource (job work Part 3): it goes to the job worker on the
+   * order's Job Work Out challan, never on a requisition.
+   */
+  outside?: { key: string; process: string; jobWorker: { id: string; name: string } | null; sent?: number } | null
 }
 
 interface MaterialPlan {
   mo: {
     so: { id: string; soNumber: string; customerId: string; isJobWork: boolean; customer: { name: string } } | null
     isJobWork?: boolean
+    /** Whose material: the sales order's when it has one, else the MO's own. */
+    materialSource?: 'CUSTOMER' | 'OURS' | 'MIXED' | null
     /** Whose material a line may be: the order's customer, or a direct job-work MO's. */
     owner?: { id: string; name: string } | null
   }
   rows: PlanRow[]
+  /** Something has gone out on the order's Job Work Out: its materials count as gone, for Set up stages. */
+  jobWorkOutSent?: boolean
   missing: Array<{ style: string; color: string; pieces: number }>
   warehouses: Array<{ id: string; name: string }>
   departments: Array<{ id: string; name: string }>
@@ -234,6 +255,7 @@ export function ManufacturingOrderDetailDialog({
   onEdit,
   onChanged,
   notice = null,
+  openOn = null,
 }: {
   moId: string | null
   onClose: () => void
@@ -241,6 +263,8 @@ export function ManufacturingOrderDetailDialog({
   onChanged: (message: string) => void
   /** A save just made in the order's form: confirmed at the top as the window opens. */
   notice?: string | null
+  /** The tab to open on, e.g. Job work from a sales order's Job Work Out; else the step the order has reached. */
+  openOn?: MoTab | null
 }) {
   const [mounted, setMounted] = useState(false)
   useEffect(() => setMounted(true), [])
@@ -249,9 +273,13 @@ export function ManufacturingOrderDetailDialog({
   const [processChange, setProcessChange] = useState<{ itemId: string; bomDepartmentId: string; operationId: string } | null>(null)
   /** A material being marked not needed on this order (29 Dec 2026, the owner). */
   const [notNeeded, setNotNeeded] = useState<PlanRow | null>(null)
+  /** Material that goes to a job worker on this order (Part 3): which outside part the window opens on. */
+  const [sendOut, setSendOut] = useState<string | null>(null)
   // Work allowed ahead of its material (26 Dec 2026): the header says "Material pending"; read again as the order is.
   const material = useMaterial(mo?.steps?.length ? mo.id : null, mo)
   const [plan, setPlan] = useState<MaterialPlan | null>(null)
+  /** A complete outsource's work out and back, for the steps. */
+  const [jw, setJw] = useState<JobWorkFacts | null>(null)
   const [ask, setAsk] = useState<Ask>({})
   const [requiredDate, setRequiredDate] = useState('')
   const [loading, setLoading] = useState(false)
@@ -301,6 +329,27 @@ export function ManufacturingOrderDetailDialog({
         const data = (await api.get<{ data: MoDetail }>(`/production/orders/${id}`)).data
         setMo(data)
         setEditNote(null)
+        // Made by a job worker: the steps follow its work out and back (the Job work tab's figures), read quietly.
+        if (data.makeMode === 'COMPLETE_OUTSOURCE') {
+          void api
+            .get<{ data: { rows: Array<{ orders: Array<{ status: string }>; challans: unknown[]; jobWorker: { name: string } | null }>; garments: { planned: number; received: number; atQc: number; due: number } | null } }>(
+              `/production/orders/${id}/job-work`,
+              { fresh: true },
+            )
+            .then(({ data: w }) =>
+              setJw({
+                requested: w.rows.some((r) => r.orders.length > 0),
+                approved: w.rows.some((r) => r.orders.some((o) => o.status !== 'DRAFT' && o.status !== 'CANCELLED')),
+                sent: w.rows.some((r) => r.challans.length > 0),
+                jobWorker: w.rows.find((r) => r.jobWorker)?.jobWorker?.name ?? null,
+                planned: w.garments?.planned ?? data.totalPlannedQty,
+                received: w.garments?.received ?? 0,
+                atQc: w.garments?.atQc ?? 0,
+                due: w.garments?.due ?? data.totalPlannedQty,
+              }),
+            )
+            .catch(() => setJw(null))
+        } else setJw(null)
         if (data.steps?.length) {
           // Its sizes alongside, quietly: a failure leaves the Sizes section out, never the window.
           void api
@@ -321,8 +370,8 @@ export function ManufacturingOrderDetailDialog({
     [loadFlow],
   )
 
-  // Rows turned to the other owner by the person: "this fabric is ours after all".
-  const [swap, setSwap] = useState<Set<string>>(new Set())
+  // A row being turned to the other owner ("this fabric is ours after all"): saved on the order.
+  const [flipping, setFlipping] = useState<string | null>(null)
   // The materials table, to find its Ask now boxes by row, and the button after them, for Enter.
   const tableRef = useRef<HTMLTableElement>(null)
   const raiseRef = useRef<HTMLButtonElement>(null)
@@ -337,7 +386,7 @@ export function ManufacturingOrderDetailDialog({
         Object.fromEntries(
           res.data.rows.map((r) => [
             r.key,
-            { on: r.toRequest > 0, qty: r.toRequest > 0 ? String(r.toRequest) : '', processId: r.defaultProcessId ?? '', warehouseId: r.defaultStoreId ?? '' },
+            { on: r.toRequest > 0 && !r.outside, qty: r.toRequest > 0 && !r.outside ? String(r.toRequest) : '', processId: r.defaultProcessId ?? '', warehouseId: r.defaultStoreId ?? '' },
           ])
         )
       )
@@ -359,19 +408,27 @@ export function ManufacturingOrderDetailDialog({
     setSizes(null)
     setPlan(null)
     setRequiredDate('')
-    setSwap(new Set())
     void load(moId)
     void loadPlan(moId)
   }, [moId, load, loadPlan])
 
-  /** Turns a plan row to the other owner and works the plan out again. */
-  const flip = (r: PlanRow) => {
-    if (!moId) return
-    const next = new Set(swap)
-    if (next.has(r.baseKey)) next.delete(r.baseKey)
-    else next.add(r.baseKey)
-    setSwap(next)
-    void loadPlan(moId, next)
+  /**
+   * Turns a plan row to the other owner (31 Dec 2026, the owner: "specify which materials are supplied by the
+   * customer and which are supplied by us"), saved on the order so every screen and requisition reads the same.
+   */
+  const flip = async (r: PlanRow) => {
+    if (!moId || flipping) return
+    setFlipping(r.key)
+    setError(null)
+    try {
+      const res = await api.put<{ message?: string }>(`/production/orders/${moId}/material-owner`, { key: r.baseKey, theirs: r.ownership !== 'CUSTOMER_OWNED' })
+      if (res.message) setMessage(res.message)
+      await loadPlan(moId)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not change whose material this is.')
+    } finally {
+      setFlipping(null)
+    }
   }
 
   // Escape closes this window only — not the ones behind it.
@@ -389,7 +446,7 @@ export function ManufacturingOrderDetailDialog({
     onChanged(msg)
     if (moId) {
       await load(moId)
-      await loadPlan(moId, swap)
+      await loadPlan(moId)
     }
   }
 
@@ -601,7 +658,7 @@ export function ManufacturingOrderDetailDialog({
   // Tick all, of one style's rows at a time (each group's header checkbox) — raise one style's
   // materials now and leave another's for later, rather than always all or nothing.
   const tickAll = (rows: PlanRow[], on: boolean) => {
-    const askable = rows.filter((r) => r.toRequest > 0)
+    const askable = rows.filter((r) => r.toRequest > 0 && !r.outside)
     setAsk((a) => ({ ...a, ...Object.fromEntries(askable.map((r) => [r.key, { ...a[r.key], ...tickPatch(r, on, a[r.key]) }])) }))
   }
   // "Materials from the BOM" grouped by style (17 Dec 2026, the owner: style-wise, not one flat list
@@ -649,7 +706,7 @@ export function ManufacturingOrderDetailDialog({
         hasSalesOrder: !!mo.so,
         status: mo.status,
         requisitionsRaised: raised,
-        materialsIssued: mo.materialRequisitions.some((m) => !!m.issuedAt) || !!plan?.rows.some((r) => r.issued > 0),
+        materialsIssued: mo.materialRequisitions.some((m) => !!m.issuedAt) || !!plan?.rows.some((r) => r.issued > 0) || !!plan?.jobWorkOutSent,
         materialItems: plan?.rows.filter((r) => r.required > 0).length ?? 0,
         materialItemsIssued: plan?.rows.filter((r) => r.required > 0 && r.issued >= r.required - 0.0005).length ?? 0,
         stagesSetUp: !!mo.steps?.length,
@@ -659,9 +716,14 @@ export function ManufacturingOrderDetailDialog({
         packed: mo.totalPackedQty,
         orderClosed: mo.stage === 'ORDER_CLOSED',
         moNumber: mo.moNumber,
+        jobWork: (!!mo.makeMode && mo.makeMode !== 'IN_HOUSE') || !!mo.steps?.some((x) => x.execution === 'OUTSOURCED') || (mo.jobWorkOrderCount ?? 0) > 0,
+        completeOutsource: mo.makeMode === 'COMPLETE_OUTSOURCE',
+        jw,
       }
     : null
-  const tab: MoTab = mo && tabPick?.moId === mo.id ? tabPick.tab : facts ? currentMoTab(facts) : 'order'
+  const picked = mo && tabPick?.moId === mo.id ? tabPick.tab : (openOn ?? null)
+  // Job work asked for, on an order with nothing going out, opens where the order has reached.
+  const tab: MoTab = picked && (picked !== 'jobwork' || facts?.jobWork) ? picked : facts ? currentMoTab(facts) : 'order'
   /** Its sales order is over (short-closed, cancelled or completed) while this order is still open: when, and why. */
   const soOver =
     mo?.so && (mo.so.status === 'COMPLETED' || mo.so.status === 'CANCELLED') && mo.status !== 'CLOSED' && mo.status !== 'COMPLETED'
@@ -701,7 +763,15 @@ export function ManufacturingOrderDetailDialog({
                     Material pending
                   </span>
                 )}
-                {(mo?.isJobWork || mo?.so?.isJobWork) && <span className="badge-purple">Job work</span>}
+                {(mo?.isJobWork || mo?.so?.isJobWork) && (
+                  <span
+                    className="badge-purple"
+                    data-mo-source={plan?.mo.materialSource ?? mo?.materialSource ?? 'CUSTOMER'}
+                    title={(plan?.mo.materialSource ?? mo?.materialSource) === 'MIXED' ? 'The customer sends some materials, we give the rest' : "Made from the customer's own fabric and trims"}
+                  >
+                    {(plan?.mo.materialSource ?? mo?.materialSource) === 'MIXED' ? 'Mixed material' : 'Customer\u2019s material'}
+                  </span>
+                )}
               </div>
               {mo && (
                 <p className="text-muted-foreground mt-0.5 truncate text-[13px]">
@@ -1159,11 +1229,11 @@ export function ManufacturingOrderDetailDialog({
                                                     <input
                                                       type="checkbox"
                                                       className="accent-primary"
-                                                      checked={!!a?.on}
-                                                      disabled={r.toRequest <= 0}
+                                                      checked={!!a?.on && !r.outside}
+                                                      disabled={r.toRequest <= 0 || !!r.outside}
                                                       onChange={(e) => tick(r, e.target.checked)}
                                                       aria-label={`Ask for ${r.item.code}`}
-                                                      title={r.toRequest <= 0 ? 'Already asked for in full' : undefined}
+                                                      title={r.outside ? `Goes to the job worker on the Job Work Out, not on a requisition` : r.toRequest <= 0 ? 'Already asked for in full' : undefined}
                                                     />
                                                   </td>
                                                 )}
@@ -1214,8 +1284,9 @@ export function ManufacturingOrderDetailDialog({
                                                         <button
                                                           type="button"
                                                           className={`${r.ownership === 'CUSTOMER_OWNED' ? 'badge-purple' : 'badge-neutral'} cursor-pointer hover:opacity-80`}
-                                                          onClick={() => flip(r)}
-                                                          disabled={loadingPlan}
+                                                          onClick={() => void flip(r)}
+                                                          disabled={loadingPlan || !!flipping}
+                                                          data-flip-owner={r.item.code}
                                                           title={`Switch to ${r.ownership === 'CUSTOMER_OWNED' ? 'our own stock' : `${plan.mo.owner.name}'s stock`}`}
                                                         >
                                                           {r.ownership === 'CUSTOMER_OWNED' ? `${plan.mo.owner.name}'s` : 'Ours'} ⇄
@@ -1278,7 +1349,24 @@ export function ManufacturingOrderDetailDialog({
                                                 {live && mayRaise && (
                                                   <>
                                                     <td className="w-32 text-right">
-                                                      {r.toRequest > 0 ? (
+                                                      {r.outside ? (
+                                                        // An outside process's material (Part 3): no requisition; it is asked for on the order's Job Work Out request.
+                                                        <div className="flex flex-col items-end gap-1" data-goes-outside={r.item.code}>
+                                                          <span className="badge badge-info whitespace-nowrap" title={r.outside.jobWorker ? `To ${r.outside.jobWorker.name}` : undefined}>
+                                                            Job Work Out · {r.outside.process}
+                                                          </span>
+                                                          {(r.outside.sent ?? 0) > 0 && (
+                                                            <span className="text-muted-foreground text-[10px] tabular-nums" data-sent-outside={r.item.code}>
+                                                              {qty(r.outside.sent!)} sent
+                                                            </span>
+                                                          )}
+                                                          {(can('production', 'create') || can('inventory', 'create')) && (
+                                                            <button type="button" className="text-primary text-[11px] font-medium hover:underline" onClick={() => setSendOut(r.outside!.key)} data-send-outside={r.item.code}>
+                                                              Request Job Work Out
+                                                            </button>
+                                                          )}
+                                                        </div>
+                                                      ) : r.toRequest > 0 ? (
                                                         <StepInput
                                                           data-ask-row={i}
                                                           decimals
@@ -1293,13 +1381,13 @@ export function ManufacturingOrderDetailDialog({
                                                           aria-invalid={!!askProblem(r, a?.qty)}
                                                         />
                                                       ) : null}
-                                                      {r.toRequest > 0 && <QtyProblem className="w-28 text-left" text={askProblem(r, a?.qty)} />}
-                                                      {r.toRequest > 0 && (r.refused ?? 0) > 0 && (
+                                                      {r.toRequest > 0 && !r.outside && <QtyProblem className="w-28 text-left" text={askProblem(r, a?.qty)} />}
+                                                      {r.toRequest > 0 && !r.outside && (r.refused ?? 0) > 0 && (
                                                         <p className="mt-0.5 w-28 text-left text-[10px] font-medium text-red-500" data-refused-note>
                                                           {qty(r.refused!)} refused earlier — ask again
                                                         </p>
                                                       )}
-                                                      {r.toRequest > 0 ? null : r.notNeeded ? (
+                                                      {r.toRequest > 0 || r.outside ? null : r.notNeeded ? (
                                                         <span className="text-muted-foreground text-xs">Not needed</span>
                                                       ) : (
                                                         // All asked: where the store stands with it (26 Dec 2026) — green only when all of it is issued.
@@ -1307,17 +1395,22 @@ export function ManufacturingOrderDetailDialog({
                                                       )}
                                                     </td>
                                                     <td>
-                                                      <SmartSelect className="form-input h-8 w-44 py-0 text-xs" value={a?.warehouseId ?? ''} onChange={(e) => setRow(r.key, { warehouseId: e.target.value })}>
-                                                        <option value="">Store…</option>
-                                                        {plan.warehouses.map((w) => {
-                                                          const held = r.stores.find((x) => x.id === w.id)
-                                                          return (
-                                                            <option key={w.id} value={w.id} data-sub={held ? `${qty(held.qty)} in stock` : 'none in stock'}>
-                                                              {w.name}
-                                                            </option>
-                                                          )
-                                                        })}
-                                                      </SmartSelect>
+                                                      {/* An outside process's material: the store is picked as it is sent, in the Job Work Out window. */}
+                                                      {r.outside ? (
+                                                        <span className="text-muted-foreground text-xs">Picked when sent</span>
+                                                      ) : (
+                                                        <SmartSelect className="form-input h-8 w-44 py-0 text-xs" value={a?.warehouseId ?? ''} onChange={(e) => setRow(r.key, { warehouseId: e.target.value })}>
+                                                          <option value="">Store…</option>
+                                                          {plan.warehouses.map((w) => {
+                                                            const held = r.stores.find((x) => x.id === w.id)
+                                                            return (
+                                                              <option key={w.id} value={w.id} data-sub={held ? `${qty(held.qty)} in stock` : 'none in stock'}>
+                                                                {w.name}
+                                                              </option>
+                                                            )
+                                                          })}
+                                                        </SmartSelect>
+                                                      )}
                                                     </td>
                                                   </>
                                                 )}
@@ -1370,7 +1463,7 @@ export function ManufacturingOrderDetailDialog({
                   <MoProductionPanel
                     mo={{ id: mo.id, moNumber: mo.moNumber, status: mo.status, heldAt: mo.heldAt, progress: mo.progress, steps: mo.steps ?? [] }}
                     flow={flow}
-                    materialsIssued={mo.materialRequisitions.some((m) => !!m.issuedAt) || !!plan?.rows.some((r) => r.issued > 0)}
+                    materialsIssued={mo.materialRequisitions.some((m) => !!m.issuedAt) || !!plan?.rows.some((r) => r.issued > 0) || !!plan?.jobWorkOutSent}
                     requisitionsRaised={raised}
                     cutWithoutStages={cutWithoutStages}
                     packed={mo.totalPackedQty}
@@ -1412,6 +1505,9 @@ export function ManufacturingOrderDetailDialog({
                     </Section>
                   )}
                 </div>
+              )}
+              {tab === 'jobwork' && (
+                <MoJobWorkTab moId={mo.id} makeMode={mo.makeMode ?? null} fixed={!!mo.howMadeFixed} outsourceJobWorker={mo.outsourceJobWorker ?? null} />
               )}
               {tab === 'packed' && (
                 <div role="tabpanel" aria-label="Packed and dispatch" className="space-y-3">
@@ -1485,6 +1581,7 @@ export function ManufacturingOrderDetailDialog({
           }}
         />
       )}
+      {sendOut && mo && <RequestJobWorkOutDialog moId={mo.id} startTarget={sendOut} onClose={() => setSendOut(null)} />}
       {processChange && mo && (
         <MaterialProcessDialog
           moId={mo.id}

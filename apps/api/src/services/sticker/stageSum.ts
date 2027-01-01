@@ -25,8 +25,11 @@ export interface StageSum {
   short: number
 }
 
-/** Received at a step: counted in, an excess, a short found on its transfer, or straight into a unit's hands. */
-const RECEIVED: WipEventType[] = ['RECEIVE', 'EXCESS', 'SETTLE', 'DISPATCH']
+/**
+ * Received at a step: counted in, an excess, a short found on its transfer, straight into a unit's hands, or a unit's
+ * accepted pieces straight into the next stage of ours (job work Part 6).
+ */
+const RECEIVED: WipEventType[] = ['RECEIVE', 'EXCESS', 'SETTLE', 'DISPATCH', 'VENDOR_RETURN']
 /** Pieces handed from one bundle to another where they lie: a split, a wash lot's re-bundling (docs/16 R24, §4.2). */
 const HANDED: WipEventType[] = ['SPLIT', 'REGROUP']
 /** What takes pieces out of hand into an outcome: work recorded, a unit's return. */

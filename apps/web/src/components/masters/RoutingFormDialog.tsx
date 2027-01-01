@@ -19,7 +19,7 @@ import type { RoutingCopyPlan } from './RoutingCopyDialog'
 import type { CopyNote } from './BomCopyDialog'
 import { fetchEveryPage } from '@/lib/export'
 import { itemShade, type ShadeFields } from '@/lib/items'
-import { garmentKey } from '@ld-erp/shared'
+import { completeOutsourceCover, garmentKey } from '@ld-erp/shared'
 
 /**
  * A routing: the ordered path a garment takes through the factory.
@@ -146,21 +146,36 @@ interface BomLite {
   status: string
   isActive?: boolean
   lines?: Array<{ departmentId?: string | null }>
-  costLines?: Array<{ kind: 'LABOUR' | 'JOB_WORK' | 'OVERHEAD'; departmentId?: string | null }>
+  costLines?: Array<{ kind: 'LABOUR' | 'JOB_WORK' | 'OVERHEAD'; departmentId?: string | null; operationId?: string | null; completeOutsource?: boolean }>
 }
-type BomSteps = { styleId: string; boms: number; departments: string[]; outside: string[] }
+/**
+ * `complete`: a BOM's job work is one Complete outsource row (30 Dec 2026): every production stage goes out.
+ * `outsideOps`: the processes its job work rows name (30 Dec 2026); `outside` is the departments of older rows that
+ * name only a department.
+ */
+type BomSteps = { styleId: string; boms: number; departments: string[]; outside: string[]; outsideOps: string[]; complete: boolean }
+/** A step is the BOM's job work: its process is on a job work row, or (an older row) its department is. */
+const jobWorkOn = (bom: BomSteps, operationId: string, departmentId: string) => bom.outsideOps.includes(operationId) || bom.outside.includes(departmentId)
 /** A style's BOMs (drafts and approved): which processes they name, and which are job work. */
 async function bomStepsOf(styleId: string): Promise<BomSteps> {
   const r = await api.get<Paginated<BomLite>>(`/masters/bom?styleId=${encodeURIComponent(styleId)}&limit=50`)
   const boms = r.data.filter((b) => b.status !== 'OBSOLETE' && b.isActive !== false)
   const departments = new Set<string>()
   const outside = new Set<string>()
+  const outsideOps = new Set<string>()
+  let complete = false
   for (const b of boms) {
     for (const l of b.lines ?? []) if (l.departmentId) departments.add(l.departmentId)
     // Labour is a step on our floor; job work one done outside. Overheads name no step.
-    for (const c of b.costLines ?? []) if (c.departmentId && c.kind !== 'OVERHEAD') (c.kind === 'JOB_WORK' ? outside : departments).add(c.departmentId)
+    for (const c of b.costLines ?? []) {
+      if (c.kind === 'OVERHEAD') continue
+      // A job work row names its process (30 Dec 2026): that process goes outside, not the first one in its department.
+      if (c.kind === 'JOB_WORK' && c.operationId) outsideOps.add(c.operationId)
+      else if (c.departmentId) (c.kind === 'JOB_WORK' ? outside : departments).add(c.departmentId)
+    }
+    if ((b.costLines ?? []).some((c) => c.kind === 'JOB_WORK' && c.completeOutsource)) complete = true
   }
-  return { styleId, boms: boms.length, departments: [...departments], outside: [...outside] }
+  return { styleId, boms: boms.length, departments: [...departments], outside: [...outside], outsideOps: [...outsideOps], complete }
 }
 /** Which fabrics each style's BOMs use (draft and approved), and those fabrics' names. */
 interface BomFabrics {
@@ -339,9 +354,13 @@ export function RoutingFormDialog({
   const [error, setError] = useState<string | null>(null)
   /** Save was pressed with something missing: each missing box is marked from then on. */
   const [tried, setTried] = useState(false)
+  // A routing being changed keeps its own name when it opens. Without this, the name line below still saw the
+  // last window's "follow the suggestion" in that same first render and wrote the suggestion over it (30 Dec 2026).
+  const keepOwnName = useRef(false)
 
   useEffect(() => {
     if (!open) return
+    keepOwnName.current = !!record
     setTried(false)
     setCreatingCopy(false)
     setSource(record ? null : preset?.from ?? null)
@@ -416,7 +435,7 @@ export function RoutingFormDialog({
     let alive = true
     bomStepsOf(styleId)
       .then((b) => alive && setBomSteps(b))
-      .catch(() => alive && setBomSteps({ styleId, boms: 0, departments: [], outside: [] }))
+      .catch(() => alive && setBomSteps({ styleId, boms: 0, departments: [], outside: [], outsideOps: [], complete: false }))
     return () => {
       alive = false
     }
@@ -538,9 +557,20 @@ export function RoutingFormDialog({
       if (!picked.has(o.id)) picked.set(o.id, o.defaultExecution)
       if (bom?.outside.includes(dept) && o.kind !== 'CUTTING') picked.set(o.id, 'OUTSOURCED')
     }
+    for (const id of bom?.outsideOps ?? []) {
+      const o = ops.find((x) => x.id === id)
+      if (o && o.kind !== 'CUTTING') picked.set(o.id, 'OUTSOURCED')
+    }
     const order = (id: string) => (opById.get(id)?.kind === 'CUTTING' ? -1 : (rank.get(id) ?? Infinity))
-    return [...picked.entries()]
-      .sort((a, b) => order(a[0]) - order(b[0]))
+    const sorted = [...picked.entries()].sort((a, b) => order(a[0]) - order(b[0]))
+    // A BOM sent out whole (Complete outsource, 30 Dec 2026): every production stage outside, cutting too; the
+    // QC after the last production stage (our Final QC) and Packing stay ours.
+    if (bom?.complete) {
+      const cover = completeOutsourceCover(sorted.map(([id], i) => ({ id, sequence: i, kind: opById.get(id)?.kind ?? null, name: opById.get(id)?.name ?? null })))
+      const out = new Set(cover.outside.map((st) => st.id))
+      for (const entry of sorted) if (out.has(entry[0])) entry[1] = 'OUTSOURCED'
+    }
+    return sorted
       .map(([id, execution]) => ({ key: `n${++seq}`, ...defaultsOf(id), execution, ratePerPiece: execution === 'OUTSOURCED' ? num(opById.get(id)?.jobWorkRate) : '' }))
   }
   useEffect(() => {
@@ -602,7 +632,7 @@ export function RoutingFormDialog({
   }, [applies, styles, styleId, draft, category, others, takenNames, isEdit, record])
   // Kept in step with Used for, the style and the garment type: emptied while there is nothing to name it by.
   useEffect(() => {
-    if (open && autoName) setName(suggestedName)
+    if (open && autoName && !keepOwnName.current) setName(suggestedName)
   }, [open, autoName, suggestedName])
 
   // Every hook above the early return below: a window kept mounted while shut (Routing
@@ -854,6 +884,7 @@ export function RoutingFormDialog({
     setSource(from)
     // A copy is a new routing: it takes the suggested name, for the style it is now for. Not emptied first: a
     // suggestion the copy leaves the same would never fill an empty box again.
+    keepOwnName.current = false
     setAutoName(true)
     if (takesTarget) {
       setApplies(from.styleId ? 'STYLE' : from.category ? 'CATEGORY' : 'ANY')
@@ -912,11 +943,11 @@ export function RoutingFormDialog({
       const dept = r.departmentId || o?.departmentId || ''
       if (!o) off.push(nameOf(r.operationId))
       let next = r
-      if (bomOn && bom!.outside.includes(dept) && r.execution !== 'OUTSOURCED' && o?.kind !== 'CUTTING') {
+      if (bomOn && jobWorkOn(bom!, r.operationId, dept) && r.execution !== 'OUTSOURCED' && o?.kind !== 'CUTTING') {
         next = { ...next, execution: 'OUTSOURCED', ratePerPiece: next.ratePerPiece || num(o?.jobWorkRate) }
         putOut.push(nameOf(r.operationId))
       }
-      if (bomOn && o && !['CUTTING', 'STITCHING', 'FINISHING', 'QC', 'PACKING'].includes(o.kind) && !bom!.departments.includes(dept) && !bom!.outside.includes(dept))
+      if (bomOn && o && !['CUTTING', 'STITCHING', 'FINISHING', 'QC', 'PACKING'].includes(o.kind) && !bom!.departments.includes(dept) && !jobWorkOn(bom!, r.operationId, dept))
         notOnBom.push(nameOf(r.operationId))
       if (next.workstationId) {
         const u = units.find((x) => x.id === next.workstationId)
@@ -991,7 +1022,7 @@ export function RoutingFormDialog({
   const bomNow = applies === 'STYLE' && bomSteps?.styleId === styleId ? bomSteps : null
   const bomUsed = !!bomNow && bomNow.boms > 0
   const outsideFromBom = rows
-    .filter((r) => r.execution === 'OUTSOURCED' && bomNow?.outside.includes(r.departmentId || opById.get(r.operationId)?.departmentId || ''))
+    .filter((r) => r.execution === 'OUTSOURCED' && !!bomNow && jobWorkOn(bomNow, r.operationId, r.departmentId || opById.get(r.operationId)?.departmentId || ''))
     .map((r) => opById.get(r.operationId)?.name ?? '')
   const andList = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}` : xs[0] ?? '')
 
@@ -1242,7 +1273,10 @@ export function RoutingFormDialog({
             ) : !autoName && suggestedName && suggestedName !== name.trim() ? (
               <p className="text-muted-foreground mt-1 text-xs">
                 Suggested: <span className="text-foreground font-medium">{suggestedName}</span>{' '}
-                <button type="button" className="text-primary font-medium hover:underline" onClick={() => setAutoName(true)}>
+                <button type="button" className="text-primary font-medium hover:underline" onClick={() => {
+                    keepOwnName.current = false
+                    setAutoName(true)
+                  }}>
                   Use it
                 </button>
               </p>

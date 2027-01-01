@@ -83,6 +83,8 @@ const stageYield: ReportDefinition = {
       openingIn += figs.reduce((t, f) => t + f.openedIn, 0)
       for (const f of figs) {
         const s = mo.steps.find((x) => x.id === f.stepId)!
+        // An outside stage is not our floor's work (job work Part 6): its yield is the job worker's.
+        if (s.execution === 'OUTSOURCED') continue
         const g = f
         rows.push({
           mo: mo.moNumber,
@@ -250,7 +252,7 @@ const entryMethods: ReportDefinition = {
     const from = params.from ? istDayStart(params.from) : new Date(Date.now() - 90 * 86_400_000)
     const to = params.to ? istDayEnd(params.to) : new Date()
     const events = await tx.wipEvent.findMany({
-      where: { createdAt: { gte: from, lte: to }, reversedAt: null, type: { notIn: ['REVERSAL', 'CUT', 'OPENING'] } },
+      where: { createdAt: { gte: from, lte: to }, reversedAt: null, type: { notIn: ['REVERSAL', 'CUT', 'OPENING', 'JOB_WORK_IN'] } },
       take: 50_000,
       select: { createdAt: true, scanned: true, cardEntryId: true, ...CONTRACTOR_SELECT, createdBy: { select: { name: true } }, step: { select: { name: true } } },
     })

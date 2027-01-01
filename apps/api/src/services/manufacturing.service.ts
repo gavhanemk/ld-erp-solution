@@ -82,6 +82,7 @@ export async function orderForPlanning(db: Db, soId: string, exceptMoId?: string
       soNumber: true,
       status: true,
       isJobWork: true,
+      materialSource: true,
       orderDate: true,
       deliveryDate: true,
       brandId: true,
@@ -101,6 +102,9 @@ export async function orderForPlanning(db: Db, soId: string, exceptMoId?: string
             select: { id: true, code: true, name: true, color: true, style: { select: { id: true, code: true, name: true } } },
           },
           sizes: { select: { sizeId: true, qty: true, size: { select: { code: true, sequence: true } } }, orderBy: { size: { sequence: 'asc' } } },
+          // The job worker and charge on the order line (31 Dec 2026): the MO's How it's made starts from them.
+          jobWorkRate: true,
+          jobWorker: { select: { id: true, name: true, isActive: true, isJobWorker: true } },
         },
       },
     },
@@ -196,6 +200,15 @@ export async function orderForPlanning(db: Db, soId: string, exceptMoId?: string
         ordered,
         planned: plannedTotal,
         remaining,
+        // A job worker since switched off, or no longer marked one, is not offered.
+        jobWork:
+          (l.jobWorker && l.jobWorker.isActive && l.jobWorker.isJobWorker) || l.jobWorkRate != null
+            ? {
+                jobWorkerId: l.jobWorker?.isActive && l.jobWorker.isJobWorker ? l.jobWorker.id : null,
+                jobWorkerName: l.jobWorker?.isActive && l.jobWorker.isJobWorker ? l.jobWorker.name : null,
+                rate: l.jobWorkRate != null ? Number(l.jobWorkRate) : null,
+              }
+            : null,
         sizes: l.sizes.map((s) => {
           const was = plannedBySize.get(s.sizeId) ?? 0
           const own = Math.min(Math.max(0, Number(s.qty) - was), left)
@@ -224,8 +237,11 @@ export async function orderForPlanning(db: Db, soId: string, exceptMoId?: string
  * material is the customer's when the BOM says so, when this customer has
  * sent us that material before (a customer GRN), or when it is fabric (filed
  * under a Fabric category). Thread, interlining, trims and packing are ours
- * unless the customer sent them. `swap` turns a row the other way — the
- * plan's "ours / customer's" switch — keyed by item and department.
+ * unless the customer sent them. On an order made from the customer's
+ * material (materialSource CUSTOMER, 31 Dec 2026) every material is theirs by
+ * default. `swap` turns a row the other way — the plan's "ours / customer's"
+ * switch — keyed by item and department; left out, the switches saved on the
+ * order are read (materialSwaps, 31 Dec 2026).
  *
  * Opening pieces placed on the order (docs/superpowers/specs/2026-12-15-
  * opening-wip-on-floor-design.md §7) went through every stage before their
@@ -246,9 +262,11 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       moNumber: true,
       status: true,
       isJobWork: true,
+      materialSource: true,
+      materialSwaps: true,
       customerId: true,
       customer: { select: { name: true } },
-      so: { select: { id: true, soNumber: true, customerId: true, isJobWork: true, customer: { select: { name: true } } } },
+      so: { select: { id: true, soNumber: true, customerId: true, isJobWork: true, materialSource: true, customer: { select: { name: true } } } },
       steps: {
         select: {
           id: true,
@@ -339,6 +357,12 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
 
   // Job work from its sales order or the MO itself: whose material it is made from.
   const jobWorkFor = mo.isJobWork ? (mo.so?.customerId ?? mo.customerId) : null
+  // The rows turned the other way: as asked, else as saved on the order.
+  const swap = opts.swap ?? new Set(mo.materialSwaps ?? [])
+  // Whose material: the sales order's when it has one (an amendment moves its MOs with it), else the MO's own.
+  const source = mo.so ? mo.so.materialSource : mo.materialSource
+  // Made from the customer's material: all of it theirs unless switched.
+  const allTheirs = !!jobWorkFor && source === 'CUSTOMER'
   // The customer whose material a line may be: the order's, or a direct job-work MO's.
   const orderCustomer = mo.so?.customerId ?? jobWorkFor
   // What this customer has sent us before: on a job-work order, theirs to use.
@@ -419,8 +443,8 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
         ? counts.reduce((s, sz) => s + Math.max(0, sz.qty - usedBy(line.id, sz.sizeId, usedAt)) * (bySize.get(sz.sizeId) ?? Number(b.effectiveQty)), 0)
         : Math.max(0, line.totalQty - usedBy(line.id, undefined, usedAt)) * Number(b.effectiveQty)
       const baseKey = `${b.componentItem.id}|${b.department?.id ?? ''}`
-      const byDefault = !!orderCustomer && (b.customerSupplied || (!!jobWorkFor && (supplied.has(b.componentItem.id) || isFabric)))
-      const theirs = !!orderCustomer && (opts.swap?.has(baseKey) ? !byDefault : byDefault)
+      const byDefault = !!orderCustomer && (b.customerSupplied || allTheirs || (!!jobWorkFor && (supplied.has(b.componentItem.id) || isFabric)))
+      const theirs = !!orderCustomer && (swap.has(baseKey) ? !byDefault : byDefault)
       const ownership = theirs ? 'CUSTOMER_OWNED' : 'OWNED'
       const ownerCustomerId = theirs ? orderCustomer : null
       // The style sits in the key too: a button both a shirt and a trouser use is two rows, one each.
@@ -479,7 +503,7 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       for (const b of balances) custAvail.set(b.itemId, round3(Number(b._sum.inQty ?? 0) - Number(b._sum.outQty ?? 0)))
     }
     for (const row of [...rows.values()]) {
-      if (row.ownership !== 'CUSTOMER_OWNED' || row.extraOnly || opts.swap?.has(row.baseKey)) continue
+      if (row.ownership !== 'CUSTOMER_OWNED' || row.extraOnly || swap.has(row.baseKey)) continue
       const avail = Math.max(0, custAvail.get(row.item.id) ?? 0)
       if (avail <= 0 || avail >= row.required) continue
       const short = round3(row.required - avail)
@@ -719,7 +743,7 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
 
   // Whose material a line may be switched to: the order's customer, or a direct job-work MO's.
   const owner = mo.so ? { id: mo.so.customerId, name: mo.so.customer.name } : jobWorkFor && mo.customer ? { id: jobWorkFor, name: mo.customer.name } : null
-  return { mo: { id: mo.id, moNumber: mo.moNumber, status: mo.status, so: mo.so, isJobWork: mo.isJobWork, owner }, rows: data, missing, warehouses }
+  return { mo: { id: mo.id, moNumber: mo.moNumber, status: mo.status, so: mo.so, isJobWork: mo.isJobWork, materialSource: source, owner }, rows: data, missing, warehouses }
 }
 
 /**
@@ -814,14 +838,14 @@ export async function workStarted(db: Db, moIds: string[]): Promise<Map<string, 
       where: { id: { in: moIds }, OR: [{ totalPackedQty: { gt: 0 } }, { totalCutQty: { gt: 0 } }, { fgReceipts: { some: { cancelledAt: null } } }] },
       select: { id: true, totalPackedQty: true },
     }),
-    db.cuttingOrder.findMany({ where: { moId: { in: moIds }, ...liveCutting }, select: { moId: true, cutOrderNumber: true, isOpening: true }, orderBy: { isOpening: 'asc' } }),
+    db.cuttingOrder.findMany({ where: { moId: { in: moIds }, ...liveCutting }, select: { moId: true, cutOrderNumber: true, isOpening: true, madeOutside: true }, orderBy: { isOpening: 'asc' } }),
     db.materialRequisition.findMany({ where: { moId: { in: moIds }, ...issuedMr }, select: { moId: true, mrNumber: true } }),
   ])
   const realCut = new Set(cut.filter((c) => !c.isOpening).map((c) => c.moId))
   const openingOnly = (moId: string) => !realCut.has(moId) && cut.some((c) => c.moId === moId && c.isOpening)
   for (const m of made) out.set(m.id, m.totalPackedQty > 0 ? 'pieces packed' : openingOnly(m.id) ? 'opening stock placed' : 'pieces cut')
   // Real cutting first (ordered so), then an opening cut record.
-  for (const c of cut) if (!out.has(c.moId)) out.set(c.moId, c.isOpening ? 'opening stock placed' : `cutting on ${c.cutOrderNumber}`)
+  for (const c of cut) if (!out.has(c.moId)) out.set(c.moId, c.madeOutside ? 'garments back from the job worker' : c.isOpening ? 'opening stock placed' : `cutting on ${c.cutOrderNumber}`)
   for (const r of issued) if (r.moId && !out.has(r.moId)) out.set(r.moId, `material issued on ${r.mrNumber}`)
   return out
 }

@@ -100,7 +100,8 @@ export async function stageReport(db: Db, q: StageReportQuery) {
     // A size change only hands pieces to a new bundle where they lie: nothing came in or went anywhere.
     const sizeChange = ev.type === 'SIZE_CHANGE' ? (movesOf.get(ev.id) ?? []) : null
     const into = (bucket: string) => (sizeChange ? 0 : sumIf(list, (e) => e.qty > 0 && e.bucket === bucket))
-    const counted = ['RECEIVE', 'EXCESS', 'SETTLE'].includes(ev.type) ? into('WIP') : 0
+    // A unit's accepted pieces put straight into this stage of ours (job work Part 6) came in here.
+    const counted = ['RECEIVE', 'EXCESS', 'SETTLE'].includes(ev.type) ? into('WIP') : ev.type === 'VENDOR_RETURN' ? sumIf(list, (e) => e.qty > 0 && e.bucket === 'WIP' && !e.vendorId) : 0
     // Given to an outside unit for this stage: the pieces go straight into its hands.
     const toUnit = ev.type === 'DISPATCH' ? sumIf(list, (e) => e.qty > 0 && e.bucket === 'WIP' && !!e.vendorId) : 0
     const onTheWay = ev.type === 'DISPATCH' ? into('TRANSIT') : 0

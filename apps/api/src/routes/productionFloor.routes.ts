@@ -65,7 +65,7 @@ import { confirmSticker } from '../services/sticker/confirm.service'
 import { ackPhotoFolder, acknowledgeSchema, acknowledgeTransfer } from '../services/sticker/acknowledge.service'
 import { notifyProductionManagers } from '../services/sticker/flagPm.service'
 import { settleTrimsSchema, trimsFor, trimsOn } from '../services/sticker/challanTrims.service'
-import { materialReady } from '../services/materialReady.service'
+import { materialReady, unitMaterial } from '../services/materialReady.service'
 import { settleTrims } from '../services/sticker/trimSettle.service'
 import { MAX_FILE_BYTES, signedDownloadUrl, signedUploadUrl, statObject, storagePathFor } from '../lib/storage'
 import { NOT_YOUR_STEP } from '../services/sticker/scope'
@@ -73,6 +73,7 @@ import { stickerAddress } from '../services/sticker/site'
 import { CARD_CONTRACTORS } from '../services/sticker/floorCapture'
 import type { NextFunction, Response } from 'express'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
+import { jobWorkOutSent, jobWorkOutTargets } from '../services/moJobWorkOut.service'
 
 /**
  * The floor: an order's stages, its job cards and their department sheets
@@ -160,8 +161,9 @@ router.post('/orders/:id/routing', requirePermission(MODULE, 'edit'), async (req
     // Production starts once the materials are with the floor: the stages
     // are loaded after the store has issued them.
     if (mo.status !== 'DRAFT') {
-      const issued = await tx.materialRequisitionLine.count({ where: { mr: { moId: req.params.id }, issuedQty: { gt: 0 } } })
-      if (!issued) throw new AppError(`${mo.moNumber}'s materials have not been issued yet. Raise its requisition and have the store issue it, then load the stages.`, 409, 'MATERIALS_NOT_ISSUED')
+      // Material sent to a job worker on the order's Job Work Out counts as issued for its outside processes (Part 3).
+      const issued = (await tx.materialRequisitionLine.count({ where: { mr: { moId: req.params.id }, issuedQty: { gt: 0 } } })) || (await jobWorkOutSent(tx, req.params.id))
+      if (!issued) throw new AppError(`${mo.moNumber}'s materials have not been issued yet. Raise its requisition and have the store issue it (or send its outside work's materials on its Job Work Out), then load the stages.`, 409, 'MATERIALS_NOT_ISSUED')
     }
     const routing = await applyRouting(tx, req.params.id, routingId)
     // Settings changed for this order before loading — never which stages, nor their order: those are the routing's.
@@ -708,7 +710,7 @@ router.get('/orders/:id/transfer-terms', requirePermission(MODULE, 'view'), asyn
       id: true,
       steps: {
         orderBy: { sequence: 'asc' },
-        select: { id: true, sequence: true, name: true, kind: true, departmentId: true, skippedAt: true, operationId: true, ratePerPiece: true, workstationId: true },
+        select: { id: true, sequence: true, name: true, kind: true, departmentId: true, skippedAt: true, operationId: true, ratePerPiece: true, workstationId: true, execution: true },
       },
       lines: { select: { id: true }, take: 1 },
     },
@@ -738,12 +740,19 @@ router.get('/orders/:id/transfer-terms', requirePermission(MODULE, 'view'), asyn
   const asked = !value && moLineId ? await challanValueFor(prisma, moLineId, fromStepId) : null
   // What the window asks Send out's e-way check with, beside the value: the unit's store and the goods.
   const eWay = vendorId ? await eWayInputsFor(prisma, { steps: mo.steps, fromStepId, vendorId, bundleId: bundleId ?? null }) : null
+  // A stage done outside (job work Part 6): the BOM's material for it owed to the unit, and whether the order's Job
+  // Work Out can send it (an outside process of the order; a complete outsource sends its own block only).
+  const material =
+    vendorId && to.execution === 'OUTSOURCED'
+      ? { ...(await unitMaterial(prisma, mo.id, to.id, vendorId)), onJobWorkOut: (await jobWorkOutTargets(prisma, mo.id)).targets.some((t) => t.key === `op:${to.operationId}`) }
+      : null
   res.json({
     success: true,
     data: {
       order,
       rate,
       eWay,
+      material,
       value: value ? { perPiece: value.value, source: value.source } : null,
       asked: asked
         ? {
@@ -1097,7 +1106,8 @@ router.get('/job-work-orders', requirePermission(MODULE, 'view'), async (req, re
         step: j.step,
         vendor: j.vendor,
         sent: entries.filter((x) => x.type === 'DISPATCH' && x.bucket === 'WIP' && x.vendorId && x.qty > 0).reduce((s, x) => s + x.qty, 0),
-        accepted: entries.filter((x) => x.type === 'VENDOR_RETURN' && x.bucket === 'DONE' && x.qty > 0).reduce((s, x) => s + x.qty, 0),
+        // Accepted: done at the outside stage, or (job work Part 6) straight into the next stage of ours.
+        accepted: entries.filter((x) => x.type === 'VENDOR_RETURN' && (x.bucket === 'DONE' || (x.bucket === 'WIP' && !x.vendorId)) && x.qty > 0).reduce((s, x) => s + x.qty, 0),
         rejected: entries.filter((x) => x.type === 'VENDOR_RETURN' && x.bucket === 'REJECTED' && x.qty > 0).reduce((s, x) => s + x.qty, 0),
         damaged: entries.filter((x) => x.type === 'VENDOR_RETURN' && x.bucket === 'DAMAGED' && x.qty > 0).reduce((s, x) => s + x.qty, 0),
         held: held.get(j.id) ?? 0,
@@ -1149,7 +1159,7 @@ router.post('/job-work-orders/:id/return', requirePermission(MODULE, 'create'), 
       : ` Charged: ${pcs(charged)} pcs${out.chargeAmount != null ? `, ₹${out.chargeAmount.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : ''}.`
   res.status(201).json({
     success: true,
-    message: `Back from the unit: ${pcs(t('accepted'))} good${t('rejected') ? `, ${pcs(t('rejected'))} rejected` : ''}${t('damaged') ? `, ${pcs(t('damaged'))} damaged` : ''}${t('short') ? `, ${pcs(t('short'))} short` : ''}${data.excess ? ' (more than they held, accepted by a production manager)' : ''}.${charge}${
+    message: `Back from the unit: ${pcs(t('accepted'))} good${t('rejected') ? `, ${pcs(t('rejected'))} rejected` : ''}${t('damaged') ? `, ${pcs(t('damaged'))} damaged` : ''}${t('short') ? `, ${pcs(t('short'))} short` : ''}${data.excess ? ' (more than they held, accepted by a production manager)' : ''}.${out.into && t('accepted') ? ` The good pieces are now in hand at ${out.into.name}.` : ''}${charge}${
       out.proposed ? ` ${pcs(out.proposed)} they pay for: a debit note to them is proposed under Job Work Out → Settle & bills.` : ''
     }${out.warning ? ` ${out.warning}` : ''}`,
   })
@@ -1448,7 +1458,7 @@ export async function bundleStickers(db: Prisma.TransactionClient | typeof prism
       sizeChangeIn: { select: { undoneAt: true } },
       moLine: { select: { color: true, style: { select: { code: true, name: true } } } },
       // An opening cut record ties opening pieces to the order: the sticker says "Opening" and the date.
-      cuttingOrder: { select: { cutOrderNumber: true, cutDate: true, lotNo: true, status: true, isOpening: true } },
+      cuttingOrder: { select: { cutOrderNumber: true, cutDate: true, lotNo: true, status: true, isOpening: true, madeOutside: true } },
       // The batch or bundle reference the opening row came with.
       oldRef: true,
       // Its plies across the lay, and how often its sticker has been printed (docs/16 R13, R19).

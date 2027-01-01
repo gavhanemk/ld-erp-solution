@@ -49,6 +49,12 @@ interface GivableRoll {
   with: 'cutting' | 'cutter'
 }
 
+/** Cutting done by a job worker (GET /production/orders/:id/cutting → outside). */
+interface Outside {
+  jobWorker: { id: string; name: string } | null
+  orders: Array<{ id: string; orderNumber: string; status: string; jobWorker: { id: string; name: string }; fabrics: Fabric[] }>
+}
+
 /** The ratio typed, size by size: "XS:1 S:2", "M1 L2 XL2" or "42:3 44:5" → { XS: 1, S: 2 }. Null when a part is not a size. */
 function ratioBySize(ratio: string, codes: string[]): Record<string, number> | null {
   const parts = ratio.split(/[\s,·]+/).filter(Boolean)
@@ -106,26 +112,44 @@ export function CutterIssueDialog({
   const [notes, setNotes] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Cutting done by a job worker (job work Part 6): its Job Work Out orders, the one this lay is on, and their fabric.
+  const [outside, setOutside] = useState<Outside | null>(null)
+  const [orderId, setOrderId] = useState('')
+  const [prepFabrics, setPrepFabrics] = useState<Fabric[]>([])
 
   useEffect(() => {
     let alive = true
     api
-      .get<{ data: { fabrics: Fabric[]; lines: CutLine[] } }>(`/production/orders/${d.mo.id}/cutting`)
+      .get<{ data: { fabrics: Fabric[]; lines: CutLine[]; outside?: Outside | null } }>(`/production/orders/${d.mo.id}/cutting`)
       .then((res) => {
         if (!alive) return
         const line = res.data.lines.find((l) => l.id === d.card.moLineId) ?? null
-        // The colour's own fabric first (a colour-wise BOM), then the rest.
-        const list = ownFirst(res.data.fabrics.filter((f) => f.issued > 0), line)
         setCutLine(line)
-        setFabrics(list)
-        const first = (line?.ownFabrics ? list.find((f) => line.ownFabrics!.includes(f.itemId)) : undefined) ?? list.find((f) => f.fabric) ?? list[0]
-        if (first) setFabricItemId(first.itemId)
+        setPrepFabrics(res.data.fabrics)
+        const away = res.data.outside ?? null
+        setOutside(away)
+        if (away) {
+          setCutterName(away.jobWorker?.name ?? away.orders[0]?.jobWorker.name ?? '')
+          const withFabric = away.orders.find((o) => o.fabrics.some((f) => f.issued > 0)) ?? away.orders[0]
+          setOrderId(withFabric?.id ?? '')
+        }
       })
       .catch(() => alive && setError('Could not load the fabric issued to the order.'))
     return () => {
       alive = false
     }
   }, [d.mo.id])
+  // The fabric a lay may take: the job worker's order's (sent on its challans), else the fabric issued to the order.
+  const awayOrder = outside?.orders.find((o) => o.id === orderId) ?? null
+  useEffect(() => {
+    const source = outside ? (awayOrder?.fabrics ?? []) : prepFabrics
+    // The colour's own fabric first (a colour-wise BOM), then the rest.
+    const list = ownFirst(source.filter((f) => f.issued > 0), cutLine)
+    setFabrics(list)
+    const first = (cutLine?.ownFabrics ? list.find((f) => cutLine.ownFabrics!.includes(f.itemId)) : undefined) ?? list.find((f) => f.fabric) ?? list[0]
+    setFabricItemId(first?.itemId ?? '')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prepFabrics, outside, orderId, cutLine])
 
   // Every contractor named before, on any order, and the cutting contractors in the
   // Contractors master, to pick from — the routing's and this order's first.
@@ -156,7 +180,8 @@ export function CutterIssueDialog({
     ]
   }, [d.cuttings, everyone, routed])
   useEffect(() => {
-    if (!fabricItemId) {
+    // A job worker's rolls went on their challan: none are handed over from our floor.
+    if (!fabricItemId || outside) {
       setGivable([])
       return
     }
@@ -173,7 +198,7 @@ export function CutterIssueDialog({
     return () => {
       alive = false
     }
-  }, [d.mo.id, fabricItemId, cutterName])
+  }, [d.mo.id, fabricItemId, cutterName, outside])
   const pickedRolls = (givable ?? []).filter((r) => rollIds.includes(r.id))
   const rollsTotal = Math.round(pickedRolls.reduce((t, r) => t + r.qty, 0) * 1000) / 1000
   const rollLots = [...new Set(pickedRolls.map((r) => r.lotNo?.trim()).filter((x): x is string => !!x))]
@@ -216,7 +241,11 @@ export function CutterIssueDialog({
       ? 'That bundle is not on this work card.'
       : wrongReplace
         ? `A replacement cut is ${replaces!.qty} pcs of size ${replacing!.size?.code ?? ''} only.`
-        : !d.materials.issued
+        : outside && !awayOrder
+          ? `Cut outside by ${outside.jobWorker?.name ?? 'the job worker'}: send the fabric on Job Work Out first (the order’s Job work tab).`
+          : outside && !fabrics.length
+            ? `${awayOrder!.orderNumber} has taken no fabric to ${awayOrder!.jobWorker.name} yet: send it on Job Work Out first.`
+            : !outside && !d.materials.issued
     ? 'The order’s materials have not been issued yet.'
     : !ownIssued && !(notOwnFabric(cutLine, picked) && overrideReason.trim())
       ? `${cutLine!.color}’s fabric (${cutLine!.ownFabricCodes.join(', ')}) has not been issued to the order yet.`
@@ -251,6 +280,7 @@ export function CutterIssueDialog({
         noOfLayers: layers ? Number(layers) : null,
         fabricItemId: fabricItemId || null,
         fabricGiven: fabricGiven ? Number(fabricGiven) : null,
+        ...(outside && awayOrder ? { jobWorkOrderId: awayOrder.id } : {}),
         ...(rollIds.length ? { packageIds: rollIds } : {}),
         ...(notOwnFabric(cutLine, picked) && overrideReason.trim() ? { fabricOverrideReason: overrideReason.trim() } : {}),
         planned: sizes.map((z) => ({ sizeId: z.id, qty: n(qty[z.id]) })).filter((z) => z.qty > 0),
@@ -301,7 +331,7 @@ export function CutterIssueDialog({
   return (
     <FormFrame
       icon={Scissors}
-      title={replaces ? 'Cut again: replace rejected pieces' : 'Issue to cutting contractor'}
+      title={replaces ? 'Cut again: replace rejected pieces' : outside ? `Lay cut by ${outside.jobWorker?.name ?? 'the job worker'}` : 'Issue to cutting contractor'}
       subtitle={`${d.card.jobCardNumber} · ${d.line?.style.code} ${d.line?.color}`}
       // As wide as the cutting sheet it opens over (22 Dec 2026, the owner).
       width="max-w-7xl"
@@ -322,18 +352,35 @@ export function CutterIssueDialog({
       onClose={onClose}
       busy={saving}
     >
+      {outside && (
+        <p className="border-primary/30 bg-primary/5 text-foreground mb-3 rounded-lg border px-3 py-2 text-sm" data-cut-outside>
+          <b className="font-semibold">Cutting outside · {outside.jobWorker?.name ?? 'job worker'}.</b> The fabric is what went to them on Job Work Out; the cut pieces are
+          received back here as bundles.
+        </p>
+      )}
       <Section icon={Scissors} title="Issue details">
         {/* Two rows on one set of columns (22 Dec 2026): who, when and a note; the fabric, its lot and how much. */}
         <div className="grid grid-cols-1 items-start gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-12">
           <label className="block sm:col-span-2 lg:col-span-6">
-            <span className="form-label">Cutting contractor</span>
-            <ContractorPicker
-              value={cutterName}
-              onChange={setCutterName}
-              known={known}
-              resetTo={routed ?? ''}
-              onAddNew={mayAddContractor ? (typed) => setAddingContractor(typed) : undefined}
-            />
+            <span className="form-label">{outside ? 'Job Work Out order' : 'Cutting contractor'}</span>
+            {outside ? (
+              <SmartSelect className="form-input" value={orderId} onChange={(e) => setOrderId(e.target.value)} aria-label="Job Work Out order">
+                {!outside.orders.length && <option value="">None sent yet</option>}
+                {outside.orders.map((o) => (
+                  <option key={o.id} value={o.id} data-sub={o.fabrics.map((f) => `${f.code} ${f.free ?? f.left} ${f.uom ?? ''} free`).join(' · ') || 'no fabric sent yet'}>
+                    {`${o.orderNumber} — ${o.jobWorker.name}`}
+                  </option>
+                ))}
+              </SmartSelect>
+            ) : (
+              <ContractorPicker
+                value={cutterName}
+                onChange={setCutterName}
+                known={known}
+                resetTo={routed ?? ''}
+                onAddNew={mayAddContractor ? (typed) => setAddingContractor(typed) : undefined}
+              />
+            )}
             {missingCutter && <span className="warn-text mt-1 block text-xs font-medium">Pick the cutting contractor, or add a new one.</span>}
           </label>
           <label className="block lg:col-span-3">
@@ -421,12 +468,14 @@ export function CutterIssueDialog({
             <ColourFabricRule line={cutLine} fabric={fabric} reason={overrideReason} onReason={setOverrideReason} manager={manager} />
           </div>
         </div>
-        {!d.materials.issued && (
+        {!outside && !d.materials.issued && (
           <p className="warn-text mt-2 text-xs">Cutting starts once the store has issued the order’s materials. Raise the requisition on the manufacturing order and have it issued first.</p>
         )}
       </Section>
 
-      {/* The rolls handed over with the lay (22 Dec 2026): ticked from the order's rolls of the fabric, scanned once at the store. */}
+      {/* The rolls handed over with the lay (22 Dec 2026): ticked from the order's rolls of the fabric, scanned once at the store.
+          Not for a job worker: their rolls went on the challan. */}
+      {!outside && (
       <Section icon={Layers} title="Rolls given">
         {!fabricItemId ? (
           <p className="text-muted-foreground text-sm">Pick the fabric above: its rolls for this order show here.</p>
@@ -532,6 +581,7 @@ export function CutterIssueDialog({
           </div>
         )}
       </Section>
+      )}
 
       <Section icon={Scissors} title="Pieces to cut, by size">
         {replaces && replacing && (

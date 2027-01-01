@@ -3,7 +3,7 @@
 import { lockBodyScroll } from '@/lib/scrollLock'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertCircle, CheckCircle2, ClipboardList, Factory, FileText, Hash, Info, Loader2, Lock, Save, Tag, UserRound, Wand2, X } from 'lucide-react'
+import { AlertCircle, CalendarDays, Check, CheckCircle2, ClipboardList, Factory, FileText, Hash, Info, Loader2, Lock, Save, Split, Tag, UserRound, Wand2, X } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { MasterQuickDialog } from '@/components/masters/MasterQuickDialog'
 import { inHouseBrandFormFields, outsideBrandFormFields } from '@/components/masters/brandFormFields'
@@ -24,6 +24,8 @@ import { newRequestId } from '@/lib/utils'
 import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
 import type { MoSummary } from '@/components/production/MoSummaryCard'
 import { ManufacturingOrderDocument } from '@/components/print/docs/ManufacturingOrderDocument'
+import { HowMadeField, howMadeBody, howMadeProblem, noHowMade, type HowMade } from '@/components/production/HowMadeField'
+import { MAKE_MODE_LABEL, type MakeMode } from '@ld-erp/shared'
 
 interface Plannable {
   id: string
@@ -49,6 +51,8 @@ interface PlanLine {
   planned: number
   remaining: number
   sizes: Array<{ sizeId: string; code: string; ordered: number; planned: number; remaining: number }>
+  /** The job worker and charge on the order line (31 Dec 2026): How it's made starts from them. */
+  jobWork?: { jobWorkerId: string | null; jobWorkerName: string | null; rate: number | null } | null
 }
 
 interface Plan {
@@ -57,6 +61,8 @@ interface Plan {
     soNumber: string
     status: string
     isJobWork: boolean
+    /** Whose material it is made from (31 Dec 2026); null on orders from before. */
+    materialSource?: 'CUSTOMER' | 'OURS' | 'MIXED' | null
     deliveryDate: string | null
     customer: { name: string }
     brand: { id: string; name: string }
@@ -78,8 +84,16 @@ interface SavedMo {
   purpose: 'ORDER' | DirectPurpose
   /** A direct order made for a customer: who. */
   customerId: string | null
-  /** Made from the customer's own material (job work). */
+  /** Made from the customer's own material. */
   isJobWork: boolean
+  /** Whose material (31 Dec 2026): the customer's, ours or mixed; null on orders from before. */
+  materialSource?: 'CUSTOMER' | 'OURS' | 'MIXED' | null
+  /** How it's made (job work design Part 2); empty on an order made before the choice. */
+  makeMode?: MakeMode | null
+  outsourceJobWorker?: { id: string; name: string } | null
+  outsourceRate?: string | number | null
+  /** Something has gone out to a job worker: how it is made stays as it is. */
+  howMadeFixed?: string | null
   routingId: string | null
   plannedStartDate: string | null
   plannedEndDate: string | null
@@ -134,6 +148,14 @@ function Field({
 }
 
 const TH = 'border-border text-muted-foreground border-b px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wider'
+/** A group's caption inside a section: Order, Schedule & notes. */
+const GROUP = 'text-muted-foreground mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider'
+
+/** What a new order is made for, as two choices that say what each means. */
+const MADE_FOR = [
+  { key: 'order', label: 'A sales order', text: "Plan a confirmed order: its lines come in with what is still to make", icon: ClipboardList },
+  { key: 'direct', label: 'Direct (no sales order)', text: 'For stock, samples or a customer, with no sales order', icon: Factory },
+] as const
 
 /**
  * An order line group's sizes, in order: the sizes each colour was ordered
@@ -169,12 +191,15 @@ export function ManufacturingOrderDialog({
   open,
   soId: presetOrder,
   moId,
+  jobWork,
   onClose,
   onSaved,
 }: {
   open: boolean
   /** The sales order to plan, when opened from it. */
   soId?: string | null
+  /** Opened from Job Work Out on the sales order: How it's made starts at some processes outside, or the BOM's. */
+  jobWork?: boolean
   /** A draft to change, instead of a new order. */
   moId?: string | null
   onClose: () => void
@@ -206,6 +231,11 @@ export function ManufacturingOrderDialog({
   const [customers, setCustomers] = useState<Array<{ id: string; name: string; code: string | null; billingCity: string | null }>>([])
   const [customerId, setCustomerId] = useState('')
   const [isJobWork, setIsJobWork] = useState(false)
+  /** A direct order for a customer: whose material it is made from; null on one saved before, until picked. */
+  const [materialSource, setMaterialSource] = useState<'CUSTOMER' | 'OURS' | 'MIXED' | null>(null)
+  const sourceShown = materialSource ?? (isJobWork ? 'CUSTOMER' : 'OURS')
+  // How it's made (job work design Part 2): our factory, some processes outside, or a complete outsource.
+  const [howMade, setHowMade] = useState<HowMade>(noHowMade)
   // The customer's brand it is made under (Masters → Outside Brands): follows the styles until picked.
   const [outsideBrands, setOutsideBrands] = useState<Array<{ id: string; name: string }>>([])
   const [outsideBrandId, setOutsideBrandId] = useState('')
@@ -281,6 +311,8 @@ export function ManufacturingOrderDialog({
     setPurpose('STOCK')
     setCustomerId('')
     setIsJobWork(false)
+    setMaterialSource('OURS')
+    setHowMade(noHowMade)
     setOutsideBrandId('')
     setOutsidePicked(false)
     setQuick(null)
@@ -317,6 +349,7 @@ export function ManufacturingOrderDialog({
             setPurpose(mo.data.purpose === 'ORDER' ? 'STOCK' : mo.data.purpose)
             setCustomerId(mo.data.customerId ?? '')
             setIsJobWork(!!mo.data.isJobWork)
+            setMaterialSource(mo.data.materialSource ?? null)
             // A style's colours, saved one after another, come back as one row.
             setDirectLines(
               groupDirectLines(
@@ -332,6 +365,12 @@ export function ManufacturingOrderDialog({
           setFinish(day(mo.data.plannedEndDate))
           setNotes(mo.data.notes ?? '')
           setRoutingId(mo.data.routingId ?? '')
+          setHowMade({
+            mode: mo.data.makeMode ?? null,
+            jobWorkerId: mo.data.outsourceJobWorker?.id ?? '',
+            rate: mo.data.outsourceRate != null ? String(Number(mo.data.outsourceRate)) : '',
+            rows: null,
+          })
         } else if (presetOrder) {
           setSoId(presetOrder)
         }
@@ -411,6 +450,22 @@ export function ManufacturingOrderDialog({
   }, [rows])
   const direct = mode === 'direct'
   const directTotals = directLines.map((l) => directTotal(l, infos[l.styleId]))
+  // The BOM How it's made starts from on a new order: its first line's (job work design Part 2).
+  const firstBomId = saved
+    ? undefined
+    : mode === 'direct'
+      ? (directLines.map((l) => infos[l.styleId]?.colours.find((c) => c.color === l.color)?.bom?.id).find(Boolean) ?? null)
+      : (rows.find((r) => r.make > 0 && r.l.bom)?.l.bom?.id ?? rows.find((r) => r.l.bom)?.l.bom?.id ?? null)
+  // The style that BOM is for: a routing edited or made from How it's made is that style's.
+  const firstStyleId = saved
+    ? (saved.lines[0]?.styleId ?? null)
+    : mode === 'direct'
+      ? ((firstBomId ? directLines.find((l) => infos[l.styleId]?.colours.find((c) => c.color === l.color)?.bom?.id === firstBomId)?.styleId : undefined) ??
+        directLines.find((l) => l.styleId)?.styleId ??
+        null)
+      : ((firstBomId ? rows.find((r) => r.l.bom?.id === firstBomId)?.l.style?.id : undefined) ?? rows.find((r) => r.l.style)?.l.style?.id ?? null)
+  // The job worker and charge on that BOM's order line, when the order names them (31 Dec 2026).
+  const orderJobWork = saved || mode === 'direct' ? null : ((firstBomId ? rows.find((r) => r.l.bom?.id === firstBomId)?.l.jobWork : null) ?? null)
   const total = direct ? directTotals.reduce((t, n) => t + n, 0) : rows.reduce((t, r) => t + r.make, 0)
   const blocked = rows.find((r) => r.make > 0 && !r.l.style)
   const directIssue = direct
@@ -461,7 +516,7 @@ export function ManufacturingOrderDialog({
 
   const setLine = (id: string, patch: Partial<Draft[string]>) => setDraft((d) => ({ ...d, [id]: { ...(d[id] ?? { sizes: {}, qty: '' }), ...patch } }))
 
-  const blocker = direct
+  const blocker = howMadeProblem(howMade) ?? (direct
     ? !brandId
       ? 'Pick the brand it is made under.'
       : purpose === 'CUSTOMER' && !customerId
@@ -483,9 +538,39 @@ export function ManufacturingOrderDialog({
           ? 'Put the pieces to make against at least one line.'
           : finish && start && finish < start
             ? 'It cannot finish before it starts.'
-            : null
+            : null)
   // The stages are loaded on the order once its materials have been issued, not here.
   const releaseBlocker = blocker
+
+  // The form's three parts, for the steps over it: done, still needing something (and what), or nothing to do yet.
+  const styleCount = direct
+    ? new Set(directLines.filter((l, i) => l.styleId && directTotals[i] > 0).map((l) => l.styleId)).size
+    : groups.filter((g) => g.rows.some((r) => r.make > 0)).length
+  const basicTodo = direct ? !brandId || (purpose === 'CUSTOMER' && !customerId) : !soId
+  const datesWrong = !!(finish && start && finish < start)
+  const makeTodo = direct ? !!directIssue || total <= 0 : !!soId && (!!blocked || total <= 0)
+  const howTodo = !!howMadeProblem(howMade)
+  type StepState = 'done' | 'todo' | 'idle'
+  const formSteps: Array<{ id: string; label: string; state: StepState; hint?: string }> = [
+    {
+      id: 'mo-sec-basic',
+      label: 'Basic details',
+      state: basicTodo || datesWrong ? 'todo' : 'done',
+      hint: datesWrong ? 'finish is before start' : basicTodo ? (direct ? (!brandId ? 'pick the brand' : 'pick the customer') : 'pick the sales order') : direct ? brands.find((b) => b.id === brandId)?.name : plan?.order.soNumber,
+    },
+    {
+      id: 'mo-sec-make',
+      label: 'What to make',
+      state: !direct && !soId ? 'idle' : makeTodo ? 'todo' : 'done',
+      hint: total > 0 ? `${pcs(total)} pcs${makeTodo ? ' · needs a look' : ''}` : !direct && !soId ? undefined : 'no pieces yet',
+    },
+    {
+      id: 'mo-sec-how',
+      label: "How it's made",
+      state: howTodo ? 'todo' : howMade.mode ? 'done' : 'idle',
+      hint: howTodo ? 'tick a process' : howMade.mode ? MAKE_MODE_LABEL[howMade.mode] : 'not chosen yet',
+    },
+  ]
 
   /** The order as the server is sent it: by the preview, and by the save (create or edit — release is asked separately). */
   const bodyOf = () => {
@@ -495,6 +580,7 @@ export function ManufacturingOrderDialog({
       notes: notes.trim() || null,
       routingId: routingId || null,
       outsideBrandId: outsideBrandId || null,
+      ...howMadeBody(howMade),
     }
     return direct
       ? {
@@ -503,6 +589,8 @@ export function ManufacturingOrderDialog({
           purpose,
           customerId: purpose === 'CUSTOMER' ? customerId : null,
           isJobWork: purpose === 'CUSTOMER' && isJobWork,
+          // Left out on an order from before until somebody picks it, so it reads as it always did.
+          ...(purpose === 'CUSTOMER' && materialSource ? { materialSource } : {}),
           lines: directLines
             .map((l, i) => ({ l, info: infos[l.styleId], n: directTotals[i] }))
             .filter((x) => x.n > 0)
@@ -705,192 +793,252 @@ export function ManufacturingOrderDialog({
             <div className="skeleton h-72 w-full rounded-xl" />
           ) : (
             <>
-              <Section icon={FileText} title="Basic Details">
+              {/*
+                The form's three parts as steps (31 Dec 2026, the owner: easy to navigate): each says whether it is
+                done, or what it still needs, and takes you to it.
+              */}
+              <nav aria-label="Parts of the order" className="border-border bg-card sticky top-0 z-20 flex flex-wrap items-center gap-1 rounded-xl border p-1.5 shadow-sm" data-mo-steps>
+                {formSteps.map((st, i) => (
+                  <Fragment key={st.id}>
+                    {i > 0 && <span className="bg-border hidden h-px w-4 sm:block" aria-hidden />}
+                    <button
+                      type="button"
+                      className="hover:bg-secondary flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors"
+                      onClick={() => document.getElementById(st.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                      data-step-state={st.state}
+                    >
+                      <span
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+                          st.state === 'done' ? 'bg-primary text-primary-foreground' : st.state === 'todo' ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400' : 'bg-secondary text-muted-foreground'
+                        }`}
+                      >
+                        {st.state === 'done' ? <Check size={11} strokeWidth={3} /> : i + 1}
+                      </span>
+                      <span className="text-foreground text-sm font-medium">{st.label}</span>
+                      {st.hint && <span className={`truncate text-xs ${st.state === 'todo' ? 'warn-text' : 'text-muted-foreground'}`}>{st.hint}</span>}
+                    </button>
+                  </Fragment>
+                ))}
+              </nav>
+              <Section icon={FileText} title="Basic Details" id="mo-sec-basic">
                 {/* A new order: for a sales order, or direct. A saved one stays what it is. */}
                 {!saved && (
-                  <div className="mb-3 flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Made for">
-                    <span className="form-label mb-0 mr-1">Made for</span>
-                    {(
-                      [
-                        ['order', 'A sales order'],
-                        ['direct', 'Direct (no sales order)'],
-                      ] as const
-                    ).map(([key, label]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        role="radio"
-                        aria-checked={mode === key}
-                        className={mode === key ? 'btn-primary h-8 px-3 text-xs' : 'btn-secondary h-8 px-3 text-xs'}
-                        onClick={() => {
-                          setMode(key)
-                          setError(null)
-                        }}
-                      >
-                        {label}
-                      </button>
-                    ))}
+                  <div className="mb-4 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Made for">
+                    {MADE_FOR.map(({ key, label, text, icon: Icon }) => {
+                      const on = mode === key
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          role="radio"
+                          aria-checked={on}
+                          aria-label={label}
+                          onClick={() => {
+                            setMode(key)
+                            setError(null)
+                          }}
+                          className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors ${on ? 'border-primary bg-primary/[0.06] ring-primary/30 ring-2' : 'border-border bg-card hover:border-primary/50'}`}
+                        >
+                          <span className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md ${on ? 'bg-primary text-primary-foreground' : 'bg-secondary text-muted-foreground'}`}>
+                            <Icon size={15} />
+                          </span>
+                          <span className="min-w-0">
+                            <span className="text-foreground block text-sm font-semibold">{label}</span>
+                            <span className="text-muted-foreground block text-xs leading-snug">{text}</span>
+                          </span>
+                        </button>
+                      )
+                    })}
                   </div>
                 )}
                 {/*
-                  The sales order's grid (2 Dec 2026): six across on a wide screen,
-                  four on a laptop. The number first, as on every document; the
-                  order and the customer two wide; the notes half a row rather
-                  than stretched across the whole form.
+                  Two groups side by side (31 Dec 2026, the owner: clear sections, fields lined up): what the order is —
+                  its number, what it is made for and under which brands — and when it runs, with the floor's notes.
+                  Every box the same width in its group, so the labels line up across a row.
                 */}
-                <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6">
-                  <Field label="MO no." icon={Hash}>
-                    {/* Locked: the system gives it, nobody types it. */}
-                    <div
-                      className={`form-input bg-secondary/60 flex cursor-not-allowed items-center gap-2 pl-9 font-mono ${saved?.moNumber || nextNumber ? 'text-foreground' : 'text-muted-foreground'}`}
-                      title={saved ? 'Given by the system; it cannot be changed.' : 'The next MO number, given by the system; it cannot be changed. If another MO is saved first, this one takes the next.'}
-                      aria-readonly="true"
-                      data-mo-number
-                    >
-                      <span className="min-w-0 flex-1 truncate">
-                        {saved?.moNumber ?? (nextNumber || numberHint(direct ? brands.find((b) => b.id === brandId) : brands.find((b) => b.name === o?.brand.name)))}
-                      </span>
-                      <Lock size={13} className="text-muted-foreground shrink-0" aria-hidden />
-                    </div>
-                  </Field>
-                  {direct ? (
-                    <>
-                      <Field label="In house brand" icon={Tag} htmlFor="mo-brand" required help={brandPicked ? undefined : 'Follows the styles until you pick one'}>
-                        <SmartSelect
-                          id="mo-brand"
-                          className="form-input pl-9"
-                          value={brandId}
-                          onChange={(e) => {
-                            setBrandId(e.target.value)
-                            setBrandPicked(true)
-                          }}
-                          onCreate={can('masters.brands', 'create') ? (typed) => setQuick({ kind: 'own', typed }) : undefined}
-                          createNoun="in house brand"
+                <div className="grid gap-x-6 gap-y-4 lg:grid-cols-5">
+                  <div className="min-w-0 lg:col-span-3" role="group" aria-labelledby="mo-group-order">
+                    <p id="mo-group-order" className={GROUP}>
+                      <ClipboardList size={12} /> Order
+                    </p>
+                    <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
+                      <Field label="MO no." icon={Hash}>
+                        {/* Locked: the system gives it, nobody types it. */}
+                        <div
+                          className={`form-input bg-secondary/60 flex cursor-not-allowed items-center gap-2 pl-9 font-mono ${saved?.moNumber || nextNumber ? 'text-foreground' : 'text-muted-foreground'}`}
+                          title={saved ? 'Given by the system; it cannot be changed.' : 'The next MO number, given by the system; it cannot be changed. If another MO is saved first, this one takes the next.'}
+                          aria-readonly="true"
+                          data-mo-number
                         >
-                          {!brandId && <option value="">Choose the in house brand</option>}
-                          {brands.map((b) => (
-                            <option key={b.id} value={b.id} data-sub={b.isDefault ? 'B2B and job work' : (b.code ?? undefined)}>
-                              {b.name}
-                            </option>
-                          ))}
-                        </SmartSelect>
+                          <span className="min-w-0 flex-1 truncate">
+                            {saved?.moNumber ?? (nextNumber || numberHint(direct ? brands.find((b) => b.id === brandId) : brands.find((b) => b.name === o?.brand.name)))}
+                          </span>
+                          <Lock size={13} className="text-muted-foreground shrink-0" aria-hidden />
+                        </div>
                       </Field>
-                      {outsideField}
-                      <Field label="Purpose" htmlFor="mo-purpose">
-                        <SmartSelect id="mo-purpose" className="form-input" value={purpose} onChange={(e) => setPurpose((DIRECT_PURPOSES.find((x) => x.value === e.target.value)?.value ?? 'STOCK') as DirectPurpose)}>
-                          {DIRECT_PURPOSES.map((x) => (
-                            <option key={x.value} value={x.value} data-sub={x.sub}>
-                              {x.label}
-                            </option>
-                          ))}
-                        </SmartSelect>
+                      {direct ? (
+                        <>
+                          <Field label="Purpose" htmlFor="mo-purpose">
+                            <SmartSelect id="mo-purpose" className="form-input" value={purpose} onChange={(e) => setPurpose((DIRECT_PURPOSES.find((x) => x.value === e.target.value)?.value ?? 'STOCK') as DirectPurpose)}>
+                              {DIRECT_PURPOSES.map((x) => (
+                                <option key={x.value} value={x.value} data-sub={x.sub}>
+                                  {x.label}
+                                </option>
+                              ))}
+                            </SmartSelect>
+                          </Field>
+                          <Field label="In house brand" icon={Tag} htmlFor="mo-brand" required help={brandPicked ? undefined : 'Follows the styles until you pick one'}>
+                            <SmartSelect
+                              id="mo-brand"
+                              className="form-input pl-9"
+                              value={brandId}
+                              onChange={(e) => {
+                                setBrandId(e.target.value)
+                                setBrandPicked(true)
+                              }}
+                              onCreate={can('masters.brands', 'create') ? (typed) => setQuick({ kind: 'own', typed }) : undefined}
+                              createNoun="in house brand"
+                            >
+                              {!brandId && <option value="">Choose the in house brand</option>}
+                              {brands.map((b) => (
+                                <option key={b.id} value={b.id} data-sub={b.isDefault ? 'B2B and job work' : (b.code ?? undefined)}>
+                                  {b.name}
+                                </option>
+                              ))}
+                            </SmartSelect>
+                          </Field>
+                          {outsideField}
+                          {purpose === 'CUSTOMER' && (
+                            <Field label="Customer" htmlFor="mo-customer" className="sm:col-span-2" required>
+                              <SmartSelect
+                                id="mo-customer"
+                                className="form-input"
+                                value={customerId}
+                                onChange={(e) => setCustomerId(e.target.value)}
+                                onCreate={can('masters.customers', 'create') ? (typed) => setQuick({ kind: 'customer', typed }) : undefined}
+                                createNoun="customer"
+                              >
+                                <option value="">Choose the customer</option>
+                                {customers.map((c) => (
+                                  <option key={c.id} value={c.id} data-sub={c.billingCity ?? undefined}>
+                                    {c.code ? `${c.code} — ${c.name}` : c.name}
+                                  </option>
+                                ))}
+                              </SmartSelect>
+                            </Field>
+                          )}
+                          {purpose === 'CUSTOMER' && (
+                            <Field label="Material" htmlFor="mo-jobwork">
+                              <SmartSelect
+                                id="mo-jobwork"
+                                className="form-input"
+                                value={sourceShown}
+                                onChange={(e) => {
+                                  const s = e.target.value as 'CUSTOMER' | 'OURS' | 'MIXED'
+                                  setMaterialSource(s)
+                                  setIsJobWork(s !== 'OURS')
+                                }}
+                              >
+                                <option value="OURS" data-sub="We buy the fabric and trims">Our material</option>
+                                <option value="CUSTOMER" data-sub="Made from the customer's own fabric and trims">Customer&apos;s material</option>
+                                <option value="MIXED" data-sub="The customer sends some, we give the rest">Mixed: theirs and ours</option>
+                              </SmartSelect>
+                            </Field>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          {/* Customer and sales order in step (29 Dec 2026, the owner): a customer lists only their orders still to plan; an order fills its customer in. */}
+                          <Field label="Customer" icon={UserRound} htmlFor="mo-so-customer">
+                            {saved ? (
+                              <div id="mo-so-customer" className="form-input text-foreground truncate pl-9" title={o?.customer.name}>
+                                {o?.customer.name || '—'}
+                              </div>
+                            ) : (
+                              <SmartSelect
+                                id="mo-so-customer"
+                                className="form-input pl-9"
+                                value={shownCustomer}
+                                onChange={(e) => {
+                                  const id = e.target.value
+                                  setSoCustomerId(id)
+                                  // An order of another customer goes; their own stays. All customers starts again.
+                                  if (soId && (!id || customerOf(soId) !== id)) setSoId('')
+                                }}
+                                aria-label="Customer"
+                              >
+                                <option value="">All customers</option>
+                                {orderCustomers.map((c) => (
+                                  <option key={c.id} value={c.id} data-sub={`${c.n} ${c.n === 1 ? 'order' : 'orders'} to plan`}>
+                                    {c.name}
+                                  </option>
+                                ))}
+                              </SmartSelect>
+                            )}
+                          </Field>
+                          <Field label="Sales order" icon={ClipboardList} htmlFor="mo-so" required>
+                            <SmartSelect
+                              id="mo-so"
+                              className="form-input pl-9"
+                              value={soId}
+                              onChange={(e) => {
+                                setSoId(e.target.value)
+                                if (e.target.value) setSoCustomerId(customerOf(e.target.value))
+                              }}
+                              disabled={!!saved}
+                            >
+                              <option value="">{shownCustomer ? `Choose their order (${shownOrders.length})` : 'Choose an order to make'}</option>
+                              {/* The order being changed stays pickable even when nothing is left to plan on it. */}
+                              {saved && plan && !orders.some((x) => x.id === plan.order.id) && <option value={plan.order.id}>{plan.order.soNumber}</option>}
+                              {shownOrders.map((x) => (
+                                <option key={x.id} value={x.id} data-sub={`${x.customer} · ${pcs(x.toPlan)} pcs to plan${x.deliveryDate ? ` · due ${formatDate(x.deliveryDate)}` : ''}`}>
+                                  {x.soNumber}
+                                </option>
+                              ))}
+                            </SmartSelect>
+                          </Field>
+                          {/* Set on the sales order, not picked again here — a plain readout, same spot as the editable box on a direct order. */}
+                          <Field label="In house brand" icon={Tag} htmlFor="mo-brand" help="Follows the sales order">
+                            <div id="mo-brand" className="form-input text-foreground truncate pl-9" title={o?.brand.name}>
+                              {o?.brand.name || '—'}
+                            </div>
+                          </Field>
+                          {outsideField}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="min-w-0 lg:col-span-2" role="group" aria-labelledby="mo-group-when">
+                    <p id="mo-group-when" className={GROUP}>
+                      <CalendarDays size={12} /> Schedule &amp; notes
+                    </p>
+                    <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+                      <Field label="Planned start" htmlFor="mo-start">
+                        <input id="mo-start" type="date" className="form-input" value={start} onChange={(e) => setStart(e.target.value)} />
                       </Field>
-                    </>
-                  ) : (
-                  <>
-                  {/* Customer and sales order in step (29 Dec 2026, the owner): a customer lists only their orders still to plan; an order fills its customer in. */}
-                  <Field label="Customer" icon={UserRound} htmlFor="mo-so-customer" className="sm:col-span-2">
-                    {saved ? (
-                      <div id="mo-so-customer" className="form-input truncate pl-9 text-foreground" title={o?.customer.name}>
-                        {o?.customer.name || '—'}
-                      </div>
-                    ) : (
-                      <SmartSelect
-                        id="mo-so-customer"
-                        className="form-input pl-9"
-                        value={shownCustomer}
-                        onChange={(e) => {
-                          const id = e.target.value
-                          setSoCustomerId(id)
-                          // An order of another customer goes; their own stays. All customers starts again.
-                          if (soId && (!id || customerOf(soId) !== id)) setSoId('')
-                        }}
-                        aria-label="Customer"
-                      >
-                        <option value="">All customers</option>
-                        {orderCustomers.map((c) => (
-                          <option key={c.id} value={c.id} data-sub={`${c.n} ${c.n === 1 ? 'order' : 'orders'} to plan`}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </SmartSelect>
-                    )}
-                  </Field>
-                  <Field label="Sales order" icon={ClipboardList} htmlFor="mo-so" required>
-                    <SmartSelect
-                      id="mo-so"
-                      className="form-input pl-9"
-                      value={soId}
-                      onChange={(e) => {
-                        setSoId(e.target.value)
-                        if (e.target.value) setSoCustomerId(customerOf(e.target.value))
-                      }}
-                      disabled={!!saved}
-                    >
-                      <option value="">{shownCustomer ? `Choose their order (${shownOrders.length})` : 'Choose an order to make'}</option>
-                      {/* The order being changed stays pickable even when nothing is left to plan on it. */}
-                      {saved && plan && !orders.some((x) => x.id === plan.order.id) && <option value={plan.order.id}>{plan.order.soNumber}</option>}
-                      {shownOrders.map((x) => (
-                        <option key={x.id} value={x.id} data-sub={`${x.customer} · ${pcs(x.toPlan)} pcs to plan${x.deliveryDate ? ` · due ${formatDate(x.deliveryDate)}` : ''}`}>
-                          {x.soNumber}
-                        </option>
-                      ))}
-                    </SmartSelect>
-                  </Field>
-                  </>
-                  )}
-                  {!direct && (
-                    // Set on the sales order, not picked again here — a plain readout, same spot as the editable box on a direct order.
-                    <Field label="In house brand" icon={Tag} htmlFor="mo-brand" help="Follows the sales order">
-                      <div id="mo-brand" className="form-input pl-9 truncate text-foreground" title={o?.brand.name}>
-                        {o?.brand.name || '—'}
-                      </div>
-                    </Field>
-                  )}
-                  {!direct && outsideField}
-                  <Field label="Planned start" htmlFor="mo-start">
-                    <input id="mo-start" type="date" className="form-input" value={start} onChange={(e) => setStart(e.target.value)} />
-                  </Field>
-                  <Field label="Planned finish" htmlFor="mo-finish">
-                    <input id="mo-finish" type="date" className="form-input" value={finish} min={start || undefined} onChange={(e) => setFinish(e.target.value)} />
-                  </Field>
-                  {direct && purpose === 'CUSTOMER' && (
-                    <Field label="Customer" htmlFor="mo-customer" className="sm:col-span-2" required>
-                      <SmartSelect
-                        id="mo-customer"
-                        className="form-input"
-                        value={customerId}
-                        onChange={(e) => setCustomerId(e.target.value)}
-                        onCreate={can('masters.customers', 'create') ? (typed) => setQuick({ kind: 'customer', typed }) : undefined}
-                        createNoun="customer"
-                      >
-                        <option value="">Choose the customer</option>
-                        {customers.map((c) => (
-                          <option key={c.id} value={c.id} data-sub={c.billingCity ?? undefined}>
-                            {c.code ? `${c.code} — ${c.name}` : c.name}
-                          </option>
-                        ))}
-                      </SmartSelect>
-                    </Field>
-                  )}
-                  {direct && purpose === 'CUSTOMER' && (
-                    <Field label="Material" htmlFor="mo-jobwork" className="sm:col-span-2">
-                      <label className="form-input flex cursor-pointer items-center gap-2">
-                        <input id="mo-jobwork" type="checkbox" className="accent-primary h-4 w-4" checked={isJobWork} onChange={(e) => setIsJobWork(e.target.checked)} />
-                        <span className="truncate">The customer&apos;s own material (job work)</span>
-                      </label>
-                    </Field>
-                  )}
-                  <Field label="Notes for the floor" htmlFor="mo-notes" className="sm:col-span-2">
-                    <input id="mo-notes" className="form-input" maxLength={1000} value={notes} placeholder="Cutting priority, special checks" onChange={(e) => setNotes(e.target.value)} />
-                  </Field>
+                      <Field label="Planned finish" htmlFor="mo-finish">
+                        <input id="mo-finish" type="date" className="form-input" value={finish} min={start || undefined} onChange={(e) => setFinish(e.target.value)} />
+                      </Field>
+                      <Field label="Notes for the floor" htmlFor="mo-notes" className="sm:col-span-2">
+                        <textarea
+                          id="mo-notes"
+                          className="form-input min-h-[2.5rem] resize-y py-2"
+                          rows={2}
+                          maxLength={1000}
+                          value={notes}
+                          placeholder="Cutting priority, special checks"
+                          onChange={(e) => setNotes(e.target.value)}
+                        />
+                      </Field>
+                    </div>
+                  </div>
                 </div>
                 {o && (
                   <div className="border-border bg-secondary/30 mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 rounded-lg border px-3 py-2 text-xs">
                     <span className="text-foreground font-medium">{o.customer.name}</span>
                     <span className="text-muted-foreground">{o.brand.name}</span>
                     {o.deliveryDate && <span className="text-muted-foreground">Delivery due {formatDate(o.deliveryDate)}</span>}
-                    {o.isJobWork && <span className="badge-purple">Job work · the customer&apos;s fabric</span>}
+                    {o.isJobWork && <span className="badge-purple">{o.materialSource === 'MIXED' ? 'Mixed material' : 'Customer\u2019s material'}</span>}
                   </div>
                 )}
               </Section>
@@ -898,6 +1046,7 @@ export function ManufacturingOrderDialog({
               <Section
                 icon={Factory}
                 title="What to make"
+                id="mo-sec-make"
                 actions={
                   direct ? (
                     <span className="bg-primary/10 text-primary rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums">{pcs(total)} pcs</span>
@@ -1054,6 +1203,22 @@ export function ManufacturingOrderDialog({
                 )}
               </Section>
 
+              {/* How it's made, after what is made: its stages, job workers, rates and costs come from the style's BOM
+                  and routing (job work design Part 2, 31 Dec 2026). */}
+              <Section icon={Split} title="How it's made" id="mo-sec-how">
+                <HowMadeField
+                  value={howMade}
+                  onChange={setHowMade}
+                  bomId={firstBomId}
+                  moId={saved?.id ?? null}
+                  pieces={total}
+                  preset={jobWork ? 'SOME_OUTSIDE' : null}
+                  fixed={saved?.howMadeFixed ?? null}
+                  styleId={firstStyleId}
+                  orderJobWork={orderJobWork}
+                />
+              </Section>
+
               {bomView && (
                 <BomSummaryWindow
                   colours={bomView.colours}
@@ -1126,11 +1291,24 @@ export function ManufacturingOrderDialog({
         </div>
 
         <div className="border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-3.5">
-          {(blocker ?? (ready ? releaseBlocker : null)) && !loading && (
+          {(blocker ?? (ready ? releaseBlocker : null)) && !loading ? (
             <p className={`${tried ? 'text-destructive' : 'warn-text'} mr-auto flex max-w-xl basis-full items-start gap-1.5 text-xs sm:basis-auto`}>
               <AlertCircle size={13} className="mt-px shrink-0" />
               <span>{blocker ?? releaseBlocker}</span>
             </p>
+          ) : (
+            !loading &&
+            ready &&
+            total > 0 && (
+              // Nothing left to fill in: what is being saved, in a line.
+              <p className="text-muted-foreground mr-auto hidden items-center gap-1.5 text-xs sm:flex" data-mo-ready>
+                <CheckCircle2 size={13} className="text-primary shrink-0" />
+                <span>
+                  <span className="text-foreground font-medium">{pcs(total)} pcs</span> · {styleCount} {styleCount === 1 ? 'style' : 'styles'} ·{' '}
+                  {howMade.mode ? MAKE_MODE_LABEL[howMade.mode] : 'made as its stages say'}
+                </span>
+              </p>
+            )
           )}
           <button type="button" onClick={onClose} className="btn-secondary hidden sm:inline-flex" disabled={saving !== null}>
             Cancel
@@ -1149,10 +1327,11 @@ export function ManufacturingOrderDialog({
             </button>
           ) : (
             <>
+              {/* Save as draft saves straight away, with no preview (31 Dec 2026, the owner); Save & release shows it first. */}
               <button
                 type="button"
                 className="btn-secondary"
-                onClick={() => void attempt(false)}
+                onClick={() => void save(false)}
                 disabled={busy || drawing}
                 data-hotkey="save"
                 aria-keyshortcuts="Control+S Meta+S"

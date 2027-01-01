@@ -114,9 +114,12 @@ export function ProcessDialog({
   onClose,
   onDone,
   switcher,
+  startLineId,
 }: {
   mr: ProcessRequisition
   startTab?: ProcessTab
+  /** The material to open on, on the Issue tab (Bulk issue's first ticked one). */
+  startLineId?: string | null
   /** Above everything: the other requisitions of the same MO, to move between them in this window. */
   switcher?: ReactNode
   onClose: () => void
@@ -152,6 +155,11 @@ export function ProcessDialog({
   const [toPrint, setToPrint] = useState<{ balance: string[]; fresh: string[] } | null>(null)
   /** The Issue tab's step (28 Dec 2026, the owner's designs): choose the material, check the slip, issued. */
   const [step, setStep] = useState<IssueStep>('choose')
+  // A refusal said before is old once the person changes what goes: a scan, a pick, a quantity or a reason.
+  useEffect(() => {
+    if (step === 'choose') setError(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cart.picks, cart.typed, cart.typedWhy])
   /** At Check slip: the slip as it will print, and exactly what goes. */
   const [slip, setSlip] = useState<{ sheet: MaterialIssuePrint; body: IssueAllBody } | null>(null)
   /** At Check slip: the issue did not save, so nothing was issued and the list is still here. */
@@ -159,7 +167,7 @@ export function ProcessDialog({
   /** After Issue: what went, and what to print. */
   const [issued, setIssued] = useState<{ message: string; toPrint: { balance: string[]; fresh: string[] } | null; allDone: boolean } | null>(null)
   /** The material on the right; on a phone, whether it has the screen rather than the list. */
-  const [activeLine, setActiveLine] = useState<string | null>(null)
+  const [activeLine, setActiveLine] = useState<string | null>(startLineId ?? null)
   const [phoneItem, setPhoneItem] = useState(false)
   /** Materials put aside with Not now, for this issue. */
   const [skipped, setSkipped] = useState<Set<string>>(new Set())
@@ -233,10 +241,12 @@ export function ProcessDialog({
    * Fabric and tagged items by their stickers only, scanned one at a time or by
    * Multiple scan; an item with stickers in store any of the three; one without, by quantity.
    */
+  // An item with stickers in store goes by them, never a typed quantity that would take them unscanned (31 Dec 2026,
+  // the owner: "no material should be issued without valid scanning"): Issue now types the quantity and selects them.
   const waysOf = (r: Row): IssueWay[] => {
     const stickers = r.stores.some((s) => s.packN > 0 && s.free > 0)
     if (bySticker.has(r.l.id)) return stickers ? ['sticker', 'multi'] : ['sticker']
-    return stickers ? ['qty', 'sticker', 'multi'] : ['qty']
+    return stickers ? ['sticker', 'multi'] : ['qty']
   }
   /** How an item goes: the way chosen on its row, else the first its category allows. */
   const wayOf = (r: Row): IssueWay => {
@@ -382,7 +392,7 @@ export function ProcessDialog({
         ? 'You raised or approved this requisition, so somebody else in the store issues it.'
         : !going.length
           ? 'Nothing added yet: type a quantity, or tick or scan a sticker, for at least one material.'
-          : cart.problemOf(going, wayOf)?.text
+          : cart.problemOf(going, wayOf, { typedNeedsWhy: (r) => byQuantity.has(r.l.id) })?.text
     if (wrong) return setError(wrong)
     const body = cart.body(going, wayOf)
     setDrawing(true)
@@ -1341,6 +1351,13 @@ export function ProcessDialog({
     </SidePanel>
   )
 
+  /** The header's second line on one line, the whole of it on hover: the header keeps one height on every screen. */
+  const oneLine = (s: string) => (
+    <span className="block truncate" title={s}>
+      {s}
+    </span>
+  )
+
   // The window's three screens, at its top (29 Dec 2026, the owner: "move Not enough in store? Reserve stock, Raise
   // indent to the top as separate toggleable screens"): the same tabs on each, so any one is a press away.
   const screenTabs = (
@@ -1426,6 +1443,9 @@ export function ProcessDialog({
   // The list kept for the phone, and its QR shown (29 Dec 2026, the owner: one QR for the whole issue).
   const openPhone = async () => {
     if (!collect || !collectN || makingList) return
+    // Stock with no sticker cannot be checked on the phone: it goes with the desk's reason, picked here first.
+    const noWhyYet = going.find((r) => wayOf(r) === 'qty' && byQuantity.has(r.l.id) && collect.lines.some((l) => l.lineId === r.l.id && !l.unscannedReason))
+    if (noWhyYet) return setError(`${noWhyYet.l.item.name.trim()} has no sticker in store: pick why it goes without one, or make its stickers first.`)
     setMakingList(true)
     setError(null)
     try {
@@ -1475,10 +1495,12 @@ export function ProcessDialog({
       <FormFrame
         icon={current.icon}
         title="Issue material"
-        subtitle={`${mr.mrNumber} · asked by ${mr.department.name} · ${materials(mr.lines.length)}${mo ? ` · ${mo.moNumber}` : ''}${mr.so ? ` · ${mr.so.customer.name}` : ''}`}
+        subtitle={oneLine(`${mr.mrNumber} · asked by ${mr.department.name} · ${materials(mr.lines.length)}${mo ? ` · ${mo.moNumber}` : ''}${mr.so ? ` · ${mr.so.customer.name}` : ''}`)}
         width="max-w-none"
-        // The details panel open: the window at full height, so the panel has room whatever is left to issue.
-        className={showDetails ? 'h-full' : ''}
+        // Full height on every screen (31 Dec 2026, the owner: "make the Issue from Store screen the same height as
+        // the Reserve Stock screen"): switching between Issue, Reserve and Raise indent never moves or resizes the
+        // window, and the details panel has room whatever is left to issue.
+        className="h-full"
         sheet
         headerExtra={
           <>
@@ -1693,8 +1715,10 @@ export function ProcessDialog({
     <FormFrame
       icon={current.icon}
       title={mr.mrNumber}
-      subtitle={`${mr.department.name} asked for ${mr.lines.length} ${mr.lines.length === 1 ? 'item' : 'items'}${mo ? ` for ${mo.moNumber}` : ''}${mr.so ? ` · ${mr.so.customer.name}` : ''}`}
+      subtitle={oneLine(`${mr.department.name} asked for ${mr.lines.length} ${mr.lines.length === 1 ? 'item' : 'items'}${mo ? ` for ${mo.moNumber}` : ''}${mr.so ? ` · ${mr.so.customer.name}` : ''}`)}
       width="max-w-none"
+      // The same full height as the Issue screen, so switching screens keeps the window where it is.
+      className="h-full"
       sheet
       primary={saveButton}
       primaryInHeader={false}

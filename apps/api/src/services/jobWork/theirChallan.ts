@@ -15,7 +15,19 @@ const tidy = (no: string) => no.trim().replace(/\s+/g, ' ')
  */
 export async function assertTheirChallanNew(
   tx: Tx,
-  q: { jobWorkerId: string; theirChallanNo: string | null | undefined; on: Date; orderIds?: string[]; moId?: string | null },
+  q: {
+    jobWorkerId: string
+    theirChallanNo: string | null | undefined
+    on: Date
+    orderIds?: string[]
+    moId?: string | null
+    /**
+     * What is being entered on it (job work Part 4): goods (material, as always) or garments back from a complete
+     * outsource. One challan of theirs often carries both — the garments and the fabric left over — and each is
+     * entered on its own screen, so each is checked only against receipts of its own kind.
+     */
+    what?: 'GOODS' | 'GARMENTS'
+  },
 ) {
   const no = q.theirChallanNo ? tidy(q.theirChallanNo) : ''
   if (!no) return
@@ -28,6 +40,7 @@ export async function assertTheirChallanNew(
       theirChallanNo: { equals: no, mode: 'insensitive' },
       returnDate: { gte: since },
       ...(orderIds.length ? { challan: { orderId: { in: orderIds } } } : {}),
+      pieces: q.what === 'GARMENTS' ? { some: {} } : { none: {} },
     },
     select: { returnNumber: true, receiveNumber: true, challan: { select: { order: { select: { orderNumber: true } } } } },
   })

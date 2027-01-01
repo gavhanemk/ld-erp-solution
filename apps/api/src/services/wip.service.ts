@@ -230,8 +230,9 @@ export async function postEvent(tx: Db, e: EventInput) {
   // A re-bundling of a wash lot's mixed bundles (docs/16 §4.2): like a split, every place keeps its count.
   const regroup = e.type === 'REGROUP'
   if (regroup && !e.washLotId) throw new AppError('A re-bundling names its wash lot.', 500, 'UNBALANCED')
-  if (e.type === 'CUT' || e.type === 'OPENING') {
-    if (moves.some((m) => m.qty < 0)) throw new AppError('A cutting or an opening entry only adds pieces.', 500, 'UNBALANCED')
+  // Garments made outside, put onto the floor as they pass Incoming QC (job work Part 4), are added the same way.
+  if (e.type === 'CUT' || e.type === 'OPENING' || e.type === 'JOB_WORK_IN') {
+    if (moves.some((m) => m.qty < 0)) throw new AppError('A cutting, an opening entry or garments back from job work only add pieces.', 500, 'UNBALANCED')
   } else if (e.type === 'SIZE_CHANGE') {
     if (moves.some((m) => !m.sizeId)) throw new AppError('A size change says the size of every piece it moves.', 500, 'UNBALANCED')
     const place = new Map<string, number>()

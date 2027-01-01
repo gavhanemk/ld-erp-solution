@@ -9,6 +9,7 @@ import { placesOfItems } from '../unitQuantity.service'
 import { lossAgainstNorm, settleFigures, splitByWeight, spreadOverChallans } from './figures'
 import { kindOf, namedReasons } from './lossReasons'
 import { assertOurStore } from './ourStore'
+import { isInspected } from './inspected'
 import { assertTheirChallanNew } from './theirChallan'
 import { PREVIEW_NUMBER } from '@ld-erp/shared'
 import { assertBalanceKept, lineLabel, makeNewRolls, planStickersBack, stickerLines, stickersBackSchema } from './rollsBack.service'
@@ -76,6 +77,13 @@ export const receiveBackSchema = z
            * or picked, what cannot be read by count, shorts cleared. Its quantities are the sums.
            */
           stickers: stickersBackSchema.optional().nullable(),
+          /**
+           * Counted in a pack of what came back (a box of 20, from the item's units): kept on the
+           * receipt for its print. Every quantity on the line is still in the item's own unit.
+           */
+          uomId: z.string().min(1).optional().nullable(),
+          /** Their challan says more than was counted (short in transit): why, from Masters → Loss Reasons. */
+          shortReasonId: z.string().min(1).optional().nullable(),
         }),
       )
       .min(1, 'Add what came back')
@@ -96,7 +104,18 @@ export const receiveBackSchema = z
     })
   })
 
-const item = { select: { id: true, code: true, name: true, color: true, uom: { select: { symbol: true } }, category: { select: { name: true, parent: { select: { name: true } } } } } } as const
+const item = {
+  select: {
+    id: true,
+    code: true,
+    name: true,
+    color: true,
+    uom: { select: { symbol: true } },
+    category: { select: { name: true, parent: { select: { name: true } } } },
+    // Its packs (a box of 20): what comes back may be counted in one (job work Part 4).
+    buyUnits: { select: { factor: true, isDefault: true, uom: { select: { id: true, symbol: true, decimalPlaces: true } } }, orderBy: { factor: 'asc' } },
+  },
+} as const
 
 /**
  * What is still out with a job worker, by order line — for Receive back: the
@@ -119,7 +138,7 @@ export async function pendingFor(db: Tx, jobWorkerId: string) {
           outputItem: item,
           ownership: true,
           ownerCustomer: { select: { name: true } },
-          order: { select: { id: true, orderNumber: true, mode: true, inspectionRequired: true, lossNormPct: true, rateBasis: true, operation: { select: { name: true } } } },
+          order: { select: { id: true, orderNumber: true, mode: true, inspectionRequired: true, moScope: true, lossNormPct: true, rateBasis: true, operation: { select: { name: true } } } },
         },
       },
     },
@@ -161,11 +180,13 @@ export async function pendingFor(db: Tx, jobWorkerId: string) {
     const y = Number(ol.yieldPerInput)
     return {
       orderLineId: ol.id,
-      order: { id: ol.order.id, orderNumber: ol.order.orderNumber, process: ol.order.operation?.name ?? null, mode: ol.order.mode, inspectionRequired: ol.order.inspectionRequired, lossNormPct: Number(ol.order.lossNormPct), rateBasis: ol.order.rateBasis },
+      order: { id: ol.order.id, orderNumber: ol.order.orderNumber, process: ol.order.operation?.name ?? null, mode: ol.order.mode, inspectionRequired: isInspected(ol.order), lossNormPct: Number(ol.order.lossNormPct), rateBasis: ol.order.rateBasis },
       inputItem: { id: ol.inputItem.id, code: ol.inputItem.code, name: ol.inputItem.name, color: ol.inputItem.color, uom: ol.inputItem.uom },
       outputItem: { id: ol.outputItem.id, code: ol.outputItem.code, name: ol.outputItem.name, color: ol.outputItem.color, uom: ol.outputItem.uom },
       /** What comes back is fabric or pieces: which loss reasons apply to damage on it. */
       kind: kindOf(ol.order.mode === 'CONVERTS' ? ol.outputItem : ol.inputItem),
+      /** The packs what comes back may be counted in (a box of 20), from its item's units. */
+      packs: (ol.order.mode === 'CONVERTS' ? ol.outputItem : ol.inputItem).buyUnits.map((u) => ({ uomId: u.uom.id, symbol: u.uom.symbol, factor: Number(u.factor), decimalPlaces: u.uom.decimalPlaces, isDefault: u.isDefault })),
       whose: ol.ownership === 'CUSTOMER_OWNED' ? `${ol.ownerCustomer?.name ?? 'Customer'}'s` : 'Ours',
       yieldPerInput: y,
       /** Still out, in what went out. */
@@ -198,7 +219,7 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
         outputItemId: true,
         inputItem: { select: { name: true, uom: { select: { symbol: true } }, category: { select: { name: true, parent: { select: { name: true } } } } } },
         outputItem: { select: { name: true, uom: { select: { symbol: true } }, category: { select: { name: true, parent: { select: { name: true } } } } } },
-        order: { select: { id: true, orderNumber: true, vendorId: true, source: true, status: true, mode: true, lossNormPct: true, inspectionRequired: true, rateBasis: true, vendor: { select: { name: true } } } },
+        order: { select: { id: true, orderNumber: true, vendorId: true, source: true, status: true, mode: true, lossNormPct: true, inspectionRequired: true, moScope: true, rateBasis: true, vendor: { select: { name: true } } } },
       },
     })
     if (!ol) throw new AppError('That order line does not exist', 404, 'NOT_FOUND')
@@ -239,7 +260,14 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
       r.l.stickers?.byCount?.lossReasonId,
       ...(r.l.stickers?.shorts ?? []).map((x) => x.reasonId),
     ]),
+    // Short in transit, and why (Part 4).
+    ...read.map((r) => r.l.shortReasonId),
   ])
+  // The packs lines were counted in (Part 4): one of the item's own units, with what one holds.
+  const packWanted = read.filter((r) => r.l.uomId).map((r) => ({ itemId: r.ol.order.mode === 'CONVERTS' ? r.ol.outputItemId : r.ol.inputItemId, uomId: r.l.uomId! }))
+  const packOf = new Map(
+    (packWanted.length ? await tx.itemUnit.findMany({ where: { OR: packWanted }, select: { itemId: true, uomId: true, factor: true } }) : []).map((u) => [`${u.itemId}:${u.uomId}`, u]),
+  )
   const taken = new Map<string, number>()
   const byChallan = new Map<string, Array<Parameters<typeof createJobWorkReturn>[1]['lines'][number]>>()
   const flags: string[] = []
@@ -248,9 +276,19 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
   for (const { l, ol, challanLines } of read) {
     const name = ol.order.mode === 'CONVERTS' ? ol.outputItem.name : ol.inputItem.name
     const backItem = ol.order.mode === 'CONVERTS' ? ol.outputItem : ol.inputItem
+    const backItemId = ol.order.mode === 'CONVERTS' ? ol.outputItemId : ol.inputItemId
+    // Counted in a pack (Part 4): one of the item's units, kept for the print; the counts are in its own unit.
+    const pack = l.uomId ? packOf.get(`${backItemId}:${l.uomId}`) : undefined
+    if (l.uomId && !pack) throw new AppError(`${name} on ${ol.order.orderNumber}: that pack is not one of its units (Masters → Items → its units).`, 400, 'NOT_ITEM_UNIT')
+    if (pack && l.stickers) throw new AppError(`${name} on ${ol.order.orderNumber} came back on stickers: each roll is counted as it is, not in a pack.`, 400, 'PACK_ON_STICKERS')
+    const packFields = pack ? { uomId: pack.uomId, uomFactor: Number(pack.factor) } : {}
+    // Short in transit (their challan says more than was counted): why, when the clerk says (Part 4).
+    const shortOf = (counted: number) =>
+      l.theirQty != null && l.theirQty - counted > 0.0005 && l.shortReasonId ? reasonFor(l.shortReasonId, `${name} on ${ol.order.orderNumber}`, kindOf(backItem), 'short in transit') : null
+    const why = (r: { name: string } | null) => (r ? ` — ${r.name}` : '')
     // Rejected as it came back: only where no inspection follows (an inspected order rejects at inspection).
     const rejectedIn = l.rejectedQty ?? 0
-    if (rejectedIn > 0 && ol.order.inspectionRequired) throw new AppError(`${name} on ${ol.order.orderNumber} is inspected: reject pieces at inspection, not on Receive back.`, 400, 'REJECT_AT_INSPECTION')
+    if (rejectedIn > 0 && isInspected(ol.order)) throw new AppError(`${name} on ${ol.order.orderNumber} is inspected: reject pieces at inspection, not on Receive back.`, 400, 'REJECT_AT_INSPECTION')
     if (rejectedIn > 0 && l.stickers) throw new AppError(`${name} on ${ol.order.orderNumber} came back on stickers: note a faulty roll on its own row instead.`, 400, 'REJECT_ON_STICKERS')
     const rejectReason =
       rejectedIn > 0
@@ -299,8 +337,9 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
         if (f.problem) throw new AppError(`${name} on ${ol.order.orderNumber}: ${f.problem.message}`, 400, f.problem.code)
         if (f.betterYield) flags.push(`Better yield on ${name} (${ol.order.orderNumber})`)
       }
+      const shortReasonAll = shortOf(receivedAll)
       if (l.theirQty != null && Math.abs(l.theirQty - receivedAll) > 0.0005) {
-        flags.push(`${l.theirQty > receivedAll ? 'Short' : 'Excess'} in transit: their challan says ${round3(l.theirQty)} ${name}, ${receivedAll} counted`)
+        flags.push(`${l.theirQty > receivedAll ? 'Short' : 'Excess'} in transit: their challan says ${round3(l.theirQty)} ${name}, ${receivedAll} counted${why(shortReasonAll)}`)
       }
       const inPlaces = places.get(ol.inputItemId)?.places ?? 3
       planned.parts.forEach((p, k) => {
@@ -347,6 +386,8 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
           notes: null,
           byCountQty: p.byCountQty,
           byCountReason: p.plan.byCount?.reason ?? null,
+          // The first part carries their whole count, so the short's reason too.
+          shortReasonId: k === 0 && shortReasonAll ? shortReasonAll.id : null,
           stickerPlan: { plan: p.plan, line },
           claims,
         })
@@ -397,8 +438,9 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
     if (f.problem) throw new AppError(`${name} on ${ol.order.orderNumber}: ${f.problem.message}`, 400, f.problem.code)
     if (f.betterYield) flags.push(`Better yield on ${name} (${ol.order.orderNumber})`)
     // Their challan against what was counted: the difference stays against the job worker (R23, E2).
+    const shortReason = shortOf(received)
     if (l.theirQty != null && Math.abs(l.theirQty - received) > 0.0005) {
-      flags.push(`${l.theirQty > received ? 'Short' : 'Excess'} in transit: their challan says ${round3(l.theirQty)} ${name}, ${round3(received)} counted`)
+      flags.push(`${l.theirQty > received ? 'Short' : 'Excess'} in transit: their challan says ${round3(l.theirQty)} ${name}, ${round3(received)} counted${why(shortReason)}`)
     }
     // Loss above the order's allowance, in what went out: marked "excess loss" for the bill (Phase 4).
     const inPlaces = places.get(ol.inputItemId)?.places ?? 3
@@ -435,6 +477,8 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
         unworkedQty: p.unworked,
         // Their count on the first part carries the whole difference; the others match.
         theirQty: l.theirQty == null ? null : k === 0 ? round3(l.theirQty - (received - p.received)) : p.received,
+        shortReasonId: k === 0 && shortReason ? shortReason.id : null,
+        ...packFields,
         actualUseReason: l.actualUseReason ?? null,
         warehouseId: l.warehouseId,
         notes: null,
@@ -577,6 +621,23 @@ export async function receiveOf(db: Tx, number: string) {
           inspectionStatus: true,
           item: { select: { code: true, name: true, hsnCode: true, uom: { select: { symbol: true } } } },
           warehouse: { select: { name: true } },
+          // Counted in a pack, and why short in transit (Part 4).
+          uom: { select: { symbol: true } },
+          uomFactor: true,
+          shortReason: { select: { name: true } },
+        },
+      },
+      // Garments back from a complete outsource (Part 4), by colour and size, waiting at or through Incoming QC.
+      pieces: {
+        orderBy: [{ moLine: { color: 'asc' } }, { size: { sequence: 'asc' } }],
+        select: {
+          id: true,
+          receivedQty: true,
+          theirQty: true,
+          inspectionStatus: true,
+          shortReason: { select: { name: true } },
+          moLine: { select: { color: true, style: { select: { code: true, name: true } } } },
+          size: { select: { code: true } },
         },
       },
     },
@@ -602,22 +663,45 @@ export async function receiveOf(db: Tx, number: string) {
       cancelledAt: r.cancelledAt,
       cancelReason: r.cancelReason,
       challan: { id: r.challan.id, challanNumber: r.challan.challanNumber, challanDate: r.challan.challanDate, purpose: r.challan.purpose, order: r.challan.order },
-      lines: r.lines.map((l) => ({
-        id: l.id,
-        item: l.item,
-        store: l.warehouse.name,
-        received: Number(l.receivedQty),
-        theirs: l.theirQty == null ? null : Number(l.theirQty),
-        settled: Number(l.consumedQty),
-        unworked: Number(l.unworkedQty),
-        processLoss: Number(l.wastedQty),
-        excessLoss: Number(l.excessLossQty),
-        excessLossValue: Number(l.excessLossValue),
-        damaged: Number(l.damagedQty),
-        damagedReason: l.damagedReason?.name ?? null,
-        damagedPaidBy: l.damagedPaidBy,
-        inspectionStatus: l.inspectionStatus,
-      })),
+      lines: [
+        ...r.lines.map((l) => ({
+          id: l.id,
+          item: l.item,
+          store: l.warehouse.name,
+          received: Number(l.receivedQty),
+          theirs: l.theirQty == null ? null : Number(l.theirQty),
+          settled: Number(l.consumedQty),
+          unworked: Number(l.unworkedQty),
+          processLoss: Number(l.wastedQty),
+          excessLoss: Number(l.excessLossQty),
+          excessLossValue: Number(l.excessLossValue),
+          damaged: Number(l.damagedQty),
+          damagedReason: l.damagedReason?.name ?? null,
+          damagedPaidBy: l.damagedPaidBy,
+          inspectionStatus: l.inspectionStatus,
+          // The count as it was taken: 2 box of 20 (Part 4); null in the item's own unit.
+          pack: l.uom && l.uomFactor && Number(l.uomFactor) !== 1 ? { symbol: l.uom.symbol, factor: Number(l.uomFactor), count: round3(Number(l.receivedQty) / Number(l.uomFactor)) } : null,
+          shortReason: l.shortReason?.name ?? null,
+        })),
+        ...r.pieces.map((p) => ({
+          id: p.id,
+          item: { code: p.moLine.style.code, name: `${p.moLine.style.name} · ${p.moLine.color}${p.size ? ` · size ${p.size.code}` : ''}`, hsnCode: null, uom: { symbol: 'pcs' } },
+          store: 'Incoming QC',
+          received: p.receivedQty,
+          theirs: p.theirQty,
+          settled: 0,
+          unworked: 0,
+          processLoss: 0,
+          excessLoss: 0,
+          excessLossValue: 0,
+          damaged: 0,
+          damagedReason: null,
+          damagedPaidBy: null,
+          inspectionStatus: p.inspectionStatus,
+          pack: null,
+          shortReason: p.shortReason?.name ?? null,
+        })),
+      ],
     })),
   }
 }

@@ -53,8 +53,10 @@ export async function stickerFacts(db: Db, mrId: string) {
   const byQuantity = withStickers.filter((l) => modeOf(l) === 'QUANTITY').map((l) => l.id)
   const bySticker = withStickers.filter((l) => modeOf(l) !== 'QUANTITY').map((l) => l.id)
   const loose: Loose[] = []
+  // Stock with no sticker of every item kept on stickers (31 Dec 2026: an item issued by quantity too), offered Make
+  // stickers in the window, so it is scanned like the rest; going without one takes a reason.
   for (const l of lines) {
-    if (!bySticker.includes(l.id)) continue
+    if (!withStickers.includes(l)) continue
     const spots = held.filter((h) => h.itemId === l.itemId && h.ownership === l.ownership && (h.ownerCustomerId ?? null) === (l.ownerCustomerId ?? null))
     for (const s of spots) {
       const spot = { itemId: l.itemId, warehouseId: s.warehouseId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId ?? null }
@@ -110,6 +112,49 @@ const issueNotes = (input: PackageIssueInput) =>
   ].filter(Boolean) as string[]
 
 /**
+ * What every sticker meets before any of it leaves the store, for a requisition's issue or an order's Job Work Out
+ * challan (job work design Part 3, 31 Dec 2026: one set of scan-time checks for both): used up, retired, withdrawn,
+ * a fixed asset, held, waiting for inspection, or less in it than asked. `send`: said as sending, for the challan.
+ */
+export async function assertStickerGoes(tx: Db, pkg: Awaited<ReturnType<typeof lockPackage>>, qty: number, opts: { send?: boolean } = {}) {
+  const unit = pkg.item.uom?.symbol ?? ''
+  const send = !!opts.send
+  if (pkg.status === 'EMPTY') {
+    // Already used up: say where it went, so nobody hunts for the roll.
+    const last = await tx.stockPackageMove.findFirst({ where: { packageId: pkg.id, type: 'ISSUED' }, orderBy: { createdAt: 'desc' } })
+    throw new AppError(
+      last
+        ? `Sticker ${pkg.code} was already issued on ${last.createdAt.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} to ${last.referenceNumber ?? 'a requisition'}${last.notes ? ` (${last.notes})` : ''}. ${send ? 'Nothing was sent.' : 'No second issue was posted.'}`
+        : `Sticker ${pkg.code} is empty; nothing can be ${send ? 'sent' : 'issued'} from it. ${send ? 'Nothing was sent.' : 'No issue was posted.'}`,
+      409,
+      'ALREADY_ISSUED',
+    )
+  }
+  if (pkg.status === 'SPLIT' || pkg.status === 'MERGED') throw new AppError(await retiredMessage(tx, pkg, unit, send ? 'Nothing was sent.' : 'Nothing was issued.'), 409, 'STICKER_RETIRED')
+  if (pkg.status !== 'IN_STOCK') throw new AppError(`${pkg.code} is withdrawn; nothing can be ${send ? 'sent' : 'issued'} from it.`, 400, 'NOT_IN_STOCK')
+  // A machine is not used up: it moves to the department it works at.
+  if (pkg.item.type === 'FIXED_ASSET') {
+    throw new AppError(`${pkg.code} is a fixed asset (${pkg.item.code}). It is not ${send ? 'sent on a job work challan here' : 'issued'}: move it to the department it goes to, with Move.`, 400, 'FIXED_ASSET')
+  }
+  // A held roll stays on the rack until an approver releases it or it goes back to the customer.
+  if (pkg.grade === 'R') {
+    throw new AppError(`${pkg.code} is on hold: rejected at receipt${pkg.sourceRef ? ` on ${pkg.sourceRef}` : ''}. It cannot be ${send ? 'sent' : 'issued'} until an approver releases it.`, 409, 'HELD')
+  }
+  if (pkg.grade === 'Q') throw new AppError(`${pkg.code} is To inspect: it came back from a job worker and waits for inspection. It cannot be ${send ? 'sent' : 'issued'} until it is inspected.`, 409, 'TO_INSPECT')
+  if (qty > Number(pkg.qty) + 1e-9) throw new AppError(`${pkg.code} has only ${Number(pkg.qty)} ${unit} in it.`, 400, 'OVER_PACKAGE')
+}
+
+/** Whose rolls an MO's work may take (multi-brand phase 5): its own brand's and central ones for our stock; central alone otherwise. */
+export const usableShares = (ownership: string, moBrandId: string | null | undefined): Array<string | null> => (ownership === 'OWNED' && moBrandId ? [moBrandId, null] : [null])
+
+/** Another brand's earmark is not this order's to take. `notOurs`: what it is not, in the message's words. */
+export async function assertShare(tx: Db, pkg: { code: string; brandId: string | null }, usable: Array<string | null>, notOurs = "this requisition's to issue") {
+  if (usable.includes(pkg.brandId ?? null)) return
+  const whose = pkg.brandId ? (await tx.brand.findUnique({ where: { id: pkg.brandId }, select: { name: true } }))?.name : null
+  throw new AppError(`${pkg.code} is assigned to ${whose ?? 'another brand'}: it is not ${notOurs}. Scan another roll, or move it between the brands first (approved).`, 409, 'OTHER_BRANDS_STOCK')
+}
+
+/**
  * One sticker issued against a requisition line: every rule of the scan
  * route (withdrawn, emptied, retired, held, a fixed asset, more than it holds,
  * another item or owner, another brand's share, FIFO), the issue itself, and
@@ -121,29 +166,7 @@ const issueNotes = (input: PackageIssueInput) =>
 export async function issueFromPackage(tx: Db, packageId: string, input: PackageIssueInput, user: AuthRequest['user'], opts: { exclude?: string[] } = {}) {
   const pkg = await lockPackage(tx, packageId)
   const unit = pkg.item.uom?.symbol ?? ''
-  if (pkg.status === 'EMPTY') {
-    // Already used up: say where it went, so nobody hunts for the roll.
-    const last = await tx.stockPackageMove.findFirst({ where: { packageId: pkg.id, type: 'ISSUED' }, orderBy: { createdAt: 'desc' } })
-    throw new AppError(
-      last
-        ? `Sticker ${pkg.code} was already issued on ${last.createdAt.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} to ${last.referenceNumber ?? 'a requisition'}${last.notes ? ` (${last.notes})` : ''}. No second issue was posted.`
-        : `Sticker ${pkg.code} is empty; nothing can be issued from it. No issue was posted.`,
-      409,
-      'ALREADY_ISSUED',
-    )
-  }
-  if (pkg.status === 'SPLIT' || pkg.status === 'MERGED') throw new AppError(await retiredMessage(tx, pkg, unit, 'Nothing was issued.'), 409, 'STICKER_RETIRED')
-  if (pkg.status !== 'IN_STOCK') throw new AppError(`${pkg.code} is withdrawn; nothing can be issued from it.`, 400, 'NOT_IN_STOCK')
-  // A machine is not used up: it moves to the department it works at.
-  if (pkg.item.type === 'FIXED_ASSET') {
-    throw new AppError(`${pkg.code} is a fixed asset (${pkg.item.code}). It is not issued: move it to the department it goes to, with Move.`, 400, 'FIXED_ASSET')
-  }
-  // A held roll stays on the rack until an approver releases it or it goes back to the customer.
-  if (pkg.grade === 'R') {
-    throw new AppError(`${pkg.code} is on hold: rejected at receipt${pkg.sourceRef ? ` on ${pkg.sourceRef}` : ''}. It cannot be issued until an approver releases it.`, 409, 'HELD')
-  }
-  if (pkg.grade === 'Q') throw new AppError(`${pkg.code} is To inspect: it came back from a job worker and waits for inspection. It cannot be issued until it is inspected.`, 409, 'TO_INSPECT')
-  if (input.qty > Number(pkg.qty) + 1e-9) throw new AppError(`${pkg.code} has only ${Number(pkg.qty)} ${unit} in it.`, 400, 'OVER_PACKAGE')
+  await assertStickerGoes(tx, pkg, input.qty)
   const line = await tx.materialRequisitionLine.findUnique({ where: { id: input.lineId }, select: { mrId: true, itemId: true, ownership: true, ownerCustomerId: true } })
   if (!line || line.mrId !== input.mrId) throw new AppError('That line is not on this requisition.', 400, 'WRONG_LINE')
   if (line.itemId !== pkg.itemId) throw new AppError(`That requisition line is not for ${pkg.item.name}.`, 400, 'WRONG_ITEM')
@@ -154,11 +177,8 @@ export async function issueFromPackage(tx: Db, packageId: string, input: Package
   // Whose roll it is (multi-brand phase 5): an MO's issue may take its own
   // brand's rolls and central ones; another brand's earmark is not its to take.
   const forMo = await tx.materialRequisition.findUnique({ where: { id: input.mrId }, select: { mo: { select: { brandId: true } } } })
-  const usable: Array<string | null> = line.ownership === 'OWNED' && forMo?.mo?.brandId ? [forMo.mo.brandId, null] : [null]
-  if (!usable.includes(pkg.brandId ?? null)) {
-    const whose = pkg.brandId ? (await tx.brand.findUnique({ where: { id: pkg.brandId }, select: { name: true } }))?.name : null
-    throw new AppError(`${pkg.code} is assigned to ${whose ?? 'another brand'}: it is not this requisition's to issue. Scan another roll, or move it between the brands first (approved).`, 409, 'OTHER_BRANDS_STOCK')
-  }
+  const usable = usableShares(line.ownership, forMo?.mo?.brandId)
+  await assertShare(tx, pkg, usable)
 
   // FIFO: an older package of the same item in this store goes first,
   // unless the store manager lets this one go, with a reason.
@@ -266,17 +286,15 @@ export async function issueAll(tx: Db, mrId: string, input: IssueAllInput, user:
   const known = new Map(
     (await tx.stockPackage.findMany({ where: { id: { in: ids } }, select: { id: true, rack: true, item: { select: { name: true, uom: { select: { symbol: true } } } } } })).map((p) => [p.id, p]),
   )
-  // Added without scanning: allowed for every item; one whose category is issued by scanning each sticker says why.
-  if (body.stickers.some((s) => s.unscanned && !(s.unscannedReason ?? '').trim())) {
-    const rule = await packageRules(tx)
-    const lines = await tx.materialRequisitionLine.findMany({ where: { mrId }, select: { id: true, item: { select: { name: true, categoryId: true } } } })
-    for (const s of body.stickers) {
-      if (!s.unscanned || (s.unscannedReason ?? '').trim()) continue
-      const l = lines.find((x) => x.id === s.lineId)
-      if (l?.item.categoryId && rule(l.item.categoryId).issueMode === 'SCAN') {
-        throw new AppError(`${l.item.name.trim()} is issued by scanning its stickers: say why it is added without scanning.`, 400, 'NO_SCAN_REASON')
-      }
-    }
+  // Added without scanning: an emergency only, and never without a reason, whatever the item (31 Dec 2026, the owner:
+  // "no material should be issued without valid scanning or authorised manual issue with a selected reason").
+  const noWhy = body.stickers.find((s) => s.unscanned && !(s.unscannedReason ?? '').trim())
+  if (noWhy) {
+    const [l, p] = await Promise.all([
+      tx.materialRequisitionLine.findUnique({ where: { id: noWhy.lineId }, select: { item: { select: { name: true } } } }),
+      noWhy.packageId ? tx.stockPackage.findUnique({ where: { id: noWhy.packageId }, select: { code: true } }) : null,
+    ])
+    throw new AppError(`${p?.code ?? noWhy.code ?? 'A sticker'}${l ? ` (${l.item.name.trim()})` : ''} is added without scanning: pick why.`, 400, 'NO_SCAN_REASON')
   }
   const stickers: Array<Awaited<ReturnType<typeof issueFromPackage>> & Partial<PickedSticker>> = []
   for (const s of body.stickers) {
@@ -320,7 +338,8 @@ export async function saveIssueList(db: Reader, mrId: string, body: IssueAllInpu
   if (found !== new Set(stickers.map((s) => s.packageId)).size) throw new AppError('One of those stickers no longer exists. Build the list again.', 404, 'NOT_FOUND')
   const kept = {
     stickers: stickers.map((s) => ({ packageId: s.packageId, lineId: s.lineId, qty: s.qty, fifoReason: s.fifoReason ?? null, toContractorId: s.toContractorId ?? null })),
-    lines: body.lines.map((l) => ({ lineId: l.lineId, warehouseId: l.warehouseId ?? null, issueQty: l.issueQty })),
+    // Stock with no sticker keeps the desk's reason for going without one: the phone cannot scan it.
+    lines: body.lines.map((l) => ({ lineId: l.lineId, warehouseId: l.warehouseId ?? null, issueQty: l.issueQty, unscannedReason: l.unscannedReason ?? null })),
   }
   const list = await db.issuePickList.create({ data: { mrId, body: kept, createdById: userId }, select: { id: true } })
   // What each sticker's label carries, so the desk can show it on the screen exactly as printed.
@@ -338,7 +357,7 @@ export async function readIssueList(db: Reader, mrId: string, id: string) {
   if (!list) throw new AppError('This issue list was not found. Scan the QR on the desk again.', 404, 'NOT_FOUND')
   const body = list.body as unknown as {
     stickers: Array<{ packageId: string; lineId: string; qty: number; fifoReason: string | null; toContractorId: string | null }>
-    lines: Array<{ lineId: string; warehouseId: string | null; issueQty: number }>
+    lines: Array<{ lineId: string; warehouseId: string | null; issueQty: number; unscannedReason?: string | null }>
   }
   const [codes, maker] = await Promise.all([
     db.stockPackage.findMany({ where: { id: { in: body.stickers.map((s) => s.packageId) } }, select: { id: true, code: true } }),
@@ -437,71 +456,22 @@ export interface PickedSticker {
 }
 
 /**
- * Typed quantities issued (28 Dec 2026, the owner: bulk items issued by
- * quantity, not sticker by sticker). An item whose category is issued by
- * quantity takes the quantity from its stickers in that store, oldest first —
- * the same order FIFO asks for — each through the sticker's own issue, so
- * stock, sticker balances and the trail move together; what the stickers do
- * not cover comes from its stock without a sticker. Everything else goes
- * through the issue's own rules as typed (a scan-each item is refused there).
- * `exclude`: stickers already in this go.
+ * Typed quantities issued (28 Dec 2026, the owner: bulk items issued by quantity). Since 31 Dec 2026 (the owner: "no
+ * material should be issued without valid scanning or authorised manual issue with a selected reason") a typed quantity
+ * never takes stickers by itself: the window selects them oldest first with Issue now, and each is scanned, checked on
+ * the phone's issue QR, or added without scanning with a reason. A typed quantity is stock with no sticker only —
+ * refused beyond that, and for an item kept on stickers only with a reason — through the issue's own rules.
+ * `exclude` and `viaList` are kept for callers; nothing here takes a sticker.
  */
 export async function issueTyped(
   tx: Db,
   mrId: string,
-  body: { lines: Array<{ lineId: string; issueQty: number; warehouseId?: string | null }>; issueDate?: Date },
+  body: { lines: Array<{ lineId: string; issueQty: number; warehouseId?: string | null; unscannedReason?: string | null }>; issueDate?: Date },
   user: AuthRequest['user'],
-  opts: { exclude?: string[]; viaList?: string | null } = {},
+  _opts: { exclude?: string[]; viaList?: string | null } = {},
 ) {
-  const rule = await packageRules(tx)
-  const mr = await tx.materialRequisition.findUnique({
-    where: { id: mrId },
-    select: {
-      mo: { select: { brandId: true } },
-      lines: { select: { id: true, itemId: true, warehouseId: true, ownership: true, ownerCustomerId: true, item: { select: { name: true, categoryId: true, uom: { select: { symbol: true } } } } } },
-    },
-  })
-  if (!mr) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
-  const taken = new Set(opts.exclude ?? [])
   const picked: Array<Awaited<ReturnType<typeof issueFromPackage>> & PickedSticker> = []
-  const rest: typeof body.lines = []
-  for (const t of body.lines) {
-    const line = mr.lines.find((l) => l.id === t.lineId)
-    const mode = line?.item.categoryId ? rule(line.item.categoryId).issueMode : 'QUANTITY'
-    if (!line || mode !== 'QUANTITY' || !(t.issueQty > 0)) {
-      rest.push(t)
-      continue
-    }
-    const warehouseId = t.warehouseId || line.warehouseId
-    // The requisition's own brand's stickers and central ones, as a scan would take (multi-brand phase 5).
-    const shares = line.ownership === 'OWNED' && mr.mo?.brandId ? [mr.mo.brandId] : []
-    const stickers = await tx.stockPackage.findMany({
-      where: {
-        itemId: line.itemId,
-        warehouseId,
-        ownership: line.ownership,
-        ownerCustomerId: line.ownerCustomerId ?? null,
-        status: 'IN_STOCK',
-        grade: { notIn: ['R', 'Q'] },
-        qty: { gt: 0 },
-        id: { notIn: [...taken] },
-        OR: [{ brandId: null }, ...(shares.length ? [{ brandId: { in: shares } }] : [])],
-      },
-      orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
-      select: { id: true, code: true, qty: true, rack: true },
-    })
-    let left = round3(t.issueQty)
-    for (const p of stickers) {
-      if (left <= 0.0005) break
-      const qty = round3(Math.min(left, Number(p.qty)))
-      taken.add(p.id)
-      const out = await issueFromPackage(tx, p.id, { mrId, lineId: line.id, qty, viaList: opts.viaList ?? null }, user, { exclude: [...taken] })
-      picked.push({ ...out, packageId: p.id, code: p.code, lineId: line.id, item: line.item.name, qty, unit: line.item.uom?.symbol ?? '', rack: p.rack })
-      left = round3(left - qty)
-    }
-    // What its stickers do not cover: from its stock without a sticker, by the issue's own rules.
-    if (left > 0.0005) rest.push({ ...t, warehouseId, issueQty: left })
-  }
+  const rest = body.lines.filter((t) => t.issueQty > 0)
   const typed = rest.length ? await issueRequisition(tx, mrId, { ...(body.issueDate ? { issueDate: body.issueDate } : {}), lines: rest }, user) : null
   return { typed, picked }
 }

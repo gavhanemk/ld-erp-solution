@@ -18,6 +18,8 @@ const asObj = (v: unknown): Snap | null => (v && typeof v === 'object' && !Array
 const isBom = (s: Snap | null): s is Snap => !!s && typeof s.version === 'string' && Array.isArray(s.lines)
 
 const rupees = (v: unknown) => `₹${Number(v ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+/** A material's rate: "no rate" when none was typed (30 Dec 2026: no rate is filled by itself). */
+const lineRate = (v: unknown) => (v == null || v === '' ? 'no rate' : rupees(v))
 const qty = (v: unknown) => Number(v ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 4 })
 const pct = (v: unknown) => `${Number(v ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}%`
 const kindWord = (k: unknown) => (k === 'LABOUR' ? 'Labour' : k === 'JOB_WORK' ? 'Job work' : 'Overhead')
@@ -36,7 +38,7 @@ function fieldChanges(old: Snap, l: Snap): string[] {
   const out: string[] = []
   if (Number(old.qtyPerUnit) !== Number(l.qtyPerUnit)) out.push(`${lineName(l)} · qty: ${qty(old.qtyPerUnit)} → ${qty(l.qtyPerUnit)}`)
   if (Number(old.wastagePercent ?? 0) !== Number(l.wastagePercent ?? 0)) out.push(`${lineName(l)} · wastage: ${pct(old.wastagePercent)} → ${pct(l.wastagePercent)}`)
-  if (Number(old.unitCost ?? 0) !== Number(l.unitCost ?? 0)) out.push(`${lineName(l)} · rate: ${rupees(old.unitCost)} → ${rupees(l.unitCost)}`)
+  if (Number(old.unitCost ?? 0) !== Number(l.unitCost ?? 0)) out.push(`${lineName(l)} · rate: ${lineRate(old.unitCost)} → ${lineRate(l.unitCost)}`)
   const db = old.department?.name ?? null
   const da = l.department?.name ?? null
   if (db !== da) out.push(`${lineName(l)} · used by: ${db ?? 'not set'} → ${da ?? 'not set'}`)
@@ -63,11 +65,13 @@ function lineChanges(before: Snap, after: Snap): string[] {
     const recoloured = pairOf.get(l)
     if (old) out.push(...fieldChanges(old, l))
     else if (recoloured) out.push(`${lineName({ ...l, colors: [] })} · colours: ${colourWords(recoloured)} → ${colourWords(l)}`, ...fieldChanges(recoloured, l))
-    else out.push(`${lineName(l)} added: ${qty(l.qtyPerUnit)} ${l.componentItem?.uom?.symbol ?? ''} at ${rupees(l.unitCost)}`.replace(/\s+at/, ' at'))
+    else out.push(`${lineName(l)} added: ${qty(l.qtyPerUnit)} ${l.componentItem?.uom?.symbol ?? ''} at ${lineRate(l.unitCost)}`.replace(/\s+at/, ' at'))
   }
   for (const [k, l] of was) if (!now.has(k) && !paired.has(l)) out.push(`${lineName(l)} removed`)
   return out
 }
+
+const jobWorkerWord = (c: Snap) => c.supplier?.name ?? (c.supplierId ? 'a job worker' : 'none')
 
 /** What changed between two snapshots of one BOM's labour, job work and overhead rows. */
 function costLineChanges(before: Snap, after: Snap): string[] {
@@ -81,6 +85,8 @@ function costLineChanges(before: Snap, after: Snap): string[] {
       continue
     }
     if (Number(old.amount) !== Number(c.amount)) out.push(`${kindWord(c.kind)} "${c.name}": ${rupees(old.amount)} → ${rupees(c.amount)} a piece`)
+    // Job work (30 Dec 2026): who does it is part of the costing too.
+    if ((old.supplierId ?? null) !== (c.supplierId ?? null)) out.push(`${kindWord(c.kind)} "${c.name}": job worker ${jobWorkerWord(old)} → ${jobWorkerWord(c)}`)
   }
   for (const [k, c] of was) if (!now.has(k)) out.push(`${kindWord(c.kind)} "${c.name}" removed`)
   return out
@@ -126,7 +132,7 @@ function describe(action: string, beforeRaw: unknown, afterRaw: unknown): { what
         changes: [`${a.lines.length} component${a.lines.length === 1 ? '' : 's'} carried over`],
       }
     }
-    const changes = (a.lines as Snap[]).map((l) => `${lineName(l)}: ${qty(l.qtyPerUnit)} at ${rupees(l.unitCost)}`)
+    const changes = (a.lines as Snap[]).map((l) => `${lineName(l)}: ${qty(l.qtyPerUnit)} at ${lineRate(l.unitCost)}`)
     if (a.routing?.code) changes.push(`Routing ${a.routing.code}`)
     if (a.notes) changes.push(`Notes: “${a.notes}”`)
     return { what: `Created as v${a.version}${forColours}`, changes }

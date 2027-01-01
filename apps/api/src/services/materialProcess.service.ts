@@ -296,7 +296,7 @@ export async function bomDraftWithProcess(tx: Tx, moId: string, a: { itemId: str
       marginPercent: source.marginPercent,
       sellingPrice: source.sellingPrice,
       ...(source.costLines.length
-        ? { costLines: { create: source.costLines.map((c) => ({ kind: c.kind, name: c.name, departmentId: c.departmentId, basis: c.basis, value: c.value, amount: c.amount, sortOrder: c.sortOrder })) } }
+        ? { costLines: { create: source.costLines.map((c) => ({ kind: c.kind, name: c.name, departmentId: c.departmentId, basis: c.basis, value: c.value, amount: c.amount, sortOrder: c.sortOrder, operationId: c.operationId, supplierId: c.supplierId, completeOutsource: c.completeOutsource })) } }
         : {}),
       ...(source.colourCosts.length
         ? { colourCosts: { create: source.colourCosts.map((c) => ({ colour: c.colour, materialCost: c.materialCost, costPerPiece: c.costPerPiece, marginPercent: c.marginPercent, sellingPrice: c.sellingPrice })) } }

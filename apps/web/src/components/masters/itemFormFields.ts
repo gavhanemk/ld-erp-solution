@@ -517,3 +517,25 @@ export const itemFormFields: FormField[] = [
   { name: 'isActive', label: 'Active', type: 'checkbox', placeholder: 'Available for new documents' },
 ]
 
+/*
+ * The same form, opened for one style's colour from a manufacturing order's Add item (31 Dec 2026, the owner:
+ * picking a category made the Style box disappear). What is made there is that style's own finished garment, so
+ * only the Finished Goods categories are offered, and the Style and its Colours stay on the form whichever of them
+ * is picked — none of them can turn it into a raw material. Masters → Items keeps the form exactly as it is.
+ */
+export const finishedItemFormFields: FormField[] = itemFormFields.map((f): FormField => {
+  if (f.name === 'mainCategoryId') {
+    return {
+      ...f,
+      // The group stays a finished good's; picking a category no longer clears it.
+      resets: ['subCategoryId', 'variantCombinations'],
+      optionsFrom: { resource: 'item-categories', filter: (row) => isMain(row) && row.itemGroup === 'FINISHED_GOODS' },
+      emptyLabel: 'No Finished Goods category yet: add one in Masters → Item Categories',
+    }
+  }
+  if (f.name === 'styleId') return { ...f, showIf: () => true }
+  if (f.name === 'color') return { ...f, showIf: (v) => Boolean(v.styleId) && Boolean(v.isVariant) }
+  if (f.name === 'variantColours') return { ...f, showIf: (v) => Boolean(v.styleId) && !v.isVariant }
+  return f
+})
+

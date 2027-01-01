@@ -2,6 +2,7 @@
 import { lockBodyScroll } from '@/lib/scrollLock'
 import { BomReusePanel, type BomReuseHandle } from './BomReusePanel'
 import type { BomCopyPlan, CopyNote } from './BomCopyDialog'
+import type { Routing } from './RoutingFormDialog'
 // Loaded when first opened: a new routing for this style, made over this form.
 const RoutingFormDialog = dynamic(() => import('./RoutingFormDialog').then((m) => m.RoutingFormDialog), { ssr: false })
 // Loaded when first opened: an item's own Variants window, to add a colour Split by colour did not find.
@@ -39,12 +40,13 @@ import {
   MoreHorizontal,
   AlertTriangle,
   Pencil,
+  Copy,
   Search,
   Info,
   Split,
   type LucideIcon,
 } from 'lucide-react'
-import { bomStageFor, bomStageOptions, perPieceAverage } from '@ld-erp/shared'
+import { bomStageFor, bomStageOptions, completeOutsourceCover, perPieceAverage } from '@ld-erp/shared'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { cn, formatDate, formatRupees } from '@/lib/utils'
 import { fetchEveryPage } from '@/lib/export'
@@ -53,6 +55,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
+import { supplierFormFields } from '@/components/masters/supplierFormFields'
 import { BomStyleEdit } from '@/components/masters/BomStyleEdit'
 import { BomColourChooser } from '@/components/masters/BomColourChooser'
 import { BomSeparateDialog } from '@/components/masters/BomSeparateDialog'
@@ -117,6 +120,12 @@ export interface BomCostLine {
   value: number | string
   amount: number | string
   sortOrder?: number
+  /** Job work (30 Dec 2026): the process sent out, who does it, and whether it is the one Complete outsource row. */
+  operationId?: string | null
+  operation?: { id: string; name: string } | null
+  supplierId?: string | null
+  supplier?: { id: string; code?: string; name: string } | null
+  completeOutsource?: boolean
 }
 
 export interface RoutingStepBrief {
@@ -280,6 +289,8 @@ interface RoutingOption {
   id: string
   code: string
   name: string
+  /** The style it is made for; none for a routing shared by a garment type or every style. */
+  styleId?: string | null
   steps?: Array<{
     sequence: number
     ratePerPiece: number | string | null
@@ -287,9 +298,29 @@ interface RoutingOption {
     execution?: 'IN_HOUSE' | 'OUTSOURCED'
     departmentId?: string
     department?: { id: string; name: string } | null
-    operation?: { name: string } | null
+    /** Its kind tells a production stage from QC and Packing, for Complete outsource. */
+    operation?: { name: string; kind?: string | null } | null
     operationId?: string
+    isQcStep?: boolean
   }>
+}
+
+/** Who does which process for us, off the rate cards (GET /inventory/job-work/orders/worker-processes). */
+interface WorkerProcess {
+  jobWorkerId: string
+  operationId: string
+  process: string
+  /** Only for those who see purchase money, and only when the card has one rate for the pair. */
+  rate: number | null
+  basis: string | null
+  varies: boolean
+}
+
+/** A supplier marked Job worker. */
+interface JobWorkerOption {
+  id: string
+  code: string
+  name: string
 }
 
 /** GET /masters/routings?forStyle=: the style's own routings and the shared one it follows, and which it follows. */
@@ -451,6 +482,12 @@ interface EditCostRow {
   departmentId: string
   basis: 'PER_PIECE' | 'PERCENT'
   value: string
+  /** Job work: the process (Masters → Processes), the job worker, and the one Complete outsource row. */
+  operationId: string
+  supplierId: string
+  completeOutsource: boolean
+  /** The saved job worker's name, shown even when they are no longer in the job worker list. */
+  supplierName?: string
 }
 
 let nextRowKey = 0
@@ -493,7 +530,40 @@ const emptyCostRow = (kind: EditCostRow['kind']): EditCostRow => ({
   departmentId: '',
   basis: 'PER_PIECE',
   value: '',
+  operationId: '',
+  supplierId: '',
+  completeOutsource: false,
 })
+
+/** A saved costing row, as the form edits it. */
+const costRowOf = (c: BomCostLine): EditCostRow => ({
+  rowKey: nextRowKey++,
+  kind: c.kind,
+  name: c.name,
+  departmentId: c.departmentId ?? '',
+  basis: c.basis,
+  value: plain(c.value),
+  operationId: c.operationId ?? '',
+  supplierId: c.supplierId ?? '',
+  completeOutsource: c.completeOutsource === true,
+  supplierName: c.supplier?.name,
+})
+
+/** A costing row as a save sends it; the process and job worker are job work's only. */
+const costPayloadOf = (r: EditCostRow) => {
+  const jobWork = r.kind === 'JOB_WORK'
+  return {
+    kind: r.kind,
+    name: r.name.trim(),
+    departmentId: r.departmentId || null,
+    basis: r.kind !== 'OVERHEAD' ? ('PER_PIECE' as const) : r.basis,
+    value: Number(r.value),
+    ...(jobWork ? { operationId: r.operationId || null, supplierId: r.supplierId || null, completeOutsource: r.completeOutsource } : {}),
+  }
+}
+
+/** The name the one Complete outsource row is saved under (the server names it so too). */
+const COMPLETE_OUTSOURCE = 'Complete outsource'
 
 const round = (n: number, dp: number) => Number(n.toFixed(dp))
 
@@ -624,7 +694,7 @@ const costingKey = (rows: EditCostRow[]) =>
   JSON.stringify(
     rows
       .filter((r) => r.name.trim() !== '' || r.value.trim() !== '')
-      .map((r) => [r.kind, r.name.trim(), r.departmentId || '', r.kind !== 'OVERHEAD' ? 'PER_PIECE' : r.basis, Number(r.value)]),
+      .map((r) => [r.kind, r.name.trim(), r.departmentId || '', r.kind !== 'OVERHEAD' ? 'PER_PIECE' : r.basis, Number(r.value), r.operationId || '', r.supplierId || '', r.completeOutsource]),
   )
 
 /**
@@ -730,9 +800,20 @@ function BomFormWindow({
     departments.filter((d) => d.isProcess || (Boolean(current) && d.id === current))
   /** The processes in Routing Masters, in floor order: the labour rows' Work. */
   const [processes, setProcesses] = useState<ProcessOption[]>([])
+  /** An older job work row with only a name that is a process's: the form shows it as that process, so it saves as it. */
+  const linkedToProcess = (r: EditCostRow): EditCostRow => {
+    if (r.kind !== 'JOB_WORK' || r.completeOutsource || r.operationId || !r.name.trim()) return r
+    const o = processes.find((x) => x.name.toLowerCase() === r.name.trim().toLowerCase())
+    return o ? { ...r, operationId: o.id, departmentId: r.departmentId || o.departmentId || '' } : r
+  }
   /** A new process being added from a labour row, in the Routing Masters form over this one. */
   const [addingProcess, setAddingProcess] = useState<{ rowKey: number; typed: string } | null>(null)
   const [routings, setRoutings] = useState<RoutingOption[]>([])
+  /** Job work costing (30 Dec 2026): the job workers, and who does which process off the rate cards. */
+  const [jobWorkers, setJobWorkers] = useState<JobWorkerOption[]>([])
+  const [workerProcesses, setWorkerProcesses] = useState<WorkerProcess[]>([])
+  /** Job work rows whose job worker list shows every job worker, not only those who do the process. */
+  const [allWorkersFor, setAllWorkersFor] = useState<Set<number>>(new Set())
   /**
    * Base size and routing (12 Dec 2026). Both optional. The base size is the
    * size the line quantities are for; with it, a line can have its own
@@ -753,6 +834,14 @@ function BomFormWindow({
   const routingTouched = useRef(false)
   const [routingReload, setRoutingReload] = useState(0)
   const [makingRouting, setMakingRouting] = useState(false)
+  /**
+   * The picked routing opened over the BOM (30 Dec 2026, the owner): the style's own is edited; a shared one is
+   * customised — a copy for this style, as the Style form does — so the other styles keep theirs.
+   */
+  const [routingOpen, setRoutingOpen] = useState<{ record: Routing | null; preset: { styleId: string; from: Routing } | null } | null>(null)
+  const [openingRouting, setOpeningRouting] = useState(false)
+  /** A job worker added from a job work row without leaving the BOM (30 Dec 2026, the owner). */
+  const [addingWorker, setAddingWorker] = useState<{ rowKey: number; typed: string } | null>(null)
   /** The lines whose size-wise quantities are open, by row key. */
   const [sizesOpen, setSizesOpen] = useState<Set<number>>(new Set())
   const [gstRate, setGstRate] = useState<number | null>(null)
@@ -771,6 +860,9 @@ function BomFormWindow({
   }, [step])
 
   const [styleId, setStyleId] = useState('')
+  /** The routing picked on the BOM, and whether it is this style's own (edited in place) or shared (customised). */
+  const pickedRouting = routingId ? styleRoutings.find((r) => r.id === routingId) : undefined
+  const pickedOwn = !!pickedRouting && !!styleId && pickedRouting.styleId === styleId
   /*
    * Every colour of the style this BOM is for, ticked (8 Dec 2026, the owner:
    * one BOM for all of them, not a BOM per colour). The first is its colour,
@@ -944,14 +1036,7 @@ function BomFormWindow({
     setMenu(null)
     setFlashText(null)
     variantCache.current = new Map()
-    const startRows: EditCostRow[] = (record?.costLines ?? []).map((c) => ({
-      rowKey: nextRowKey++,
-      kind: c.kind,
-      name: c.name,
-      departmentId: c.departmentId ?? '',
-      basis: c.basis,
-      value: plain(c.value),
-    }))
+    const startRows: EditCostRow[] = (record?.costLines ?? []).map(costRowOf)
     setLines(startLines)
     setCostRows(startRows)
     setBaseSizeId(record?.baseSizeId ?? '')
@@ -959,6 +1044,8 @@ function BomFormWindow({
     routingTouched.current = false
     setSizesOpen(new Set())
     setMakingRouting(false)
+    setRoutingOpen(null)
+    setAddingWorker(null)
     setBaseline({
       materials: materialsKey(startLines, record?.baseSizeId ?? '', record?.routingId ?? '', startColours),
       costing: costingKey(startRows),
@@ -1090,6 +1177,29 @@ function BomFormWindow({
   }
   const bomWords = (b: { version: string; status: string }) => `BOM v${b.version} (${b.status === 'APPROVED' ? 'approved' : 'a draft'})`
 
+  // The job workers and their processes, fetched when costing is reached (30 Dec 2026). Failing costs only the
+  // job worker list: the rows still save with the process and the rate.
+  useEffect(() => {
+    if (!open || step !== 2 || !canCost) return
+    let cancelled = false
+    void Promise.all([
+      fetchEveryPage<JobWorkerOption>((page) => `/masters/suppliers?limit=200&active=true&isJobWorker=true&page=${page}`)
+        .then((r) => r.rows)
+        .catch(() => [] as JobWorkerOption[]),
+      api
+        .get<{ data: WorkerProcess[] }>('/inventory/job-work/orders/worker-processes')
+        .then((r) => r.data)
+        .catch(() => [] as WorkerProcess[]),
+    ]).then(([workers, pairs]) => {
+      if (cancelled) return
+      setJobWorkers([...workers].sort((a, b) => a.name.localeCompare(b.name)))
+      setWorkerProcesses(pairs)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [open, step, canCost])
+
   // The style's routings, fetched when costing is reached, for "Fill from routing".
   useEffect(() => {
     if (!open || step !== 2 || !styleId || frozen) return
@@ -1171,25 +1281,11 @@ function BomFormWindow({
   /** Raw Materials: what a new line starts in. */
   const rawMaterialsId = categories.find((c) => !c.parentId && c.itemGroup === 'RAW_MATERIALS')?.id ?? ''
 
-  /**
-   * The process a line's material goes to: the item's own, else its
-   * sub-category's, else its category's (set in Masters → Items / Item Categories).
+  /*
+   * The process on a material line is picked by hand, never filled from its item, sub-category or category (30 Dec
+   * 2026, the owner: "The Process field should not be auto-filled"). It stays optional (26 Dec 2026). A line keeps
+   * the process it has when its category, sub-category or item changes.
    */
-  const processFor = (l: Pick<EditLine, 'categoryId' | 'subCategoryId' | 'componentItemId'>) => {
-    const dept = (id: string) => (id ? categories.find((c) => c.id === id)?.departmentId ?? '' : '')
-    return itemsById.get(l.componentItemId)?.departmentId || dept(l.subCategoryId) || dept(l.categoryId)
-  }
-
-  /**
-   * A change to a line's category, sub-category or item, with its process
-   * filled from them — unless somebody picked another process by hand.
-   */
-  const withProcess = (line: EditLine, patch: Partial<EditLine>): Partial<EditLine> => {
-    const next = { ...line, ...patch }
-    const was = processFor(line)
-    const now = processFor(next)
-    return now && (!line.departmentId || line.departmentId === was) ? { ...patch, departmentId: now } : patch
-  }
 
   /** Every sub-category of a main category in Masters → Item Categories, with or without items yet. */
   const subCategoriesOf = (mainId: string) => {
@@ -1274,9 +1370,8 @@ function BomFormWindow({
           }
           const at = placeOf(item)
           const filled = { componentItemId: item.id, categoryId: at.main, subCategoryId: at.sub, carried: nothingCarried }
-          // Its process too (Fabric → Cutting), where the line has none.
-          const process = item.departmentId || processFor({ categoryId: at.main, subCategoryId: at.sub, componentItemId: '' })
-          const fill = (l: EditLine) => ({ ...l, ...filled, departmentId: l.departmentId || process })
+          // Its process is not filled (30 Dec 2026): it is picked by hand.
+          const fill = (l: EditLine) => ({ ...l, ...filled })
           if (untouched) {
             suggested.current = { rowKey: untouched.rowKey, itemId: item.id }
             return ls.map((l) => (l === untouched ? fill(l) : l))
@@ -1527,8 +1622,6 @@ function BomFormWindow({
     }
     return [...m.values()].sort((a, b) => a.code.localeCompare(b.code))
   }
-  /** The last purchase rate of a stock code, as the rate a line starts with (7); blank uses its standard rate. */
-  const rateFrom = (id: string) => (canCost && guide[id]?.lastRate != null ? String(guide[id].lastRate) : '')
   /**
    * Another colour on a line on purpose (3: the user can change the match): a trim of another colour is marked a
    * contrast by itself. A fabric is not: another colour's fabric is still asked about.
@@ -1539,8 +1632,9 @@ function BomFormWindow({
     return !!v && !isFabricItem(v) && !!c && l.colors.length > 0 && cs.length > 0 && !cs.every((x) => colourKey(x) === colourKey(c))
   }
   /**
-   * A line put on a family's variant in a colour and a size: its exact stock code, rate from the last purchase,
-   * process with it; a colour not made in that size keeps the line, waiting (4, 5), with what it wants.
+   * A line put on a family's variant in a colour and a size: its exact stock code; a colour not made in that size
+   * keeps the line, waiting (4, 5), with what it wants. Another item starts with no rate (30 Dec 2026, the owner:
+   * no rate is filled by itself; Use from Item fills one).
    */
   const toVariant = (l: EditLine, fam: { id: string; code: string }, size: string, colour: string): EditLine => {
     const v = variantOf(fam.id, colour, size)
@@ -1549,9 +1643,9 @@ function BomFormWindow({
     const at = placeOf(v)
     return {
       ...l,
-      ...withProcess(l, { componentItemId: v.id, ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}) }),
+      ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
       componentItemId: v.id,
-      unitCost: v.id === l.componentItemId ? l.unitCost : rateFrom(v.id),
+      unitCost: v.id === l.componentItemId ? l.unitCost : '',
       carried: v.id === l.componentItemId ? l.carried : kept,
       contrast: contrastFor(l, v),
       pending: undefined,
@@ -1866,12 +1960,10 @@ function BomFormWindow({
       })
     })
 
-  /** A new item of one colour (or none) on the line it was made for, with its category and process. */
+  /** A new item of one colour (or none) on the line it was made for, with its category; the process stays as picked. */
   const putNewItem = (rowKey: number, row: ItemOption) => {
     setItems((list) => [...list.filter((i) => i.id !== row.id), row])
     const at = placeOf(row)
-    // Its process: the new item's own, else its sub-category's — unless one was picked by hand.
-    const process = row.departmentId || processFor({ categoryId: at.main, subCategoryId: at.sub, componentItemId: '' })
     setLines((ls) =>
       ls.map((l) =>
         l.rowKey === rowKey
@@ -1879,7 +1971,6 @@ function BomFormWindow({
               ...l,
               componentItemId: row.id,
               ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
-              ...(process && (!l.departmentId || l.departmentId === processFor(l)) ? { departmentId: process } : {}),
               carried: nothingCarried,
             }
           : l,
@@ -1964,7 +2055,7 @@ function BomFormWindow({
         rowKey: nextRowKey++,
         componentItemId: assignItem,
         ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
-        unitCost: assignItem === base.componentItemId ? base.unitCost : rateFrom(assignItem),
+        unitCost: assignItem === base.componentItemId ? base.unitCost : '',
         carried: assignItem === base.componentItemId ? base.carried : nothingCarried,
         colors: cs,
         pending: undefined,
@@ -2129,8 +2220,9 @@ function BomFormWindow({
 
   /**
    * Mirrors the server's costing so the number is on screen before saving: a
-   * blank rate falls back to the item's standard rate, and a wastage carried
-   * over from an older line still inflates the consumed quantity.
+   * blank rate costs nothing (30 Dec 2026, the owner: no rate is filled by
+   * itself), and a wastage carried over from an older line still inflates the
+   * consumed quantity. The item's standard rate is only what Use from Item offers.
    */
   const priceOf = (line: EditLine) => {
     const item = itemsById.get(line.componentItemId)
@@ -2140,7 +2232,7 @@ function BomFormWindow({
     const standardRate = item?.standardRate != null ? Number(item.standardRate) : null
     const qty = Number(line.qtyPerUnit) || 0
     const wastage = line.carried.wastagePercent
-    const rate = typedRate ? Number(line.unitCost) : (standardRate ?? 0)
+    const rate = typedRate ? Number(line.unitCost) || 0 : 0
     const effective = round(qty * (1 + wastage / 100), 4)
     return {
       // No item yet, no cost: the row says "—", and the panel, the average and the total leave it out too.
@@ -2153,7 +2245,8 @@ function BomFormWindow({
       // What a line still needs. Shown as an amber outline on the box itself, so
       // the row keeps its height instead of growing a line of text beneath it.
       needsQty: hasItem && !hasQty,
-      needsRate: hasItem && !typedRate && standardRate === null,
+      // Blank or 0: no rate, as the approval counts it.
+      needsRate: hasItem && (!typedRate || Number(line.unitCost) === 0),
       needsProcess: hasItem && !line.departmentId,
     }
   }
@@ -2230,7 +2323,7 @@ function BomFormWindow({
       else if (wrong.length && !l.contrast)
         issues.push({ group: g, text: `${label}: ${it?.code} is ${itemColour(it)} — pick ${wrong.join(' and ')}'s own ${isFabricItem(it) ? 'fabric' : 'item'}, or tick Contrast if it is on purpose`, stops: isFabricItem(it) })
       else if (!p.hasQty) issues.push({ group: g, text: `${label}: no ${sampleBom ? 'average' : 'quantity'} per piece`, stops: true })
-      else if (p.needsRate) issues.push({ group: g, text: `${label}: no rate, and the item has no standard rate`, stops: false })
+      else if (p.needsRate) issues.push({ group: g, text: `${label}: no rate yet — type one, or use Use from Item`, stops: false })
       // A colour the BOM is not for (a Blue check on Lavender): worth a look, but it saves.
       const other = otherColourOf(l)
       if (other && !l.contrast) issues.push({ group: g, text: `${label}: ${it?.code} is ${other}, which this BOM is not for — check it is right for ${coversOf(l).join(' and ')}, or tick Contrast`, stops: false })
@@ -2328,11 +2421,11 @@ function BomFormWindow({
     )
       return
     const filled: EditCostRow[] = rated.map((s) => ({
-      rowKey: nextRowKey++,
-      kind: s.execution === 'OUTSOURCED' ? 'JOB_WORK' : 'LABOUR',
+      ...emptyCostRow(s.execution === 'OUTSOURCED' ? 'JOB_WORK' : 'LABOUR'),
       name: s.operation?.name ?? 'Step',
       departmentId: s.department?.id ?? s.departmentId ?? '',
-      basis: 'PER_PIECE',
+      // A job work row names its process, as one picked by hand does (30 Dec 2026).
+      operationId: s.execution === 'OUTSOURCED' ? (s.operationId ?? '') : '',
       value: plain(s.ratePerPiece),
     }))
     setError(null)
@@ -2468,9 +2561,9 @@ function BomFormWindow({
       if (left.length) notes.push({ tone: 'drop', text: `${name}: ${left.join(', ')} left out — ${style?.code ?? 'this style'} has no ${left.join(' or ')}` })
     }
     if (common) notes.unshift({ tone: 'ok', text: `${common} ${common === 1 ? 'material' : 'materials'} for all colours, as on it` })
-    // Today's rates: an item's standard rate; the copied rate only where the item has none.
-    const priced = out.map((l) => (itemOf(l.componentItemId)?.standardRate != null ? { ...l, unitCost: '' } : l))
-    notes.push({ tone: 'info', text: "Rates: each item's standard rate today (the copied rate only where an item has none)" })
+    // The rates as typed on it (30 Dec 2026: copying is a deliberate act, and no rate is filled from the item).
+    const priced = out
+    notes.push({ tone: 'info', text: 'Rates: as on it; a material with no rate there has none here either' })
     const costs = source.costLines ?? []
     if (costs.length) notes.push({ tone: 'info', text: `Labour, job work and overheads: ${costs.length} ${costs.length === 1 ? 'row' : 'rows'} as on it` })
     notes.push({
@@ -2490,7 +2583,7 @@ function BomFormWindow({
         setLines(priced.length ? priced : [blankLine()])
         setOpenGroups(new Set())
         setPicked(new Set())
-        setCostRows(costs.map((c) => ({ rowKey: nextRowKey++, kind: c.kind, name: c.name, departmentId: c.departmentId ?? '', basis: c.basis, value: plain(c.value) })))
+        setCostRows(costs.map(costRowOf))
         setMargin(plain(source.marginPercent))
         setPrice('')
         setPriceSource('margin')
@@ -2523,8 +2616,7 @@ function BomFormWindow({
     setLines(copied.length ? copied : [blankLine()])
     setOpenGroups(new Set())
     setPicked(new Set())
-    setCostRows((source.costLines ?? []).map(c => ({ rowKey: nextRowKey++, kind: c.kind, name: c.name,
-      departmentId: c.departmentId ?? '', basis: c.basis, value: plain(c.value) })))
+    setCostRows((source.costLines ?? []).map(costRowOf))
     setMargin(plain(source.marginPercent)); setPrice(plain(source.sellingPrice)); setPriceSource('margin')
     setError(null)
     setNotice(
@@ -2617,7 +2709,7 @@ function BomFormWindow({
             notes,
             lines: payloadLines,
             ...(copySource ? { copiedFromId: copySource.id,
-              ...(canCost ? { costLines: costRows.map(r => ({ kind: r.kind, name: r.name, departmentId: r.departmentId || null, basis: r.basis, value: Number(r.value) })) } : {}),
+              ...(canCost ? { costLines: costRows.map((r) => costPayloadOf(linkedToProcess(r))) } : {}),
             } : {}),
           })
       setCurrent(res.data)
@@ -2640,7 +2732,9 @@ function BomFormWindow({
     const nameless = filled.find((r) => r.name.trim() === '')
     if (nameless) {
       setError(
-        `A ${nameless.kind === 'LABOUR' ? 'labour' : nameless.kind === 'JOB_WORK' ? 'job work' : 'overhead'} row has an amount but no name. Name it, such as Stitching, Kaj button or Transport, or remove it.`,
+        nameless.kind === 'JOB_WORK'
+          ? 'A job work row has an amount but no process. Pick its process, or remove it.'
+          : `A ${nameless.kind === 'LABOUR' ? 'labour' : 'overhead'} row has an amount but no name. Name it, such as Stitching, Kaj button or Transport, or remove it.`,
       )
       return
     }
@@ -2655,13 +2749,7 @@ function BomFormWindow({
       return
     }
 
-    const payload = filled.map((r) => ({
-      kind: r.kind,
-      name: r.name.trim(),
-      departmentId: r.departmentId || null,
-      basis: r.kind !== 'OVERHEAD' ? 'PER_PIECE' : r.basis,
-      value: Number(r.value),
-    }))
+    const payload = filled.map((r) => costPayloadOf(linkedToProcess(r)))
 
     if (revising) {
       if (costingKey(costRows) === baseline?.costing) {
@@ -2786,19 +2874,24 @@ function BomFormWindow({
   const hint = (text: React.ReactNode) => <p className="mb-3 text-xs text-muted-foreground">{text}</p>
 
   /** The row buttons shared by the material and costing tables. */
-  const rowButtons = (onAdd: () => void, onRemove: () => void, label: string) => (
+  /** Add below and Remove; with no add (the Complete outsource row), a blank keeps the column lined up. */
+  const rowButtons = (onAdd: (() => void) | null, onRemove: () => void, label: string) => (
     <div className="flex items-center justify-center gap-1.5">
-      <button
-        type="button"
-        className={cn('btn-secondary text-primary', rowBtn)}
-        disabled={frozen}
-        title={`Add a ${label} below this one`}
-        aria-label={`Add a ${label} below this one`}
-        data-grid-add="row"
-        onClick={onAdd}
-      >
-        <Plus size={15} />
-      </button>
+      {onAdd ? (
+        <button
+          type="button"
+          className={cn('btn-secondary text-primary', rowBtn)}
+          disabled={frozen}
+          title={`Add a ${label} below this one`}
+          aria-label={`Add a ${label} below this one`}
+          data-grid-add="row"
+          onClick={onAdd}
+        >
+          <Plus size={15} />
+        </button>
+      ) : (
+        <span className={rowBtn} aria-hidden />
+      )}
       <button
         type="button"
         className={cn('btn-danger', rowBtn)}
@@ -2888,11 +2981,9 @@ function BomFormWindow({
             const keep = !!x.componentItemId && fits(x.componentItemId, categoryId, '')
             return {
               ...x,
-              ...withProcess(x, {
-                categoryId,
-                subCategoryId: keep ? placeOf(itemsById.get(x.componentItemId)).sub : '',
-                ...(keep ? {} : { componentItemId: '', carried: nothingCarried }),
-              }),
+              categoryId,
+              subCategoryId: keep ? placeOf(itemsById.get(x.componentItemId)).sub : '',
+              ...(keep ? {} : { componentItemId: '', carried: nothingCarried }),
             }
           }),
         )
@@ -2917,12 +3008,11 @@ function BomFormWindow({
         aria-label={`${name} sub-category`}
         onChange={(e) => {
           const subCategoryId = e.target.value
-          // The sub-category's process comes with it (Packing Material → Packing).
           setLines((cur) =>
             cur.map((x) => {
               if (x.group !== g) return x
               const keep = !!x.componentItemId && fits(x.componentItemId, x.categoryId, subCategoryId)
-              return { ...x, ...withProcess(x, { subCategoryId, ...(keep ? {} : { componentItemId: '', carried: nothingCarried }) }) }
+              return { ...x, subCategoryId, ...(keep ? {} : { componentItemId: '', carried: nothingCarried }) }
             }),
           )
         }}
@@ -3010,23 +3100,22 @@ function BomFormWindow({
     )
   }
 
-  /** An item put on a line: its category and process with it, and what the old item carried left behind. */
+  /** An item put on a line: its category with it (not its process, 30 Dec 2026), and what the old item carried left behind. */
   const putItem = (l: EditLine, id: string, item = itemsById.get(id)) => {
     const at = placeOf(item)
-    setLine(
-      l.rowKey,
-      withProcess(l, {
-        componentItemId: id,
-        // The item's own category and sub-category, so the boxes say where it is.
-        ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
-        // A different item is a different line: what the old one carried (its part, sizes) was about that
-        // item. Its colours stay (a contrast), and its wastage % (typed for the cutting, 22 Dec 2026).
-        carried: { ...nothingCarried, wastagePercent: l.carried.wastagePercent },
-        pending: undefined,
-        // Another item: whether it is a contrast is asked again.
-        contrast: false,
-      }),
-    )
+    setLine(l.rowKey, {
+      componentItemId: id,
+      // The item's own category and sub-category, so the boxes say where it is.
+      ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
+      // A different item is a different line: what the old one carried (its part, sizes) was about that
+      // item. Its colours stay (a contrast), and its wastage % (typed for the cutting, 22 Dec 2026).
+      carried: { ...nothingCarried, wastagePercent: l.carried.wastagePercent },
+      pending: undefined,
+      // Another item: whether it is a contrast is asked again.
+      contrast: false,
+      // A rate is the item's: another item starts with none (30 Dec 2026, the owner: no rate is filled by itself).
+      ...(id !== l.componentItemId ? { unitCost: '' } : {}),
+    })
   }
 
   const itemBox = (l: EditLine, label: string, placeholder = 'Select item...') => {
@@ -3114,32 +3203,50 @@ function BomFormWindow({
     </div>
   )
 
-  const rateBox = (l: EditLine, label: string, p: ReturnType<typeof priceOf>) => (
-    <div className="relative">
-      <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-muted-foreground">₹</span>
-      <StepInput
-        decimals
-        className={cn(field, 'pl-7 text-right tabular-nums', unitOf(l, p) && 'pr-12', p.needsRate && 'border-accent')}
-        value={l.unitCost}
-        disabled={frozen}
-        // "std 178", never a bare "178": a figure that looks typed is how an empty box got mistaken for a filled one.
-        placeholder={p.standardRate !== null ? `std ${p.standardRate}` : ''}
-        aria-label={`${label} rate${p.unit ? ` per ${p.unit}` : ''}`}
-        title={
-          p.needsRate
-            ? 'This item has no standard rate. Type one.'
-            : p.standardRate !== null
-              ? `Blank uses the standard rate, ${formatRupees(p.standardRate)}${p.unit ? ` per ${p.unit}` : ''}`
-              : undefined
-        }
-        onValueChange={(v) => setLine(l.rowKey, { unitCost: v })}
-      />
-      {/* What the rate is per (owner's review, 22 Dec 2026): ₹100 a metre, not a piece. */}
-      {unitOf(l, p) && (
-        <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">/{unitOf(l, p)}</span>
-      )}
-    </div>
-  )
+  /**
+   * The rate box starts empty and nothing fills it by itself (30 Dec 2026, the owner). Under it, a small Use from
+   * Item puts in the Item Master's rate; an item with none says so. The rate is per the item's unit (₹ a metre);
+   * Cost / pc beside it is for one piece.
+   */
+  const rateBox = (l: EditLine, label: string, p: ReturnType<typeof priceOf>) => {
+    const filled = l.unitCost.trim() !== '' && p.standardRate !== null && Number(l.unitCost) === p.standardRate
+    return (
+      <div>
+        <div className="relative">
+          <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-muted-foreground">₹</span>
+          <StepInput
+            decimals
+            className={cn(field, 'pl-7 text-right tabular-nums', unitOf(l, p) && 'pr-12', p.needsRate && 'border-accent')}
+            value={l.unitCost}
+            disabled={frozen}
+            aria-label={`${label} rate${p.unit ? ` per ${p.unit}` : ''}`}
+            title={p.needsRate ? 'No rate yet. Type one, or use Use from Item.' : undefined}
+            onValueChange={(v) => setLine(l.rowKey, { unitCost: v })}
+          />
+          {/* What the rate is per (owner's review, 22 Dec 2026): ₹100 a metre, not a piece. */}
+          {unitOf(l, p) && (
+            <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">/{unitOf(l, p)}</span>
+          )}
+        </div>
+        {!frozen && p.hasItem && !filled && (
+          <div className="mt-0.5 text-right text-[11px] leading-4">
+            {p.standardRate !== null ? (
+              <button
+                type="button"
+                className="font-medium text-primary hover:underline"
+                title={`The Item Master's rate: ${formatRupees(p.standardRate)}${p.unit ? ` per ${p.unit}` : ''}`}
+                onClick={() => setLine(l.rowKey, { unitCost: String(p.standardRate) })}
+              >
+                Use from Item
+              </button>
+            ) : (
+              <span className="text-muted-foreground">No rate on the item</span>
+            )}
+          </div>
+        )}
+      </div>
+    )
+  }
 
   /** A line's quantity by size, where a size uses more or less than the base size. */
   const sizesPanel = (l: EditLine, label: string, p: ReturnType<typeof priceOf>) => {
@@ -4532,11 +4639,29 @@ function BomFormWindow({
               <label className="form-label" htmlFor="bom-routing">
                 Routing <span className="font-normal text-muted-foreground">(optional)</span>
               </label>
-              {!frozen && styleId && !forSample && can('masters', 'create') && (
-                <button type="button" className="text-primary mb-1 inline-flex items-center gap-1 text-xs font-medium hover:underline" onClick={() => setMakingRouting(true)}>
-                  <Plus size={12} /> New routing
-                </button>
-              )}
+              <div className="mb-1 flex items-center gap-3">
+                {!frozen && styleId && !forSample && pickedRouting && (pickedOwn ? can('masters', 'edit') : can('masters', 'create')) && (
+                  <button
+                    type="button"
+                    className="text-primary inline-flex items-center gap-1 text-xs font-medium hover:underline disabled:opacity-60"
+                    disabled={openingRouting}
+                    title={
+                      pickedOwn
+                        ? `Change ${pickedRouting.code}'s steps, without leaving this BOM`
+                        : `${pickedRouting.code} is shared with other styles: make a copy for this style to change, without leaving this BOM`
+                    }
+                    onClick={() => void openPickedRouting()}
+                  >
+                    {openingRouting ? <Loader2 size={12} className="animate-spin" /> : pickedOwn ? <Pencil size={12} /> : <Copy size={12} />}
+                    {pickedOwn ? 'Edit routing' : 'Customise for this style'}
+                  </button>
+                )}
+                {!frozen && styleId && !forSample && can('masters', 'create') && (
+                  <button type="button" className="text-primary inline-flex items-center gap-1 text-xs font-medium hover:underline" onClick={() => setMakingRouting(true)}>
+                    <Plus size={12} /> New routing
+                  </button>
+                )}
+              </div>
             </div>
             <SmartSelect
               id="bom-routing"
@@ -4618,31 +4743,66 @@ function BomFormWindow({
     </div>
   )
 
-  // A new routing for this style, made over the BOM; saved, it is picked here.
-  const routingWindow = makingRouting ? (
-    <RoutingFormDialog
-      open
-      layer="z-[60]"
-      preset={{ styleId }}
-      onClose={() => setMakingRouting(false)}
-      onSaved={() => {
-        setMakingRouting(false)
-        const before = new Set(styleRoutings.map((r) => r.id))
-        void api
-          .get<StyleRoutings>(`/masters/routings?forStyle=${styleId}&active=true`)
-          .then((r) => {
-            setStyleRoutings(r.data)
-            setFollows(r.follows ?? null)
-            const made = r.data.find((x) => !before.has(x.id))
-            if (made) {
-              routingTouched.current = true
-              setRoutingId(made.id)
-            }
-          })
-          .catch(() => setRoutingReload((n) => n + 1))
-      }}
-    />
-  ) : null
+  /** The style's routings again after one is made or changed over the BOM; a new one (made, copied, or a new version) is picked. */
+  const reloadRoutings = () => {
+    const before = new Set(styleRoutings.map((r) => r.id))
+    void api
+      .get<StyleRoutings>(`/masters/routings?forStyle=${styleId}&active=true`)
+      .then((r) => {
+        setStyleRoutings(r.data)
+        setFollows(r.follows ?? null)
+        const made = r.data.find((x) => !before.has(x.id))
+        if (made) {
+          routingTouched.current = true
+          setRoutingId(made.id)
+        }
+      })
+      .catch(() => setRoutingReload((n) => n + 1))
+  }
+  const openPickedRouting = async () => {
+    if (!pickedRouting) return
+    setOpeningRouting(true)
+    try {
+      const res = await api.get<{ data: Routing }>(`/masters/routings/${pickedRouting.id}`)
+      setRoutingOpen(pickedOwn ? { record: res.data, preset: null } : { record: null, preset: { styleId, from: res.data } })
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : `${pickedRouting.code} could not be opened.`)
+    } finally {
+      setOpeningRouting(false)
+    }
+  }
+
+  // A new routing for this style, made over the BOM; saved, it is picked here. The picked one, edited or customised, too.
+  const routingWindow = (
+    <>
+      {makingRouting && (
+        <RoutingFormDialog
+          open
+          layer="z-[60]"
+          preset={{ styleId }}
+          onClose={() => setMakingRouting(false)}
+          onSaved={() => {
+            setMakingRouting(false)
+            reloadRoutings()
+          }}
+        />
+      )}
+      {routingOpen && (
+        <RoutingFormDialog
+          open
+          layer="z-[60]"
+          record={routingOpen.record}
+          preset={routingOpen.preset}
+          onClose={() => setRoutingOpen(null)}
+          onSaved={(message) => {
+            setRoutingOpen(null)
+            flash(message)
+            reloadRoutings()
+          }}
+        />
+      )}
+    </>
+  )
 
   // ── Step 2: costing ────────────────────────────────────────
 
@@ -4860,6 +5020,248 @@ function BomFormWindow({
     )
   }
 
+  /** The route a Complete outsource is read against: the BOM's own, else the one picked to fill from. */
+  const outsourceRoute = routings.find((r) => r.id === (routingId || routingPick))
+  const outsourceCover = outsourceRoute?.steps?.length
+    ? completeOutsourceCover(
+        outsourceRoute.steps.map((st) => ({ ...st, kind: st.operation?.kind ?? null, name: st.operation?.name ?? 'Stage' })),
+      )
+    : null
+  const completeRow = jobWorkRows.find((r) => r.completeOutsource)
+
+  /**
+   * Complete outsource (30 Dec 2026, the owner): one row for the whole garment, one job worker and one rate for a
+   * piece, in place of the process rows — asked first, since it replaces them.
+   */
+  const makeCompleteOutsource = () => {
+    const others = jobWorkRows.filter((r) => !r.completeOutsource)
+    if (
+      others.length > 0 &&
+      !confirm(
+        `Complete outsource covers every process. Replace the ${others.length} job work row${others.length === 1 ? '' : 's'} with one Complete outsource row?`,
+      )
+    )
+      return
+    // One job worker for the whole: kept when the rows all named the same one.
+    const workers = [...new Set(others.map((r) => r.supplierId).filter(Boolean))]
+    const kept = workers.length === 1 ? others.find((r) => r.supplierId === workers[0]) : undefined
+    const row: EditCostRow = {
+      ...emptyCostRow('JOB_WORK'),
+      name: COMPLETE_OUTSOURCE,
+      completeOutsource: true,
+      supplierId: kept?.supplierId ?? '',
+      supplierName: kept?.supplierName,
+    }
+    setAddedKey(row.rowKey)
+    setCostRows((rows) => {
+      const rest = rows.filter((r) => r.kind !== 'JOB_WORK')
+      const firstOverhead = rest.findIndex((r) => r.kind === 'OVERHEAD')
+      return firstOverhead >= 0 ? [...rest.slice(0, firstOverhead), row, ...rest.slice(firstOverhead)] : [...rest, row]
+    })
+  }
+
+  const jobWorkActions =
+    !frozen && !completeRow ? (
+      <div className="flex flex-wrap items-center gap-2">
+        {outsourceCover && !outsourceCover.finalQc && <span className="text-xs font-medium text-accent">This route has no Final QC stage</span>}
+        <button
+          type="button"
+          className="btn-secondary"
+          title="One row for every production stage: one job worker, one rate for a piece. Final QC and Packing stay with us."
+          onClick={makeCompleteOutsource}
+        >
+          Complete outsource
+        </button>
+      </div>
+    ) : undefined
+
+  /**
+   * Job Work rows (30 Dec 2026, the owner): a process from Masters → Processes, a job worker who does job work for us
+   * — those whose rate card has the process first, all of them on asking or when none has — and the rate for one
+   * piece, which starts empty: "Use rate card" puts in the card's rate. A row typed before, with only a name, still
+   * shows as it was saved.
+   */
+  const jobWorkTable = () => (
+    <div className="overflow-x-auto rounded-lg border border-border bg-card">
+      <table className="sheet-table w-full min-w-[760px] table-fixed text-sm">
+        <colgroup>
+          <col />
+          <col className="w-72" />
+          <col className="w-40" />
+          <col className="w-28" />
+        </colgroup>
+        <thead className="bg-secondary/60">
+          <tr className="border-b border-border">
+            <th className={cn(th, 'pl-3 text-left')}>Process</th>
+            <th className={cn(th, 'text-left')}>Job worker</th>
+            <th className={cn(th, 'text-right')}>Rate / pc</th>
+            <th className={cn(th, 'pr-3 text-center')}>Actions</th>
+          </tr>
+        </thead>
+        <tbody data-grid data-grid-arrows>
+          {jobWorkRows.length === 0 && (
+            <tr>
+              <td colSpan={4} className="px-3 py-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs text-muted-foreground">
+                    {frozen
+                      ? 'No job work was entered before this BOM was approved.'
+                      : 'No job work yet. Add each process sent to a job worker, at its rate for one piece — or use Complete outsource.'}
+                  </p>
+                  {!frozen && (
+                    <button type="button" className="btn-secondary" onClick={() => addCostRow('JOB_WORK')}>
+                      <Plus size={15} />
+                      Add job work
+                    </button>
+                  )}
+                </div>
+              </td>
+            </tr>
+          )}
+          {jobWorkRows.map((row) => {
+            const op = row.operationId
+              ? processes.find((o) => o.id === row.operationId)
+              : processes.find((o) => o.name.toLowerCase() === row.name.trim().toLowerCase())
+            const doers = new Set(workerProcesses.filter((w) => op && w.operationId === op.id).map((w) => w.jobWorkerId))
+            const narrowed = !row.completeOutsource && doers.size > 0 && !allWorkersFor.has(row.rowKey)
+            const offered = narrowed ? jobWorkers.filter((w) => doers.has(w.id)) : jobWorkers
+            // The saved job worker stays shown, even when no longer in the list.
+            const saved =
+              row.supplierId && !offered.some((w) => w.id === row.supplierId)
+                ? { id: row.supplierId, name: jobWorkers.find((w) => w.id === row.supplierId)?.name ?? row.supplierName ?? 'The saved job worker' }
+                : null
+            const card = op && row.supplierId ? workerProcesses.find((w) => w.operationId === op.id && w.jobWorkerId === row.supplierId) : undefined
+            const cardRate =
+              card?.rate != null && (card.basis === 'PER_PIECE' || card.basis === 'PER_DOZEN')
+                ? round(card.basis === 'PER_DOZEN' ? card.rate / 12 : card.rate, 2)
+                : null
+            const what = row.completeOutsource ? COMPLETE_OUTSOURCE : row.name || 'this job work'
+            return (
+              <tr key={row.rowKey} className="border-b border-border/50 align-top" data-grid-row>
+                <td className="py-2 pl-3 pr-2">
+                  {row.completeOutsource ? (
+                    <div className={cn(readout, 'justify-start')}>
+                      <span className="text-sm font-semibold text-foreground">{COMPLETE_OUTSOURCE}</span>
+                    </div>
+                  ) : (
+                    <SmartSelect
+                      className={field}
+                      value={op?.id ?? (row.name.trim() ? '__typed' : '')}
+                      disabled={frozen}
+                      autoFocus={row.rowKey === addedKey}
+                      aria-label="Job work process"
+                      createNoun="process"
+                      onCreate={!frozen && can('masters', 'create') ? (typed) => setAddingProcess({ rowKey: row.rowKey, typed }) : undefined}
+                      onChange={(e) => {
+                        const o = processes.find((x) => x.id === e.target.value)
+                        if (o) setCostRow(row.rowKey, { operationId: o.id, name: o.name, departmentId: o.departmentId ?? '' })
+                      }}
+                    >
+                      <option value="">Pick the process…</option>
+                      {!op && row.name.trim() && (
+                        <option value="__typed">{row.name} ({row.operationId ? 'switched off in Routing Masters' : 'not in Routing Masters'})</option>
+                      )}
+                      {processes.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.name}
+                        </option>
+                      ))}
+                    </SmartSelect>
+                  )}
+                </td>
+                <td className="px-2 py-2">
+                  <SmartSelect
+                    className={field}
+                    value={row.supplierId}
+                    disabled={frozen}
+                    autoFocus={row.completeOutsource && row.rowKey === addedKey}
+                    aria-label={`Job worker for ${what}`}
+                    createNoun="job worker"
+                    onCreate={!frozen && can('masters', 'create') ? (typed) => setAddingWorker({ rowKey: row.rowKey, typed }) : undefined}
+                    onChange={(e) => {
+                      if (e.target.value === '__all') setAllWorkersFor((keys) => new Set(keys).add(row.rowKey))
+                      else setCostRow(row.rowKey, { supplierId: e.target.value, supplierName: undefined })
+                    }}
+                  >
+                    <option value="">Not chosen yet</option>
+                    {saved && <option value={saved.id}>{saved.name}</option>}
+                    {offered.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                    {narrowed && <option value="__all">Show all job workers…</option>}
+                  </SmartSelect>
+                  {!frozen && jobWorkers.length === 0 ? (
+                    <p className="mt-0.5 text-[11px] leading-4 text-accent">
+                      No supplier is marked Job worker yet.{' '}
+                      {can('masters', 'create') ? (
+                        <button type="button" className="font-medium text-primary hover:underline" onClick={() => setAddingWorker({ rowKey: row.rowKey, typed: '' })}>
+                          Add a job worker
+                        </button>
+                      ) : (
+                        'Tick Job worker on a supplier in Masters → Suppliers.'
+                      )}
+                    </p>
+                  ) : (
+                    !frozen &&
+                    !row.completeOutsource &&
+                    op &&
+                    doers.size === 0 && (
+                      <p className="mt-0.5 text-[11px] leading-4 text-accent">No rate card names a job worker for {op.name}: all job workers shown.</p>
+                    )
+                  )}
+                </td>
+                <td className="px-2 py-2">
+                  <div className="relative">
+                    <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-muted-foreground">₹</span>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      inputMode="decimal"
+                      className={cn(field, 'pl-7 text-right tabular-nums')}
+                      value={row.value}
+                      disabled={frozen}
+                      aria-label={`${what} rate for one piece`}
+                      onChange={(e) => setCostRow(row.rowKey, { value: e.target.value })}
+                    />
+                  </div>
+                  {!frozen && cardRate !== null && Number(row.value) !== cardRate && (
+                    <div className="mt-0.5 text-right text-[11px] leading-4">
+                      <button
+                        type="button"
+                        className="font-medium text-primary hover:underline"
+                        title={card?.basis === 'PER_DOZEN' ? `The rate card says ${formatRupees(card.rate ?? 0)} a dozen` : 'The rate on the job worker’s rate card'}
+                        onClick={() => setCostRow(row.rowKey, { value: String(cardRate) })}
+                      >
+                        Use rate card {formatRupees(cardRate)}
+                      </button>
+                    </div>
+                  )}
+                </td>
+                <td className="py-2 pl-2 pr-3">
+                  {rowButtons(row.completeOutsource ? null : () => addCostRow('JOB_WORK', row.rowKey), () => removeCostRow(row.rowKey), 'job work row')}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+        {jobWorkRows.length > 0 && (
+          <tfoot>
+            <tr className="bg-primary/5">
+              <td colSpan={2} className="py-3 pl-3 pr-2 text-right text-sm font-medium text-primary">
+                Job work per piece
+              </td>
+              <td className="bom-figure whitespace-nowrap py-3 pl-2 pr-5 text-right text-base font-bold text-primary">{formatRupees(jobWorkCost)}</td>
+              <td />
+            </tr>
+          </tfoot>
+        )}
+      </table>
+    </div>
+  )
+
   const selectedRouting = routings.find((r) => r.id === routingPick)
   const fillAction =
     !frozen && routings.length > 0 ? (
@@ -4891,9 +5293,31 @@ function BomFormWindow({
         {costTable('LABOUR')}
       </Section>
 
-      <Section icon={Truck} title="Job Work">
-        {hint('Processes sent to an outside unit — kaj button, embroidery, washing — at the job worker’s rate for one piece.')}
-        {costTable('JOB_WORK')}
+      <Section icon={Truck} title="Job Work" actions={jobWorkActions}>
+        {hint(
+          'Processes sent to a job worker — kaj button, embroidery, washing — each at the job worker’s rate for one piece. Or Complete outsource: every production stage goes out; our Final QC and Packing stay with us.',
+        )}
+        {jobWorkTable()}
+        {completeRow && (
+          <div className="mt-2 space-y-0.5 rounded-lg border border-border bg-secondary/30 px-3 py-2 text-xs text-muted-foreground" data-outsource-cover>
+            {outsourceCover ? (
+              <>
+                <p>
+                  <span className="font-semibold text-foreground">Goes out:</span>{' '}
+                  {outsourceCover.outside.map((st) => st.name).join(', ') || 'no production stage on this route'}
+                </p>
+                <p>
+                  <span className="font-semibold text-foreground">Stays with us:</span> {outsourceCover.ours.map((st) => st.name).join(', ') || '—'}
+                </p>
+                {!outsourceCover.finalQc && (
+                  <p className="font-medium text-accent">This route has no Final QC stage. Add one after the last production stage, so the garments are checked at our unit before Packing.</p>
+                )}
+              </>
+            ) : (
+              <p>Pick the BOM&rsquo;s route on the first step to see which stages go out. Final QC and Packing stay with us.</p>
+            )}
+          </div>
+        )}
       </Section>
 
       <Section icon={Factory} title="Overheads">
@@ -5481,7 +5905,7 @@ function BomFormWindow({
         processLabels={Object.fromEntries(departments.map(d => [d.id, d.name]))}
         lines={lines.filter(l => l.componentItemId).map(l => ({ componentItemId: l.componentItemId, departmentId: l.departmentId || null,
           component: l.carried.component, qtyPerUnit: Number(l.qtyPerUnit) || 0, wastagePercent: l.carried.wastagePercent,
-          unitCost: l.unitCost.trim() !== '' ? Number(l.unitCost) : itemsById.get(l.componentItemId)?.standardRate == null ? null : Number(itemsById.get(l.componentItemId)?.standardRate), sizes: l.carried.sizes }))} />}
+          unitCost: l.unitCost.trim() !== '' ? Number(l.unitCost) : null, sizes: l.carried.sizes }))} />}
       {step === 1 && materialsStep}
       {step === 2 && costingStep}
       {step === 3 && pricingStep}
@@ -5622,6 +6046,31 @@ function BomFormWindow({
           columns={3}
         />
       )}
+      {/* A job worker added from a job work row (30 Dec 2026, the owner): the supplier form of Masters → Suppliers,
+          over the BOM, with Job worker ticked. Saved, it joins the list and is picked on that row. */}
+      {addingWorker && (
+        <MasterFormDialog<JobWorkerOption & { isJobWorker?: boolean } & Record<string, unknown>>
+          open
+          stacked
+          onClose={() => setAddingWorker(null)}
+          onSaved={() => {}}
+          onCreated={(row) => {
+            if (!row.isJobWorker) {
+              flash(`${row.name} was added as a supplier, not a job worker. Tick Job worker on it to pick it here.`)
+              return
+            }
+            setJobWorkers((list) => [...list.filter((w) => w.id !== row.id), { id: row.id, code: row.code, name: row.name }].sort((a, b) => a.name.localeCompare(b.name)))
+            setCostRow(addingWorker.rowKey, { supplierId: row.id, supplierName: row.name })
+            setAllWorkersFor((keys) => new Set(keys).add(addingWorker.rowKey))
+          }}
+          resource="suppliers"
+          fields={supplierFormFields}
+          initialValues={{ ...(addingWorker.typed.trim() ? { name: addingWorker.typed.trim() } : {}), isJobWorker: true, category: 'SERVICE', isActive: true }}
+          title="Job worker"
+          columns={4}
+          wide
+        />
+      )}
       {addingProcess && (
         <MasterFormDialog<ProcessOption & Record<string, unknown>>
           open
@@ -5630,7 +6079,13 @@ function BomFormWindow({
           onSaved={() => {}}
           onCreated={(row) => {
             setProcesses((list) => [...list.filter((o) => o.id !== row.id), row])
-            setCostRow(addingProcess.rowKey, { name: row.name, ...(row.departmentId ? { departmentId: row.departmentId } : {}) })
+            const target = costRows.find((r) => r.rowKey === addingProcess.rowKey)
+            setCostRow(addingProcess.rowKey, {
+              name: row.name,
+              ...(row.departmentId ? { departmentId: row.departmentId } : {}),
+              // A job work row names its process by id (30 Dec 2026).
+              ...(target?.kind === 'JOB_WORK' ? { operationId: row.id } : {}),
+            })
           }}
           resource="operations"
           fields={processFormFields}

@@ -72,7 +72,7 @@ export async function search(raw: string): Promise<Hit[]> {
   const tidy = normaliseGarmentCode(q)
   const readable = /^[A-Z0-9]{1,8}-[A-Z0-9-]{3,}$/.test(tidy) ? tidy : ''
 
-  const [garments, sos, mos, challans, lists, cartonHits, receipts, customers, styles, items, packages, bundles, lays, buyers] = await Promise.all([
+  const [garments, sos, mos, challans, lists, cartonHits, receipts, customers, styles, items, packages, bundles, lays, buyers, jwChallans, jwReceipts] = await Promise.all([
     readable || /^\d{3,}$/.test(digits)
       ? prisma.garment.findMany({
           where: readable ? { code: { startsWith: readable } } : { code: { endsWith: digits } },
@@ -166,6 +166,30 @@ export async function search(raw: string): Promise<Hit[]> {
           take: 5,
         })
       : [],
+    // A Job Work Out challan, or a receipt against one, by its number (job work Parts 3–4): it opens
+    // the order it was made for, whose Job Work tab holds it. One made for no order has no story here.
+    q.length >= 3
+      ? prisma.jobWorkChallan.findMany({
+          where: { challanNumber: like, OR: [{ moId: { not: null } }, { soId: { not: null } }] },
+          select: { challanNumber: true, status: true, moId: true, soId: true, process: true, jobWorker: { select: { name: true } }, mo: { select: { moNumber: true } }, so: { select: { soNumber: true } } },
+          orderBy: { challanNumber: 'desc' },
+          take: 5,
+        })
+      : [],
+    q.length >= 3
+      ? prisma.jobWorkReturn.findMany({
+          where: { OR: [{ returnNumber: like }, { receiveNumber: like }], challan: { OR: [{ moId: { not: null } }, { soId: { not: null } }] } },
+          select: {
+            returnNumber: true,
+            receiveNumber: true,
+            cancelledAt: true,
+            _count: { select: { pieces: true } },
+            challan: { select: { challanNumber: true, moId: true, soId: true, jobWorker: { select: { name: true } }, mo: { select: { moNumber: true } }, so: { select: { soNumber: true } } } },
+          },
+          orderBy: { returnNumber: 'desc' },
+          take: 5,
+        })
+      : [],
   ])
 
   return [
@@ -191,6 +215,31 @@ export async function search(raw: string): Promise<Hit[]> {
       sub: [m.openingRef ? `old ref ${m.openingRef}` : null, m.so?.customer.name ?? 'For stock', ...m.lines.map((l) => `${l.style.code} ${l.color}`)].filter(Boolean).join(' · '),
     })),
     ...receipts.map((r) => ({ kind: 'MO' as const, id: r.moId!, title: r.fgrNumber, sub: `Finished goods in for ${r.mo?.moNumber ?? 'an order'}` })),
+    ...jwChallans.map((c) => ({
+      kind: c.moId ? ('MO' as const) : ('SO' as const),
+      id: (c.moId ?? c.soId)!,
+      title: c.challanNumber,
+      sub: [`Job Work Out to ${c.jobWorker.name}`, c.process, `on ${c.mo?.moNumber ?? c.so?.soNumber ?? ''}`, c.status === 'CANCELLED' ? 'cancelled' : null].filter(Boolean).join(' · '),
+    })),
+    // One receive makes one receipt per challan it settles, all under one receive number: each shows once.
+    ...jwReceipts
+      .filter((r, i, all) => !r.receiveNumber || !r.receiveNumber.toLowerCase().includes(q.toLowerCase()) || all.findIndex((x) => x.receiveNumber === r.receiveNumber) === i)
+      .map((r) => {
+        const byReceive = !!r.receiveNumber && r.receiveNumber.toLowerCase().includes(q.toLowerCase()) && !r.returnNumber.toLowerCase().includes(q.toLowerCase())
+        return {
+          kind: r.challan.moId ? ('MO' as const) : ('SO' as const),
+          id: (r.challan.moId ?? r.challan.soId)!,
+          title: byReceive ? r.receiveNumber! : r.returnNumber,
+          sub: [
+            `${r._count.pieces > 0 ? 'Garments back' : 'Back'} from ${r.challan.jobWorker.name}`,
+            `against ${r.challan.challanNumber}`,
+            `on ${r.challan.mo?.moNumber ?? r.challan.so?.soNumber ?? ''}`,
+            r.cancelledAt ? 'cancelled' : null,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+        }
+      }),
     ...customers.map((c) => ({ kind: 'CUSTOMER' as const, id: c.id, title: c.name, sub: [c.code, c.billingCity].filter(Boolean).join(' · ') })),
     ...styles.map((s) => ({ kind: 'STYLE' as const, id: s.id, title: s.code, sub: s.name })),
     ...items.map((i) => ({

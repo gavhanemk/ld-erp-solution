@@ -30,6 +30,10 @@ interface Line {
   damagedReason: string | null
   damagedPaidBy: 'SUPPLIER' | 'CONTRACTOR' | 'VENDOR' | 'US' | null
   inspectionStatus: 'TO_INSPECT' | 'INSPECTED' | 'NOT_REQUIRED'
+  /** Counted in a pack (job work Part 4): 2 box of 20. Absent on older receipts and in the item's own unit. */
+  pack?: { symbol: string; factor: number; count: number } | null
+  /** Their challan said more than was counted: why (Part 4). */
+  shortReason?: string | null
 }
 
 /**
@@ -139,8 +143,18 @@ export function JobWorkReceiveDocument({
               </div>
             </>
           ),
-          received: <span style={NUM}>{cell(l.received)}</span>,
-          theirs: <span style={NUM}>{l.theirs == null ? <Dash /> : `${qty(l.theirs)}`}</span>,
+          received: (
+            <span style={NUM}>
+              {l.pack && l.received > 0 ? `${qty(l.pack.count)} ${l.pack.symbol}` : cell(l.received)}
+              {l.pack && l.received > 0 && <div style={{ fontSize: '8.5px' }}>= {cell(l.received)}</div>}
+            </span>
+          ),
+          theirs: (
+            <span style={NUM}>
+              {l.theirs == null ? <Dash /> : `${qty(l.theirs)}`}
+              {l.theirs != null && l.shortReason && <div style={{ fontSize: '8.5px' }}>Short · {l.shortReason}</div>}
+            </span>
+          ),
           loss: (
             <span style={NUM}>
               {cell(l.processLoss)}

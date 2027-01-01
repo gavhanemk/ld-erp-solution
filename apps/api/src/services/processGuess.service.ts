@@ -1,3 +1,6 @@
+import type { Prisma, PrismaClient } from '@prisma/client'
+
+type Db = PrismaClient | Prisma.TransactionClient
 /*
  * Which process a material is for when its BOM line names no department (moved out of the production routes, 29 Dec
  * 2026, so the order's plan, the stage check and the Materials screen all use the one rule): the process of the BOM
@@ -27,3 +30,32 @@ export function guessProcess(
 
 /** An item's category in words, as the plan writes it: "Trims › Buttons". */
 export const categoryWords = (c: { name: string; parent?: { name: string } | null } | null | undefined) => [c?.parent?.name, c?.name].filter(Boolean).join(' › ')
+
+/**
+ * The processes a material on an order can be for (the Materials tab's Process list): its stages' own once loaded,
+ * else its routing's first, then every other process. QC processes use no material and are left out.
+ */
+export async function processesForMo(db: Db, moId: string): Promise<ProcessOption[]> {
+  const sel = { id: true, name: true, kind: true, department: { select: { id: true, name: true } } } as const
+  const mo = await db.manufacturingOrder.findUnique({
+    where: { id: moId },
+    select: {
+      routingId: true,
+      steps: { orderBy: { sequence: 'asc' }, select: { operation: { select: sel } } },
+      lines: { select: { styleId: true } },
+    },
+  })
+  const workSteps = (ops: Array<{ id: string; name: string; kind: string; department: { id: string; name: string } }>) =>
+    [...new Map(ops.filter((o) => o.kind !== 'QC').map((o) => [o.id, o])).values()]
+  if (mo?.steps.length) return workSteps(mo.steps.map((s) => s.operation))
+  const styleIds = [...new Set((mo?.lines ?? []).map((l) => l.styleId).filter((x): x is string => !!x))]
+  const routing = await db.routing.findFirst({
+    where: { isActive: true, OR: [...(mo?.routingId ? [{ id: mo.routingId }] : []), ...(styleIds.length ? [{ styleId: { in: styleIds } }] : [])] },
+    orderBy: { version: 'desc' },
+    select: { steps: { orderBy: { sequence: 'asc' }, select: { operation: { select: sel } } } },
+  })
+  const all = await db.operation.findMany({ where: { isActive: true }, select: sel, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] })
+  // The routing's steps first, then any other process, should a material be for one off the route.
+  const first = workSteps((routing?.steps ?? []).map((s) => s.operation))
+  return workSteps([...first, ...all])
+}

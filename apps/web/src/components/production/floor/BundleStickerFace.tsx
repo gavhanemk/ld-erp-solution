@@ -43,7 +43,7 @@ export interface StickerPayload {
     children?: Array<{ code: string }>
     moLine: { color: string; style: { code: string; name: string } }
     /** isOpening: an opening cut record — the pieces were put on the floor as opening stock, not cut in a lay. */
-    cuttingOrder: { cutOrderNumber: string; cutDate: string; lotNo: string | null; isOpening?: boolean }
+    cuttingOrder: { cutOrderNumber: string; cutDate: string; lotNo: string | null; isOpening?: boolean; madeOutside?: boolean }
     /** The batch or bundle reference an opening row came with. */
     oldRef?: string | null
     /** Its plies across the lay, and the rolls they came from, on a lay recorded roll by roll (docs/16 R13). */
@@ -137,7 +137,7 @@ export function StickerFace({ b, data, layout }: { b: StickerPayload['bundles'][
         {data.mo.moNumber}
         {data.mo.openingRef ? ` · ${data.mo.openingRef}` : ''} ·{' '}
         {/* Opening stock was put on the floor, not cut in a lay: "Opening" and its date. */}
-        {b.cuttingOrder.isOpening ? `Opening ${day(b.cuttingOrder.cutDate)}` : `${b.cuttingOrder.cutOrderNumber.split('-').pop()} ${day(b.cuttingOrder.cutDate)}`}
+        {b.cuttingOrder.madeOutside ? `Job work ${day(b.cuttingOrder.cutDate)}` : b.cuttingOrder.isOpening ? `Opening ${day(b.cuttingOrder.cutDate)}` : `${b.cuttingOrder.cutOrderNumber.split('-').pop()} ${day(b.cuttingOrder.cutDate)}`}
         {moCustomer(data.mo) ? ` · ${moCustomer(data.mo)}` : ''}
       </div>
       {/* The fabric lot on its own line, always in full (26 Dec 2026, the owner: it was cut off). */}

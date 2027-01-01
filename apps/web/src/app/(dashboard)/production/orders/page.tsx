@@ -31,6 +31,7 @@ import { FLOOR_NOTE, MO_STAGE, moStage } from '@/components/production/status'
 import { PROGRESS } from '@/components/production/floor/types'
 import { ManufacturingOrderDialog } from '@/components/production/ManufacturingOrderDialog'
 import { ManufacturingOrderDetailDialog } from '@/components/production/ManufacturingOrderDetailDialog'
+import type { MoTab } from '@/components/production/MoFlowStrip'
 import { MoDetailsDialog } from '@/components/production/MoDetailsDialog'
 import { MoCostSheetDialog } from '@/components/production/MoCostSheetDialog'
 import { BrandTag } from '@/components/sales/brand'
@@ -240,8 +241,10 @@ export default function ManufacturingOrdersPage() {
   const [brands, setBrands] = useState<Array<{ id: string; name: string }>>([])
   const [page, setPage] = useState(1)
 
-  const [form, setForm] = useState<{ open: boolean; soId: string | null; moId: string | null }>({ open: false, soId: null, moId: null })
+  const [form, setForm] = useState<{ open: boolean; soId: string | null; moId: string | null; jobWork?: boolean }>({ open: false, soId: null, moId: null })
   const [viewId, setViewId] = useState<string | null>(null)
+  /** The tab the order's window opens on: Job work, from a sales order's Job Work Out (?tab=jobwork). */
+  const [viewTab, setViewTab] = useState<MoTab | null>(null)
   /** The MO whose cost sheet is open: BOM against actual. */
   const [costing, setCosting] = useState<MoRow | null>(null)
   /** The order whose details window is open: plan fixed, cutting not complete. */
@@ -263,8 +266,10 @@ export default function ManufacturingOrdersPage() {
     const make = params.get('make')
     const openId = params.get('open')
     const at = params.get('stage')
-    if (make && can('production', 'create')) setForm({ open: true, soId: make, moId: null })
+    const jobWork = params.get('jobWork') === '1'
+    if (make && can('production', 'create')) setForm({ open: true, soId: make, moId: null, jobWork })
     if (openId) setViewId(openId)
+    if (openId && params.get('tab') === 'jobwork') setViewTab('jobwork')
     if (at && MO_STAGE[at]) setStage(at)
   }, [])
 
@@ -541,7 +546,7 @@ export default function ManufacturingOrdersPage() {
             >
               <option value="">All types</option>
               <option value="own">Own order</option>
-              <option value="job-work">Job work</option>
+              <option value="job-work">Customer&apos;s material</option>
             </SmartSelect>
             <SmartSelect className="form-input h-8 min-w-0 px-1.5 py-0 text-[11px] sm:w-44 sm:px-3 sm:text-xs" value={stage} onChange={(e) => setStage(e.target.value)} aria-label="Filter by status">
               <option value="">{openOnly ? 'Open and cancelled' : 'All statuses'}</option>
@@ -793,12 +798,15 @@ export default function ManufacturingOrdersPage() {
         open={form.open}
         soId={form.soId}
         moId={form.moId}
+        jobWork={form.jobWork}
         onClose={() => setForm({ open: false, soId: null, moId: null })}
         onSaved={(msg, id) => {
           setMessage(msg)
           setError(null)
           void load()
           setSavedNote(msg)
+          // Made from a sales order's Job Work Out: the new order opens on its Job work tab.
+          setViewTab(form.jobWork ? 'jobwork' : null)
           setViewId(id)
         }}
       />
@@ -806,8 +814,10 @@ export default function ManufacturingOrdersPage() {
       <ManufacturingOrderDetailDialog
         moId={viewId}
         notice={savedNote}
+        openOn={viewTab}
         onClose={() => {
           setViewId(null)
+          setViewTab(null)
           setSavedNote(null)
         }}
         onEdit={(id) => {

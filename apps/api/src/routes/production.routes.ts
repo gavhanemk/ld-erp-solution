@@ -5,10 +5,11 @@ import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { assertOneBrand } from '../lib/brandRules'
-import { isAdmin, requireAnyPermission, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { isAdmin, maySeeCosts, requireAnyPermission, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { moCostSheet } from '../services/moCostSheet.service'
-import { assertNotSavedAlready, createOnce, requestIdOf } from '../lib/onceFor'
+import { assertNotSavedAlready, createOnce, onceFor, requestIdOf } from '../lib/onceFor'
 import { dryRun } from '../lib/dryRun'
+import { lockRowNoKey } from '../lib/lockRow'
 import { PREVIEW_NUMBER } from '@ld-erp/shared'
 import { approveExtra, listExtras, raiseExtra, rejectExtra, withdrawExtra } from '../services/materialExtra.service'
 import { writeAuditLog } from '../lib/audit'
@@ -23,6 +24,35 @@ import { attachLateBoms, findBom, findDraftBom, materialPlan, MO_STAGES, moStage
 import { garmentTemplate } from '../services/openingStock.service'
 import { breakupOf, cancelCutting, createCutting, cuttingPrep, cuttingSchema, cutterIssueDetailsSchema, piecesBeingSaved, stillWithCutter, updateCutterIssue } from '../services/cutting.service'
 import { applyRouting, routingProblem, stylesOfMo } from '../services/route.service'
+import { applyMakePlan, assertHowMadeOpen, assertJobWorkers, bomJobWorkPlan, howMadeBlock, moJobWorkPlan, readAgainstRoute, setOutsideProcesses } from '../services/moHowMade.service'
+import { moJobWork } from '../services/moJobWork.service'
+import {
+  checkSendSticker,
+  checkSendStickerSchema,
+  checkSendStickersInOrder,
+  checkSendStickersSchema,
+  claimSendList,
+  jobWorkOutPlan,
+  jobWorkOutSent,
+  outsideKey,
+  outsideMaterials,
+  outsideSent,
+  previewJobWorkOut,
+  readSendList,
+  recordSendList,
+  requestJobWorkOut,
+  requestJobWorkOutSchema,
+  saveSendList,
+  sendJobWorkOut,
+  sendJobWorkOutSchema,
+  sendListState,
+  sentKey,
+} from '../services/moJobWorkOut.service'
+import { bomLabourPerPiece, routeForBom, routeForMo, routeForStyles, type RoutePreview } from '../services/moRoutePreview.service'
+import { garmentsBackPlan, inspectGarments, inspectGarmentsSchema, receiveGarments, receiveGarmentsSchema } from '../services/moGarmentsBack.service'
+import { lossReasonsFor } from '../services/jobWork/lossReasons'
+import { orderSettleView, settleOrder, settleSchema } from '../services/jobWork/moSettle.service'
+import { moCustomerMaterial } from '../services/jobWork/moCustomerMaterial.service'
 import floorRoutes from './productionFloor.routes'
 import washLotRoutes from './washLots.routes'
 import paperCardRoutes from './paperCards.routes'
@@ -34,7 +64,7 @@ import { assertNoRollsOnFloor } from '../services/sticker/custody.service'
 import { assertNoMaterialPending } from '../services/materialReady.service'
 import { changeMaterialProcess, changeProcessSchema, processChangePreview } from '../services/materialProcess.service'
 import { markNotNeeded, notNeededSchema, undoNotNeeded } from '../services/materialNotNeeded.service'
-import { guessProcess, type ProcessOption } from '../services/processGuess.service'
+import { guessProcess, processesForMo, type ProcessOption } from '../services/processGuess.service'
 import { binMo, binnedMos, deleteMoForGood, restoreMo, undoCancelMo } from '../services/moBin.service'
 import { applyTagRule, ownBrandOrder } from '../services/garment.service'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
@@ -103,6 +133,8 @@ const moLineSchema = z.object({
 
 /** What a direct order is made for: stock, samples, or a customer whose order is not raised (yet). */
 const directPurpose = z.enum(['STOCK', 'SAMPLE', 'CUSTOMER'])
+/** Whose material (31 Dec 2026, the owner): the customer's, ours, or mixed. */
+const materialSourceIn = z.enum(['CUSTOMER', 'OURS', 'MIXED']).optional().nullable()
 
 const moFields = {
   plannedStartDate: z.coerce.date().optional().nullable(),
@@ -112,8 +144,67 @@ const moFields = {
   routingId: z.string().optional().nullable(),
   /** A customer's brand the garments are made under (Masters → Outside Brands); none clears it, left out keeps it. */
   outsideBrandId: z.string().min(1).optional().nullable(),
+  /**
+   * How it's made (job work design Part 2, 30 Dec 2026): our factory, some processes outside, or a complete
+   * outsource. Left out keeps what the order has (an order made before it has none: read from its stages).
+   */
+  makeMode: z.enum(['IN_HOUSE', 'SOME_OUTSIDE', 'COMPLETE_OUTSOURCE']).optional(),
+  /** Complete outsource: the job worker it goes to, and the ₹ per piece agreed for the whole garment. */
+  outsourceJobWorkerId: z.string().min(1).optional().nullable(),
+  outsourceRate: z.number().min(0).max(100_000).optional().nullable(),
+  /**
+   * Some processes outside (31 Dec 2026): the processes this order sends out, each with its job worker and ₹ per
+   * piece, filled from the BOM. Left out keeps what the order has; a rate left out keeps the order's or the BOM's.
+   */
+  outsideProcesses: z
+    .array(
+      z.object({
+        operationId: z.string().min(1),
+        jobWorkerId: z.string().min(1).optional().nullable(),
+        rate: z.number().min(0).max(100_000).optional().nullable(),
+      }),
+    )
+    .max(60)
+    .optional(),
   lines: z.array(moLineSchema).min(1, 'Put at least one line on it'),
 }
+
+/**
+ * How it's made, as it is written on the order; nothing when it was left out. The job worker is checked only when
+ * newly picked, so an order whose job worker was since switched off still saves its other changes. The rate left
+ * out (the form of someone who may not see costs) keeps the order's, or on a new order takes the BOM's (below).
+ */
+async function howMadeData(
+  tx: Prisma.TransactionClient,
+  data: { makeMode?: 'IN_HOUSE' | 'SOME_OUTSIDE' | 'COMPLETE_OUTSOURCE'; outsourceJobWorkerId?: string | null; outsourceRate?: number | null },
+  had?: { makeMode: string | null; outsourceJobWorkerId: string | null; outsourceRate: Prisma.Decimal | null },
+): Promise<{ makeMode?: 'IN_HOUSE' | 'SOME_OUTSIDE' | 'COMPLETE_OUTSOURCE'; outsourceJobWorkerId?: string | null; outsourceRate?: number | null }> {
+  if (!data.makeMode) return {}
+  const complete = data.makeMode === 'COMPLETE_OUTSOURCE'
+  const outsourceJobWorkerId = complete ? (data.outsourceJobWorkerId ?? null) : null
+  if (outsourceJobWorkerId !== (had?.outsourceJobWorkerId ?? null)) await assertJobWorkers(tx, [outsourceJobWorkerId])
+  if (!complete) return { makeMode: data.makeMode, outsourceJobWorkerId, outsourceRate: null }
+  if (data.outsourceRate !== undefined) return { makeMode: data.makeMode, outsourceJobWorkerId, outsourceRate: data.outsourceRate }
+  return { makeMode: data.makeMode, outsourceJobWorkerId, ...(had?.makeMode === 'COMPLETE_OUTSOURCE' && had.outsourceRate != null ? { outsourceRate: Number(had.outsourceRate) } : {}) }
+}
+
+/** A complete outsource saved without a rate by someone who may not see it: the BOM's, when the BOM has one. */
+async function bomRateIfLeftOut(tx: Prisma.TransactionClient, moId: string, howMade: Awaited<ReturnType<typeof howMadeData>>) {
+  if (howMade.makeMode !== 'COMPLETE_OUTSOURCE' || 'outsourceRate' in howMade) return
+  const plan = await moJobWorkPlan(tx, moId)
+  const rate = plan.bom?.mode === 'COMPLETE_OUTSOURCE' ? plan.bom.rate : null
+  if (rate != null) await tx.manufacturingOrder.update({ where: { id: moId }, data: { outsourceRate: rate } })
+}
+
+/** Job work rates are costs: shown only to those who may see costs, as a BOM's costing is (masters.costing). */
+const planForViewer = <T extends { rate: number | null; rows: Array<{ rate: number | null }>; pair?: { rate: number | null } }>(req: AuthRequest, plan: T): T =>
+  maySeeCosts(req.user)
+    ? plan
+    : { ...plan, rate: null, rows: plan.rows.map((r) => ({ ...r, rate: null })), ...(plan.pair ? { pair: { ...plan.pair, rate: null } } : {}) }
+
+/** A route's stage rates are costs too: blank for those who may not see them. */
+const routeForViewer = (req: AuthRequest, route: RoutePreview): RoutePreview =>
+  maySeeCosts(req.user) ? route : { ...route, stages: route.stages.map((s) => ({ ...s, ratePerPiece: null, jobWorkRate: null })) }
 
 type MoLineInput = z.infer<typeof moLineSchema>
 
@@ -136,12 +227,14 @@ const moBodySchema = z
     customerId: z.string().min(1).optional().nullable(),
     /** A direct order for a customer, made from the customer's own material. */
     isJobWork: z.boolean().optional(),
+    /** A direct order for a customer: whose material (31 Dec 2026). Sets isJobWork; left out, kept. */
+    materialSource: materialSourceIn,
   })
   .superRefine(checkMo)
 
 /** Only an order made for a customer can be made from the customer's material. */
-function checkJobWork(d: { soId?: string | null; purpose?: string; isJobWork?: boolean }, ctx: z.RefinementCtx) {
-  if (!d.soId && d.isJobWork && d.purpose !== 'CUSTOMER') {
+function checkJobWork(d: { soId?: string | null; purpose?: string; isJobWork?: boolean; materialSource?: string | null }, ctx: z.RefinementCtx) {
+  if (!d.soId && (d.isJobWork || (d.materialSource && d.materialSource !== 'OURS')) && d.purpose !== 'CUSTOMER') {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['isJobWork'], message: "Only an order made for a customer can be made from the customer's material" })
   }
 }
@@ -161,6 +254,8 @@ export const createMoSchema = z
      * Raised from a sales order, it is the order's and this is ignored.
      */
     isJobWork: z.boolean().optional(),
+    /** A direct order for a customer: whose material (31 Dec 2026). Raised from a sales order, the order's. */
+    materialSource: materialSourceIn,
     /** Release to the floor on saving, rather than keep it as a draft. */
     release: z.boolean().optional(),
   })
@@ -434,9 +529,23 @@ export const moInclude = {
     orderBy: { createdAt: 'asc' },
   },
   routing: { select: { id: true, code: true, name: true, version: true } },
+  // Complete outsource: who it goes to (job work design Part 2).
+  outsourceJobWorker: { select: { id: true, code: true, name: true } },
   steps: {
     orderBy: { sequence: 'asc' },
-    select: { id: true, sequence: true, name: true, kind: true, execution: true, isQcStep: true, skippedAt: true, department: { select: { name: true } } },
+    select: {
+      id: true,
+      sequence: true,
+      name: true,
+      kind: true,
+      operationId: true,
+      execution: true,
+      isQcStep: true,
+      skippedAt: true,
+      ratePerPiece: true,
+      jobWorker: { select: { id: true, name: true } },
+      department: { select: { name: true } },
+    },
   },
   heldBy: { select: { name: true } },
   createdBy: { select: { id: true, name: true } },
@@ -641,13 +750,15 @@ export async function moListBlocks(
   const [issuedTo, cutOn, packedOn] = ids.length
     ? await Promise.all([
         db.materialRequisition.findMany({ where: { moId: { in: ids }, lines: { some: { issuedQty: { gt: 0 } } } }, select: { moId: true }, distinct: ['moId'] }),
-        db.cuttingOrder.findMany({ where: { moId: { in: ids }, status: { not: 'CANCELLED' } }, select: { moId: true, isOpening: true }, distinct: ['moId', 'isOpening'] }),
+        db.cuttingOrder.findMany({ where: { moId: { in: ids }, status: { not: 'CANCELLED' } }, select: { moId: true, isOpening: true, madeOutside: true }, distinct: ['moId', 'isOpening', 'madeOutside'] }),
         db.manufacturingOrder.findMany({ where: { id: { in: ids }, fgReceipts: { some: { cancelledAt: null } } }, select: { id: true } }),
       ])
     : [[], [], []]
   const issued = new Set(issuedTo.map((m) => m.moId))
   const cut = new Set(cutOn.filter((c) => !c.isOpening).map((c) => c.moId))
-  const opened = new Set(cutOn.filter((c) => c.isOpening).map((c) => c.moId))
+  const opened = new Set(cutOn.filter((c) => c.isOpening && !c.madeOutside).map((c) => c.moId))
+  // Garments a job worker made, on the floor after Incoming QC (job work Part 4).
+  const outside = new Set(cutOn.filter((c) => c.madeOutside).map((c) => c.moId))
   const packed = new Set(packedOn.map((m) => m.id))
   return new Map(
     orders.map((mo) => [
@@ -662,9 +773,11 @@ export async function moListBlocks(
               ? 'Cutting is recorded on it'
               : opened.has(mo.id)
                 ? 'Opening stock is on the floor for it'
-                : packed.has(mo.id)
-                  ? 'Pieces of it are packed'
-                  : null,
+                : outside.has(mo.id)
+                  ? 'Garments back from its job worker are on the floor'
+                  : packed.has(mo.id)
+                    ? 'Pieces of it are packed'
+                    : null,
     ]),
   )
 }
@@ -680,7 +793,9 @@ router.get('/plan', requirePermission(MODULE, 'view'), async (req, res) => {
   const soId = text(req.query.soId)
   if (!soId) throw new AppError('Pick the sales order', 400, 'NO_ORDER')
   const { so, lines } = await orderForPlanning(prisma, soId, text(req.query.moId))
-  res.json({ success: true, data: { order: so, lines } })
+  // The order lines' job work charges are costs.
+  const shown = maySeeCosts((req as AuthRequest).user) ? lines : lines.map((l) => ({ ...l, jobWork: l.jobWork ? { ...l.jobWork, rate: null } : null }))
+  res.json({ success: true, data: { order: { ...so, lines: so.lines.map(({ jobWorkRate: _rate, jobWorker: _worker, ...l }) => l) }, lines: shown } })
 })
 
 /** GET /api/production/plannable — sales orders with pieces still to plan, for the picker. */
@@ -769,17 +884,316 @@ router.post('/orders/:id/undo-cancel', requirePermission(MODULE, 'edit'), async 
  * GET /orders/:id/cost-sheet — the MO's BOM against what it actually cost, by
  * heading (docs/15 §8.1 decision 1). Money: for those who may see purchase costs.
  */
+/**
+ * GET /api/production/orders/job-work-plan?bomId= — what a BOM's costing says about job work, for the New MO form's
+ * How it's made (job work design Part 2): its Complete outsource row, its process rows, or none.
+ * ?styleId= instead, for a style with no approved BOM yet (31 Dec 2026): no plan, but its routing's stages, so the
+ * form still shows where they come from and lets them be changed.
+ */
+router.get('/orders/job-work-plan', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const styleId = typeof req.query.styleId === 'string' && req.query.styleId ? req.query.styleId : null
+  if (!req.query.bomId && styleId) {
+    if (!(await prisma.style.count({ where: { id: styleId } }))) throw new AppError('Style not found', 404, 'NOT_FOUND')
+    const route = await routeForStyles(prisma, [styleId])
+    res.json({ success: true, data: { mode: null, jobWorkerId: null, jobWorkerName: null, rate: null, rows: [], route: routeForViewer(req, route), labour: null } })
+    return
+  }
+  const bomId = z.string().min(1, 'Say which BOM').parse(req.query.bomId)
+  if (!(await prisma.bOM.count({ where: { id: bomId } }))) throw new AppError('BOM not found', 404, 'NOT_FOUND')
+  const [bomPlan, route, labour] = await Promise.all([bomJobWorkPlan(prisma, bomId), routeForBom(prisma, bomId), bomLabourPerPiece(prisma, bomId)])
+  // Job work on processes the route has no stage for is the whole garment at the job worker (31 Dec 2026).
+  const plan = readAgainstRoute(bomPlan, route.stages.map((s) => s.operationId))
+  res.json({ success: true, data: { ...planForViewer(req, plan), route: routeForViewer(req, route), labour: maySeeCosts(req.user) ? labour : null } })
+})
+
+/** GET /api/production/orders/:id/job-work-plan — the order's choice with its BOM's job work rows, for Set up stages. */
+router.get('/orders/:id/job-work-plan', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const found = await prisma.manufacturingOrder.count({ where: { id: req.params.id } })
+  if (!found) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
+  const [plan, route] = await Promise.all([moJobWorkPlan(prisma, req.params.id), routeForMo(prisma, req.params.id)])
+  const labour = await bomLabourPerPiece(prisma, plan.bomId)
+  res.json({
+    success: true,
+    data: { ...planForViewer(req, plan), bom: plan.bom ? planForViewer(req, plan.bom) : null, route: routeForViewer(req, route), labour: maySeeCosts(req.user) ? labour : null },
+  })
+})
+
+/**
+ * GET /api/production/orders/:id/job-work — the order's job work, one row per outside process and job worker
+ * (job work design Part 2, the MO's Job Work tab): its orders, challans and figures. Reads only.
+ */
+router.get('/orders/:id/job-work', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const data = await moJobWork(prisma, req.params.id)
+  // Rates and costs only for those who may see costs.
+  const shown = maySeeCosts(req.user)
+    ? data
+    : { ...data, labour: null, rows: data.rows.map((r) => ({ ...r, rate: null })), route: data.route.map((s) => ({ ...s, rate: null })) }
+  res.json({ success: true, data: { ...shown, seesCosts: maySeeCosts(req.user) } })
+})
+
+/*
+ * The order's Job Work Out (job work design Part 3, 31 Dec 2026): the materials of its outside processes go to the
+ * job worker on the existing Job Work Out challan, picked in the requisition issue window itself. What can go out and
+ * each one's lines; each sticker checked as it is scanned; and Confirm, which makes the order's job work order (the
+ * first time) and one challan per store. The store sends it, so sending needs Inventory's create.
+ */
+router.get('/orders/:id/job-work-out', requireAnyPermission([[MODULE, 'view'], ['inventory', 'view']]), async (req: AuthRequest, res) => {
+  const target = typeof req.query.target === 'string' && req.query.target ? req.query.target : null
+  await attachLateBoms(prisma, req.params.id)
+  const [plan, jobWorkers, mo] = await Promise.all([
+    jobWorkOutPlan(prisma, req.params.id, target, { forSend: req.query.for === 'send' }),
+    prisma.supplier.findMany({ where: { isJobWorker: true, isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    prisma.manufacturingOrder.findUnique({ where: { id: req.params.id }, select: { id: true, moNumber: true, status: true, totalPlannedQty: true, so: { select: { soNumber: true, customer: { select: { name: true } } } } } }),
+  ])
+  const seesCosts = maySeeCosts(req.user)
+  res.json({
+    success: true,
+    data: {
+      mo,
+      mode: plan.mode,
+      targets: plan.targets.map((t) => ({ ...t, rate: seesCosts ? t.rate : null })),
+      target: plan.target ? { ...plan.target, rate: seesCosts ? plan.target.rate : null } : null,
+      lines: plan.view?.lines ?? [],
+      fulfil: plan.view?.data ?? null,
+      jobWorkers,
+      maySend: userCan(req.user, 'inventory', 'create'),
+    },
+  })
+})
+
+router.post('/orders/:id/job-work-out/check-sticker', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await checkSendSticker(req.params.id, checkSendStickerSchema.parse(req.body), req.user) })
+})
+
+router.post('/orders/:id/job-work-out/check-stickers', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await checkSendStickersInOrder(req.params.id, checkSendStickersSchema.parse(req.body), req.user) })
+})
+
+/*
+ * The Job Work Out request (31 Dec 2026, the owner: the requisition's way): the MO asks for its outside process's
+ * materials to go; the store approves it in Inventory → Job Work Out, then sends it in one lot or several. Asked by
+ * production or the store; asked again, the open request is brought up to date.
+ */
+router.post('/orders/:id/job-work-out/request', requireAnyPermission([[MODULE, 'create'], ['inventory', 'create']]), async (req: AuthRequest, res) => {
+  const body = requestJobWorkOutSchema.parse(req.body)
+  const load = async (id: string) => {
+    const o = await prisma.jobWorkOrder.findUniqueOrThrow({ where: { id }, select: { id: true, orderNumber: true, status: true } })
+    return { ...o, isNew: false }
+  }
+  const { doc, repeat } = await createOnce({
+    requestId: requestIdOf(req.body),
+    kind: 'MO_JOB_WORK_OUT_REQUEST',
+    userId: req.user!.id,
+    make: (tx) => requestJobWorkOut(tx, req.params.id, body, req.user!),
+    load,
+  })
+  if (!repeat) await writeAuditLog(req, { module: 'inventory', action: doc.isNew ? 'CREATE' : 'UPDATE', entityType: 'JobWorkOrder', entityId: doc.id, after: { ...doc, moId: req.params.id, target: body.target } })
+  res.status(doc.isNew ? 201 : 200).json({
+    success: true,
+    message:
+      doc.status === 'DRAFT'
+        ? `${doc.orderNumber} ${doc.isNew ? 'requested' : 'brought up to date'}: it waits for approval in Inventory → Job Work Out.`
+        : `${doc.orderNumber} is approved already and brought up to date: send it from Inventory → Job Work Out.`,
+    data: doc,
+  })
+})
+
+// Check challan: the send run and rolled back, to show what each challan will carry. Nothing is saved.
+router.post('/orders/:id/job-work-out/preview', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await previewJobWorkOut(req.params.id, sendJobWorkOutSchema.parse(req.body), req.user!) })
+})
+
+/*
+ * One QR for all (31 Dec 2026, the owner): the desk's checked send kept as a list for the store phone. The QR opens it;
+ * the phone checks each box and sends it with the route below, once. The desk's window watches its state.
+ */
+router.post('/orders/:id/job-work-out/pick-lists', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await saveSendList(req.params.id, sendJobWorkOutSchema.parse(req.body), req.user!) })
+})
+
+router.get('/orders/:id/job-work-out/pick-lists/:pickId', requirePermission('inventory', 'view'), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await readSendList(prisma, req.params.id, req.params.pickId) })
+})
+
+router.get('/orders/:id/job-work-out/pick-lists/:pickId/state', requirePermission('inventory', 'view'), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await sendListState(prisma, req.params.id, req.params.pickId) })
+})
+
+router.post('/orders/:id/job-work-out', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
+  const body = sendJobWorkOutSchema.parse(req.body)
+  const loadSent = async (orderId: string) => {
+    const o = await prisma.jobWorkOrder.findUniqueOrThrow({
+      where: { id: orderId },
+      select: { id: true, orderNumber: true, vendor: { select: { name: true } }, challans: { where: { status: { not: 'CANCELLED' } }, orderBy: { createdAt: 'desc' }, select: { id: true, challanNumber: true, status: true, fromWarehouse: { select: { name: true } }, _count: { select: { lines: true } } } } },
+    })
+    return { id: o.id, order: { id: o.id, orderNumber: o.orderNumber, vendor: o.vendor }, target: { key: body.target, process: '' }, challans: o.challans.map((c) => ({ id: c.id, challanNumber: c.challanNumber, status: c.status, from: c.fromWarehouse?.name ?? null, lines: c._count.lines })) }
+  }
+  const { doc, repeat } = await createOnce({
+    requestId: requestIdOf(req.body),
+    kind: 'MO_JOB_WORK_OUT',
+    userId: req.user!.id,
+    // From the phone: its list claimed first (sent once, and only as the desk made it), and what it made kept on it.
+    make: async (tx) => {
+      // The values the desk typed go as it typed them: the phone has no box for them.
+      const kept = body.pickListId ? await claimSendList(tx, req.params.id, body.pickListId, body) : null
+      const sent = await sendJobWorkOut(tx, req.params.id, kept?.values.length ? { ...body, values: kept.values } : body, req.user!)
+      if (body.pickListId) await recordSendList(tx, body.pickListId, req.user!.id, sent)
+      return sent
+    },
+    load: loadSent,
+    timeout: 120_000,
+  })
+  if (!repeat) {
+    for (const c of doc.challans) {
+      await writeAuditLog(req, { module: 'inventory', action: 'CREATE', entityType: 'JobWorkChallan', entityId: c.id, after: { ...c, orderId: doc.order.id, moId: req.params.id, ...(body.pickListId ? { viaSendList: body.pickListId } : {}) } })
+    }
+  }
+  const waiting = doc.challans.filter((c) => c.status === 'PENDING_APPROVAL')
+  const sent = doc.challans.filter((c) => c.status !== 'PENDING_APPROVAL')
+  const list = (cs: typeof doc.challans) => cs.map((c) => c.challanNumber).join(', ')
+  res.status(repeat ? 200 : 201).json({
+    success: true,
+    message:
+      [
+        sent.length ? `${list(sent)} ${sent.length === 1 ? 'is' : 'are'} out to ${doc.order.vendor.name} on ${doc.order.orderNumber}: the stock is at their store now, still ours.` : null,
+        waiting.length ? `${list(waiting)} ${waiting.length === 1 ? 'waits' : 'wait'} for a manager to approve ${waiting.length === 1 ? 'it' : 'them'}; nothing on ${waiting.length === 1 ? 'it' : 'them'} has left yet.` : null,
+        repeat ? '(That was the same request again: nothing more was saved.)' : null,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    data: doc,
+    repeat,
+  })
+})
+
+/*
+ * Garments back from the order's complete outsource (job work design Part 4, 31 Dec 2026): counted at the gate onto
+ * a receipt against its challan, held at Incoming QC, then onto our floor at the stage after the outside work (Final
+ * QC). The store takes them in, so both need Inventory's create, as Receive back and inspection do.
+ */
+router.get('/orders/:id/job-work/garments', requireAnyPermission([[MODULE, 'view'], ['inventory', 'view']]), async (req: AuthRequest, res) => {
+  const [plan, reasons] = await Promise.all([garmentsBackPlan(prisma, req.params.id), lossReasonsFor(prisma, 'PIECES')])
+  res.json({ success: true, data: { ...plan, reasons, mayReceive: userCan(req.user, 'inventory', 'create') } })
+})
+
+const runLong = <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>) => prisma.$transaction(fn, { timeout: 120_000, maxWait: 20_000 })
+
+router.post('/orders/:id/job-work/garments', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
+  const data = receiveGarmentsSchema.parse(req.body)
+  const userId = req.user?.id ?? null
+  const { result, repeat } = await runLong((tx) =>
+    onceFor(tx, requestIdOf(req.body), 'MO_GARMENTS_BACK', userId, async () => (await receiveGarments(tx, req.params.id, data, userId)) as unknown as Prisma.InputJsonValue),
+  )
+  const r = result as unknown as Awaited<ReturnType<typeof receiveGarments>>
+  if (!repeat) await writeAuditLog(req, { module: 'inventory', action: 'CREATE', entityType: 'JobWorkReturn', entityId: r.id, after: { ...r, moId: req.params.id, lines: data.lines } })
+  res.status(repeat ? 200 : 201).json({
+    success: true,
+    message:
+      `${r.returnNumber}: ${r.pieces.toLocaleString('en-IN')} pcs back from ${r.jobWorker}, against ${r.challanNumber}. They wait at Incoming QC before they go onto the floor.` +
+      (r.short.length ? ` ${r.short.join('; ')}: the rest is still due from them.` : '') +
+      (repeat ? ' (That was the same request again: nothing more was saved.)' : ''),
+    data: r,
+    repeat,
+  })
+})
+
+/*
+ * Settle an order's job work (job work design Part 5): per material, Sent · Used · Returned · Left to explain, and
+ * what is left split into returned, consumed beyond the allowance and short. The store books it, so Inventory's create;
+ * consumed and short write material off, so they need its approve right too (checked in the service).
+ */
+router.get('/orders/:id/job-work/settle/:orderId', requireAnyPermission([[MODULE, 'view'], ['inventory', 'view']]), async (req: AuthRequest, res) => {
+  const view = await orderSettleView(prisma, req.params.orderId)
+  if (view.mo.id !== req.params.id) throw new AppError('That job work is not this order’s.', 404, 'NOT_FOUND')
+  const [reasons, stores] = await Promise.all([
+    lossReasonsFor(prisma),
+    prisma.warehouse.findMany({ where: { isActive: true, kind: { not: 'JOB_WORK' } }, orderBy: { name: 'asc' }, select: { id: true, code: true, name: true } }),
+  ])
+  res.json({
+    success: true,
+    data: { ...view, reasons, stores, maySettle: userCan(req.user, 'inventory', 'create'), mayWriteOff: userCan(req.user, 'inventory', 'approve') },
+  })
+})
+
+/** The customer's material on this order (Part 5): issued, sent to job workers, used, returned, short, back to them. */
+router.get('/orders/:id/customer-material', requireAnyPermission([[MODULE, 'view'], ['inventory', 'view']]), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await moCustomerMaterial(prisma, req.params.id) })
+})
+
+router.post('/orders/:id/job-work/settle/:orderId', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
+  const body = settleSchema.parse(req.body ?? {})
+  const user = req.user!
+  const { result, repeat } = await runLong((tx) =>
+    onceFor(tx, requestIdOf(req.body), 'MO_JOB_WORK_SETTLE', user.id, async () => {
+      const r = await settleOrder(tx, req.params.orderId, body, user)
+      if (r.moId !== req.params.id) throw new AppError('That job work is not this order’s.', 404, 'NOT_FOUND')
+      return r as unknown as Prisma.InputJsonValue
+    }),
+  )
+  const r = result as unknown as Awaited<ReturnType<typeof settleOrder>>
+  if (!repeat) await writeAuditLog(req, { module: 'inventory', action: 'UPDATE', entityType: 'JobWorkOrder', entityId: req.params.orderId, after: { settled: r, lines: body.lines } })
+  const words = (xs: Array<{ name: string; uom: string; qty: number }>) => xs.map((x) => `${x.qty.toLocaleString('en-IN')} ${x.uom} ${x.name}`).join(', ')
+  res.status(repeat ? 200 : 201).json({
+    success: true,
+    message:
+      [
+        `${r.written.map((w) => w.returnNumber).join(', ')}: settled with ${r.jobWorker}.`,
+        r.used.length ? `Used in the pieces back: ${words(r.used)}.` : null,
+        r.returned.length ? `Returned: ${words(r.returned)}.` : null,
+        r.consumed.length ? `Consumed beyond the allowance: ${words(r.consumed)}.` : null,
+        r.lost.length ? `Short: ${words(r.lost)}${r.theyPay ? ' — the job worker pays: it is on the Settle list for a debit note' : ''}.` : null,
+        repeat ? '(That was the same request again: nothing more was saved.)' : null,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    data: r,
+    repeat,
+  })
+})
+
+router.post('/orders/:id/job-work/garments/inspect', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {
+  const data = inspectGarmentsSchema.parse(req.body)
+  const userId = req.user!.id
+  const { result, repeat } = await runLong((tx) =>
+    onceFor(tx, requestIdOf(req.body), 'MO_GARMENTS_QC', userId, async () => (await inspectGarments(tx, req.params.id, data, userId)) as unknown as Prisma.InputJsonValue),
+  )
+  const q = result as unknown as Awaited<ReturnType<typeof inspectGarments>>
+  if (!repeat) await writeAuditLog(req, { module: 'inventory', action: 'UPDATE', entityType: 'JobWorkPiecesLine', entityId: req.params.id, after: { ...q, lines: data.lines } })
+  const n = (x: number) => x.toLocaleString('en-IN')
+  const said = [
+    q.passed && `${n(q.passed)} passed`,
+    q.bGrade && `${n(q.bGrade)} B-grade`,
+    q.rejected && `${n(q.rejected)} rejected`,
+    q.damaged && `${n(q.damaged)} damaged`,
+  ].filter(Boolean)
+  res.status(repeat ? 200 : 201).json({
+    success: true,
+    message:
+      [
+        said.length ? `${said.join(', ')}: on the floor at ${q.stage} as ${q.bundles.length} bundle${q.bundles.length === 1 ? '' : 's'}. Print their stickers and scan them on.` : null,
+        q.rework ? `${n(q.rework)} for rework: still due from ${q.jobWorker ?? 'the job worker'}.` : null,
+        q.proposed ? `${n(q.proposed)} they pay for: on the Settle list for a debit note.` : null,
+        q.unpriced ? `${n(q.unpriced)} they pay for could not be valued (no value on what went out): raise that debit note by hand.` : null,
+        repeat ? '(That was the same request again: nothing more was saved.)' : null,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    data: q,
+    repeat,
+  })
+})
+
 router.get('/orders/:id/cost-sheet', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   if (!userCan(req.user, 'purchase', 'view')) throw new AppError('The cost sheet shows what material and job work cost: it needs access to purchase.', 403, 'NO_MONEY')
   res.json({ success: true, data: await moCostSheet(prisma, req.params.id) })
 })
 
-router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   // A BOM approved after the order was made is picked up now.
   await attachLateBoms(prisma, req.params.id)
   const order = await prisma.manufacturingOrder.findUnique({ where: { id: req.params.id }, include: moInclude })
   if (!order) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
-  const [editBlock, detailsBlock, stages, lines] = await Promise.all([
+  const [editBlock, detailsBlock, stages, lines, howMadeFixed, jobWorkOrderCount] = await Promise.all([
     moEditBlock(prisma, order),
     moDetailsBlock(prisma, order),
     moStages(prisma, [{ ...order, soStatus: order.so?.status ?? null }]),
@@ -795,8 +1209,13 @@ router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req, res) =>
         item: l.soLine?.item ?? (l.soLineId ? null : await directFinishedItem(prisma, l.style.id, l.color)),
       })),
     ),
+    // Something has gone out to a job worker: how it is made stays as it is (job work design Part 2).
+    howMadeBlock(prisma, order.id),
+    prisma.jobWorkOrder.count({ where: { moId: order.id, status: { not: 'CANCELLED' } } }),
   ])
-  res.json({ success: true, data: { ...order, lines, editBlock, detailsBlock, stage: stages.get(order.id)?.stage ?? order.status } })
+  // The complete outsource's rate is a cost: for those who may see costs (the form then leaves it as it is).
+  const outsourceRate = maySeeCosts(req.user) ? order.outsourceRate : null
+  res.json({ success: true, data: { ...order, outsourceRate, lines, editBlock, detailsBlock, howMadeFixed, jobWorkOrderCount, stage: stages.get(order.id)?.stage ?? order.status } })
 })
 
 /**
@@ -846,14 +1265,17 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
   if (own) await assertOneBrand(tx, own, data.lines.map((l, i) => ({ styleId: l.styleId, label: `Line ${i + 1}` })), 'production order')
   const purpose = so ? 'ORDER' : (data.purpose ?? 'STOCK')
   const customerId = purpose === 'CUSTOMER' ? (await directCustomer(tx, data.customerId!)).id : null
-  // Job work: the sales order's, or on a direct order for a customer, as picked.
-  const isJobWork = so ? so.isJobWork : purpose === 'CUSTOMER' && data.isJobWork === true
+  // Whose material: the sales order's, or on a direct order for a customer, as picked (31 Dec 2026).
+  const materialSource = so ? so.materialSource : purpose === 'CUSTOMER' ? (data.materialSource ?? null) : null
+  // Job work: the sales order's, or on a direct order for a customer, as picked (the material source decides it).
+  const isJobWork = so ? so.isJobWork : purpose === 'CUSTOMER' && (materialSource ? materialSource !== 'OURS' : data.isJobWork === true)
   // The customer's brand, a reference only: as picked, else (from a sales order) the order's.
   const outsideBrandId = data.outsideBrandId
     ? (await outsideBrand(tx, data.outsideBrandId)).id
     : data.outsideBrandId === undefined && so
       ? ((await tx.salesOrder.findUnique({ where: { id: so.id }, select: { outsideBrandId: true } }))?.outsideBrandId ?? null)
       : null
+  const howMade = await howMadeData(tx, data)
   // Every check first: a refused order takes no number.
   // The brand's prefix on the one MO count (lib/brandNumber).
   const moNumber = await nextBrandDocumentNumber(tx, 'MO', brandId, new Date())
@@ -866,6 +1288,8 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
       purpose,
       customerId,
       isJobWork,
+      materialSource,
+      ...howMade,
       // Our piece tags on for an own-brand order; a customer-brand or job-work order carries the customer's stickers.
       tagGarments: ownBrandOrder({ isJobWork, outsideBrandId }),
       plannedStartDate: data.plannedStartDate ?? null,
@@ -876,6 +1300,8 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
       lines: { create },
     },
   })
+  await bomRateIfLeftOut(tx, mo.id, howMade)
+  await setOutsideProcesses(tx, mo.id, howMade.makeMode, data.outsideProcesses)
   // Its own copy of the routing's steps, checked against the styles it makes.
   if (data.routingId) await applyRouting(tx, mo.id, data.routingId)
   if (data.release) await release(tx, mo.id)
@@ -992,7 +1418,9 @@ export async function moEditBlock(db: Prisma.TransactionClient | typeof prisma, 
     select: { mrNumber: true },
   })
   if (issued) return `The store has issued material to ${mo.moNumber} (${issued.mrNumber}), so its plan can no longer be changed.`
-  const cut = await db.cuttingOrder.findFirst({ where: { moId: mo.id, status: { not: 'CANCELLED' } }, select: { cutOrderNumber: true, isOpening: true }, orderBy: { isOpening: 'asc' } })
+  const cut = await db.cuttingOrder.findFirst({ where: { moId: mo.id, status: { not: 'CANCELLED' } }, select: { cutOrderNumber: true, isOpening: true, madeOutside: true }, orderBy: { isOpening: 'asc' } })
+  // Garments made by its job worker are on the floor (job work Part 4): the plan they were made to is fixed.
+  if (cut?.madeOutside) return `Garments back from ${mo.moNumber}'s job worker are on the floor: its plan is fixed.`
   // An opening cut record is no cutting: its pieces were put on the floor at their stage (opening stock).
   if (cut?.isOpening) return `${mo.moNumber} has opening pieces on the floor: its plan is fixed.`
   if (cut) return `Cutting is recorded on ${mo.moNumber} (${cut.cutOrderNumber}), so its plan can no longer be changed.`
@@ -1074,10 +1502,12 @@ export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.i
       }
     : {}
   if (!before.soId) {
-    if (data.isJobWork && purpose !== 'CUSTOMER') {
+    if ((data.isJobWork || (data.materialSource && data.materialSource !== 'OURS')) && purpose !== 'CUSTOMER') {
       throw new AppError("Only an order made for a customer can be made from the customer's material.", 400, 'JOB_WORK_NEEDS_CUSTOMER')
     }
-    const isJobWork = purpose === 'CUSTOMER' && (data.isJobWork ?? before.isJobWork)
+    // Whose material: as picked, else kept; it decides isJobWork (31 Dec 2026). Not for a customer: none.
+    const materialSource = purpose === 'CUSTOMER' ? (data.materialSource !== undefined ? data.materialSource : before.materialSource) : null
+    const isJobWork = purpose === 'CUSTOMER' && (materialSource ? materialSource !== 'OURS' : (data.isJobWork ?? before.isJobWork))
     // The customer's material already asked for on it stays theirs: it may not
     // be left on an order that is no longer their job work.
     if (before.isJobWork && (!isJobWork || ('customerId' in direct ? direct.customerId : null) !== before.customerId)) {
@@ -1093,12 +1523,21 @@ export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.i
         )
       }
     }
-    Object.assign(direct, { isJobWork })
+    Object.assign(direct, { isJobWork, materialSource })
   }
+  // How it's made: fixed once anything has gone out to a job worker on the order.
+  const howMade = await howMadeData(tx, data, before)
+  const howMadeChanged =
+    'makeMode' in howMade &&
+    (howMade.makeMode !== before.makeMode ||
+      howMade.outsourceJobWorkerId !== before.outsourceJobWorkerId ||
+      ('outsourceRate' in howMade && (howMade.outsourceRate ?? null) !== (before.outsourceRate == null ? null : Number(before.outsourceRate))))
+  if (howMadeChanged && howMade.makeMode !== before.makeMode) await assertHowMadeOpen(tx, before.id)
   await tx.mOLine.deleteMany({ where: { moId: before.id } })
   await tx.manufacturingOrder.update({
     where: { id: before.id },
     data: {
+      ...howMade,
       plannedStartDate: data.plannedStartDate ?? null,
       plannedEndDate: data.plannedEndDate ?? null,
       notes: data.notes ?? null,
@@ -1109,6 +1548,8 @@ export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.i
       lines: { create },
     },
   })
+  await bomRateIfLeftOut(tx, before.id, howMade)
+  const outsideChanged = await setOutsideProcesses(tx, before.id, howMade.makeMode, data.outsideProcesses)
   // Our tags follow: off for an order now under a customer's brand or job work (refused once its pieces carry them),
   // on for one that has become ours.
   await applyTagRule(tx, before.id, ownBrandOrder(before))
@@ -1125,6 +1566,8 @@ export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.i
     const routing = await tx.routing.findUniqueOrThrow({ where: { id: before.routingId }, select: { code: true, styleId: true, category: true, style: { select: { code: true } } } })
     const problem = routingProblem(routing, await stylesOfMo(tx, before.id))
     if (problem) throw new AppError(`${routing.code} no longer suits these lines. ${problem}`, 400, 'ROUTING_DOES_NOT_FIT')
+    // Its stages follow a new choice (or a new job worker for the complete outsource).
+    if (howMadeChanged || outsideChanged) await applyMakePlan(tx, before.id)
   }
   const after = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: before.id }, include: moInclude })
   return { before, after }
@@ -1404,6 +1847,22 @@ router.get('/direct/item-template', requirePermission(MODULE, 'view'), async (re
       hsnCode: t.hsnCode ?? undefined,
     })
     copiedFrom = found.copiedFrom
+  } else {
+    // No sub-category is plainly the style's (31 Dec 2026): the Finished Goods category when there is just one,
+    // with its sub-category when it has just one, and the garment counted in pieces — every box still there to change.
+    const mains = await prisma.itemCategory.findMany({
+      where: { isActive: true, itemGroup: 'FINISHED_GOODS', parentId: null },
+      select: { id: true, hsnCode: true, children: { where: { isActive: true }, select: { id: true, hsnCode: true } } },
+    })
+    if (mains.length === 1) {
+      const sub = mains[0].children.length === 1 ? mains[0].children[0] : null
+      values.mainCategoryId = mains[0].id
+      if (sub) values.subCategoryId = sub.id
+      const hsn = sub?.hsnCode ?? mains[0].hsnCode
+      if (hsn) values.hsnCode = hsn
+    }
+    const pcs = await prisma.uOM.findFirst({ where: { symbol: { equals: 'pcs', mode: 'insensitive' } }, select: { id: true } })
+    if (pcs) values.uomId = pcs.id
   }
   // The rate: the approved BOM's cost per piece, this colour's or the style's colourless one.
   const picked = await findBom(prisma, style.id, color || null)
@@ -1465,7 +1924,8 @@ export async function linkMoToOrder(tx: Prisma.TransactionClient, moId: string, 
   // The order's brand becomes this one's: none of its styles may be another own brand's.
   await assertOneBrand(tx, { id: so.brandId, name: so.brand.name }, mo.lines.map((l) => ({ styleId: l.styleId, label: l.style.code })), 'order')
   for (const { l, line } of matched) await tx.mOLine.update({ where: { id: l.id }, data: { soLineId: line.soLineId } })
-  await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { soId: so.id, brandId: so.brandId } })
+  // Whose material follows the order it now makes, as an MO raised from it copies it.
+  await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { soId: so.id, brandId: so.brandId, materialSource: so.materialSource } })
   // A customer's brand on the sales order comes with it, as it does on an order made from that sales order; our
   // tags follow: switched off, or the link refused once its pieces carry them (garment.service applyTagRule).
   const theirs = (await tx.salesOrder.findUnique({ where: { id: so.id }, select: { outsideBrandId: true } }))?.outsideBrandId ?? null
@@ -1872,22 +2332,31 @@ router.get('/orders/:id/standard-use', requirePermission(MODULE, 'view'), async 
 
 /** GET /api/production/orders/:id/materials — the material plan from the BOM. */
 router.get('/orders/:id/materials', requirePermission(MODULE, 'view'), async (req, res) => {
-  // ?swap=item|department,… turns those rows to the other owner.
-  const swap = new Set(String(req.query.swap ?? '').split(',').filter(Boolean))
+  // ?swap=item|department,… turns those rows to the other owner; left out, the switches saved on the order.
+  const swap = req.query.swap !== undefined ? new Set(String(req.query.swap ?? '').split(',').filter(Boolean)) : undefined
   await attachLateBoms(prisma, req.params.id)
   const plan = await materialPlan(prisma, req.params.id, { swap })
-  const [departments, processes] = await Promise.all([
+  const [departments, processes, outside, sentOut] = await Promise.all([
     prisma.department.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     processesFor(req.params.id),
+    outsideMaterials(prisma, req.params.id, plan),
+    jobWorkOutSent(prisma, req.params.id),
   ])
+  const sentEach = await outsideSent(prisma, req.params.id, [...outside.values()])
   res.json({
     success: true,
     data: {
       ...plan,
       departments,
       processes,
-      // The process chosen for it on this order first (26 Dec 2026), else the guess from the BOM.
-      rows: plan.rows.map((r) => ({ ...r, defaultProcessId: r.processId ?? guessProcess(r, processes) })),
+      // Something has gone to a job worker on the order's Job Work Out (Part 3): its materials are out, as an issue is.
+      jobWorkOutSent: sentOut,
+      // The process chosen for it on this order first (26 Dec 2026), else the guess from the BOM. A material of an
+      // outside process goes to the job worker on a Job Work Out challan, not on a requisition (Part 3).
+      rows: plan.rows.map((r) => {
+        const t = outside.get(outsideKey(r))
+        return { ...r, defaultProcessId: r.processId ?? guessProcess(r, processes), outside: t ? { key: t.key, process: t.process, jobWorker: t.jobWorker, sent: sentEach.get(sentKey(t.key, r)) ?? 0 } : null }
+      }),
     },
   })
 })
@@ -1941,34 +2410,59 @@ router.post('/orders/:id/materials/process', requirePermission(MODULE, 'create')
   res.json({ success: true, message: parts.join(' '), data: { handedOver: out.handedOver, moved: out.moved, draft: out.draft } })
 })
 
+/*
+ * Whose a material is, switched on the Materials tab and saved on the order (31 Dec 2026, the owner: "For Mixed
+ * Material, allow users to specify which materials are supplied by the customer and which are supplied by us"). The
+ * plan reads the switches, so its requisitions, Job Work Out and cost all agree. Requisitions raised before keep what
+ * they asked for: only later ones follow.
+ */
+export const materialOwnerSchema = z.object({
+  /** The plan row's item|department key (its baseKey). */
+  key: z.string().min(1).max(200),
+  /** The customer's (true) or ours (false). */
+  theirs: z.boolean(),
+})
+
+/**
+ * Whose one material on an order is (31 Dec 2026, the owner: "allow users to specify which materials are supplied by
+ * the customer and which are supplied by us"): saved on the order as a switch from its default, so every screen and
+ * every later requisition reads the same. Inside the caller's transaction.
+ */
+export async function setMaterialOwner(tx: Prisma.TransactionClient, moId: string, data: z.infer<typeof materialOwnerSchema>) {
+  await lockRowNoKey(tx, 'manufacturingOrder', moId)
+  const mo = await tx.manufacturingOrder.findUnique({ where: { id: moId }, select: { id: true, moNumber: true, status: true, materialSwaps: true } })
+  if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
+  if (mo.status === 'CLOSED' || mo.status === 'COMPLETED') throw new AppError(`${mo.moNumber} is ${mo.status.toLowerCase()}: whose its materials were is kept as it was.`, 409, 'NOT_OPEN')
+  // The row as the plan sees it with this one switch left out: its default owner.
+  const others = new Set((mo.materialSwaps ?? []).filter((k) => k !== data.key))
+  const plan = await materialPlan(tx, mo.id, { swap: others })
+  const rows = plan.rows.filter((r) => r.baseKey === data.key)
+  if (!rows.length) throw new AppError(`That material is not on ${mo.moNumber}'s plan. Refresh the plan and try again.`, 400, 'NOT_IN_PLAN')
+  if (data.theirs && !plan.mo.owner) throw new AppError(`${mo.moNumber} is made for no customer, so its materials are ours.`, 400, 'NO_CUSTOMER')
+  const byDefault = rows[0].defaultOwnership === 'CUSTOMER_OWNED'
+  const swaps = [...others, ...(byDefault !== data.theirs ? [data.key] : [])]
+  await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { materialSwaps: swaps } })
+  return { mo, item: rows[0].item.name.trim(), owner: plan.mo.owner?.name ?? 'the customer', before: mo.materialSwaps, swaps }
+}
+
+router.put('/orders/:id/material-owner', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = materialOwnerSchema.parse(req.body)
+  const out = await prisma.$transaction((tx) => setMaterialOwner(tx, req.params.id, data))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: out.mo.id, before: { materialSwaps: out.before }, after: { materialSwaps: out.swaps, switched: data } })
+  res.json({
+    success: true,
+    message: `${out.item} on ${out.mo.moNumber} is now ${data.theirs ? `${out.owner}'s: they send it` : 'ours: we give it, and it is billed as the order says'}. Requisitions raised before keep what they asked for.`,
+    data: { materialSwaps: out.swaps },
+  })
+})
+
 /**
  * The processes a material can be asked for: the order's own stages once
  * loaded, else its style's routing, else every process — in the order the
  * floor works them. Checks are left out: nothing is issued to a check.
  */
 async function processesFor(moId: string): Promise<ProcessOption[]> {
-  const sel = { id: true, name: true, kind: true, department: { select: { id: true, name: true } } } as const
-  const mo = await prisma.manufacturingOrder.findUnique({
-    where: { id: moId },
-    select: {
-      routingId: true,
-      steps: { orderBy: { sequence: 'asc' }, select: { operation: { select: sel } } },
-      lines: { select: { styleId: true } },
-    },
-  })
-  const workSteps = (ops: Array<{ id: string; name: string; kind: string; department: { id: string; name: string } }>) =>
-    [...new Map(ops.filter((o) => o.kind !== 'QC').map((o) => [o.id, o])).values()]
-  if (mo?.steps.length) return workSteps(mo.steps.map((s) => s.operation))
-  const styleIds = [...new Set((mo?.lines ?? []).map((l) => l.styleId).filter((x): x is string => !!x))]
-  const routing = await prisma.routing.findFirst({
-    where: { isActive: true, OR: [...(mo?.routingId ? [{ id: mo.routingId }] : []), ...(styleIds.length ? [{ styleId: { in: styleIds } }] : [])] },
-    orderBy: { version: 'desc' },
-    select: { steps: { orderBy: { sequence: 'asc' }, select: { operation: { select: sel } } } },
-  })
-  const all = await prisma.operation.findMany({ where: { isActive: true }, select: sel, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] })
-  // The routing's steps first, then any other process, should a material be for one off the route.
-  const first = workSteps((routing?.steps ?? []).map((s) => s.operation))
-  return workSteps([...first, ...all])
+  return processesForMo(prisma, moId)
 }
 
 export const raiseSchema = z.object({
@@ -1995,7 +2489,7 @@ export const raiseSchema = z.object({
 export async function raiseRequisitions(tx: Prisma.TransactionClient, moId: string, data: z.infer<typeof raiseSchema>, userId: string) {
   const mo = await tx.manufacturingOrder.findUnique({
     where: { id: moId },
-    select: { id: true, moNumber: true, status: true, soId: true, isJobWork: true, customerId: true, so: { select: { soNumber: true } } },
+    select: { id: true, moNumber: true, status: true, soId: true, isJobWork: true, customerId: true, materialSwaps: true, so: { select: { soNumber: true } } },
   })
   if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
   if (mo.status === 'DRAFT') throw new AppError(`Release ${mo.moNumber} before asking the store for its materials`, 409, 'NOT_RELEASED')
@@ -2029,13 +2523,27 @@ export async function raiseRequisitions(tx: Prisma.TransactionClient, moId: stri
   // ownership (manufacturing.service: materialPlan's own split), so a row is only the one
   // this line is actually asking against when its ownership matches too — matched on item
   // alone, a swap meant for the shortfall's row would wrongly catch the customer's as well.
-  const swap = new Set<string>()
+  // The switches saved on the order count first (31 Dec 2026): the plan above reads them already.
+  const swap = new Set<string>(mo.materialSwaps ?? [])
   for (const l of data.lines) {
     for (const r of first.rows.filter((x) => x.item.id === l.itemId && x.ownership === (l.ownership ?? 'OWNED'))) {
       if (r.ownership !== r.defaultOwnership) swap.add(r.baseKey)
     }
   }
   const plan = swap.size ? await materialPlan(tx, mo.id, { swap }) : first
+  // A material of an outside process goes to its job worker on a Job Work Out challan, never on a requisition (Part 3).
+  const outside = await outsideMaterials(tx, mo.id, plan)
+  for (const l of data.lines) {
+    const rows = plan.rows.filter((r) => r.item.id === l.itemId && r.ownership === (l.ownership ?? 'OWNED') && !r.notNeeded)
+    const t = rows.length && rows.every((r) => outside.has(outsideKey(r))) ? outside.get(outsideKey(rows[0])) : null
+    if (t) {
+      throw new AppError(
+        `${rows[0].item.name.trim()} is for ${t.process}, done outside: it goes to ${t.jobWorker?.name ?? 'the job worker'} on a Job Work Out challan from the order's Job Work tab, not on a requisition.`,
+        409,
+        'GOES_ON_JOB_WORK',
+      )
+    }
+  }
   const asking = new Map<string, number>()
   for (const l of data.lines) {
     const k = `${l.itemId}|${l.ownership ?? 'OWNED'}`
@@ -2050,7 +2558,18 @@ export async function raiseRequisitions(tx: Prisma.TransactionClient, moId: stri
     if (rows.every((r) => r.notNeeded)) {
       throw new AppError(`${rows[0].item.name.trim()} is marked not needed on ${mo.moNumber}. Mark it needed again on the order's Materials first.`, 409, 'NOT_NEEDED')
     }
-    const left = Math.round(rows.reduce((s, r) => s + r.toRequest, 0) * 1000) / 1000
+    // A material shared with an outside process: only the in-house share of it is asked for here (Part 3).
+    const ours = rows.filter((r) => !outside.has(outsideKey(r)))
+    const left = Math.round(ours.reduce((s, r) => s + r.toRequest, 0) * 1000) / 1000
+    const away = rows.find((r) => outside.has(outsideKey(r)) && !r.notNeeded)
+    if (away && qty > left + 1e-9) {
+      const t = outside.get(outsideKey(away))!
+      throw new AppError(
+        `${rows[0].item.name.trim()}: only ${left} ${rows[0].item.uom ?? ''} is for the work done here on ${mo.moNumber}. The rest is for ${t.process}, done outside: it goes to ${t.jobWorker?.name ?? 'the job worker'} on a Job Work Out challan from the order's Job Work tab.`,
+        409,
+        'GOES_ON_JOB_WORK',
+      )
+    }
     if (qty > left + 1e-9) {
       // Named with its design and colour: two fabrics of one name can be on the same plan.
       const shade = itemShadeText(rows[0].item)

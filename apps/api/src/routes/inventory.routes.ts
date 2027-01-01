@@ -73,6 +73,7 @@ import { assertOwnersFitOrder } from '../services/ownership.service'
 import { firstChallanOf, markOrderSent, markOrderUnsent, orderForChallan, unitStoreFor } from '../services/jobWork/sendOut'
 import { cleanEWayNo, eWayFor } from '../services/jobWork/eway'
 import { gstReturnByOf } from '../services/jobWork/figures'
+import { isInspected } from '../services/jobWork/inspected'
 import { assertOurStore } from '../services/jobWork/ourStore'
 import { assertTheirChallanNew } from '../services/jobWork/theirChallan'
 import { lockChallans } from '../services/jobWork/locks'
@@ -2708,7 +2709,7 @@ export async function issueRequisition(
    * still owed, from each line's own store. Named, only what is named: a
    * line may come once per store, to be made up from several racks.
    */
-  const plan = new Map<string, Array<{ qty: number; warehouseId: string }>>()
+  const plan = new Map<string, Array<{ qty: number; warehouseId: string; why?: string | null }>>()
   if (body.lines) {
     for (const a of body.lines) {
       if (!(a.issueQty > 0)) continue
@@ -2720,7 +2721,7 @@ export async function issueRequisition(
         throw new AppError(`You approved ${line.item.name.trim()} on ${mr.mrNumber}, so somebody else in the store has to hand it over.`, 403, 'SELF_ISSUE')
       }
       const list = plan.get(a.lineId) ?? []
-      list.push({ qty: a.issueQty, warehouseId: a.warehouseId || line.warehouseId })
+      list.push({ qty: a.issueQty, warehouseId: a.warehouseId || line.warehouseId, why: a.unscannedReason?.trim() || null })
       plan.set(a.lineId, list)
     }
   } else {
@@ -2841,9 +2842,20 @@ export async function issueRequisition(
         const byQuantity = (r?.issueMode ?? 'QUANTITY') === 'QUANTITY'
         if (tracked && byQuantity && a.qty > Math.max(0, pos.loose) + 1e-9) {
           throw new AppError(
-            `${nameWithShade(line.item)}: only ${qtyText(Math.max(0, pos.loose))} ${unit} of it in ${storeNames.get(a.warehouseId) ?? 'that store'} is without a sticker; the rest is taken from its stickers, oldest first. Issue it from the requisition window.`.replace(/\s+/g, ' '),
+            `${nameWithShade(line.item)}: only ${qtyText(Math.max(0, pos.loose))} ${unit} of it in ${storeNames.get(a.warehouseId) ?? 'that store'} is without a sticker; the rest is on its stickers. Select them with Issue now (oldest first) and scan them, in the requisition window.`.replace(/\s+/g, ' '),
             400,
             'FROM_STICKERS',
+            scanData,
+          )
+        }
+        // Stock of an item kept on stickers that has none yet (31 Dec 2026, the owner: "no material should be issued
+        // without valid scanning or authorised manual issue with a selected reason"): stickered first and scanned, or
+        // issued as it is only with a reason, kept on the ledger.
+        if (tracked && byQuantity && !a.why) {
+          throw new AppError(
+            `${nameWithShade(line.item)} in ${storeNames.get(a.warehouseId) ?? 'that store'} has no sticker. Make its stickers and scan them, or pick why it goes without a sticker.`.replace(/\s+/g, ' '),
+            400,
+            'NO_SCAN_REASON',
             scanData,
           )
         }
@@ -2950,7 +2962,7 @@ export async function issueRequisition(
         referenceType: 'MATERIAL_REQUISITION',
         referenceId: mr.id,
         transactionDate: when,
-        notes: `${mr.mrNumber} → ${mr.department.name}${a.warehouseId !== line.warehouseId ? ` (from ${storeNames.get(a.warehouseId)})` : ''}`,
+        notes: `${mr.mrNumber} → ${mr.department.name}${a.warehouseId !== line.warehouseId ? ` (from ${storeNames.get(a.warehouseId)})` : ''}${a.why ? ` · issued without a sticker: ${a.why}` : ''}`,
         reservedFor: [line.id],
         stickers: opts.stickers ?? 'window',
       })
@@ -3034,6 +3046,8 @@ router.post(
   requirePermission(MODULE, 'edit'),
   async (req: AuthRequest, res) => {
     const body = issueRequisitionSchema.parse(req.body ?? {})
+    // An issue that names nothing issued nothing, yet said "Issued against …": refused instead, in words (31 Dec 2026).
+    if (!(body.lines ?? []).some((l) => l.issueQty > 0)) throw new AppError('Nothing to issue: say how much of which material.', 400, 'NOTHING_TO_ISSUE')
 
     let first: { after: { id: string }; handedOver: string[] } | null = null
     const once = await prisma.$transaction((tx) =>
@@ -5344,11 +5358,25 @@ export async function createCustomerReturn(tx: Prisma.TransactionClient, data: z
       }
     }
   }
-  // The order the leftover is from: given, or the receipt's.
-  const soId = data.soId ?? (data.grnId ? (await tx.customerGRN.findUnique({ where: { id: data.grnId }, select: { soId: true } }))?.soId ?? null : null)
+  // The manufacturing order it is left over from (job work Part 5): the customer's, a direct MO's or its sales order's.
+  const mo = data.moId
+    ? await tx.manufacturingOrder.findUnique({ where: { id: data.moId }, select: { id: true, moNumber: true, soId: true, customerId: true, so: { select: { customerId: true } } } })
+    : null
+  if (data.moId && (!mo || (mo.so?.customerId ?? mo.customerId) !== data.customerId)) throw new AppError("That manufacturing order is not this customer's", 400, 'MO_NOT_THEIRS')
+  // Back from a job worker first: the receipt it came back on, on this order's challans when an order is named.
+  if (data.jobWorkReturnId) {
+    const jr = await tx.jobWorkReturn.findUnique({ where: { id: data.jobWorkReturnId }, select: { returnNumber: true, cancelledAt: true, challan: { select: { moId: true, order: { select: { moId: true } } } } } })
+    if (!jr) throw new AppError('That job work receipt does not exist', 404, 'NOT_FOUND')
+    if (jr.cancelledAt) throw new AppError(`${jr.returnNumber} was cancelled.`, 400, 'RECEIPT_CANCELLED')
+    const its = jr.challan.moId ?? jr.challan.order?.moId ?? null
+    if (mo && its && its !== mo.id) throw new AppError(`${jr.returnNumber} came back on another order's challan.`, 400, 'NOT_THIS_ORDER')
+  }
+  // The order the leftover is from: given, or the receipt's, or the manufacturing order's.
+  const soId = data.soId ?? (data.grnId ? (await tx.customerGRN.findUnique({ where: { id: data.grnId }, select: { soId: true } }))?.soId ?? null : null) ?? mo?.soId ?? null
   if (data.soId) {
     const so = await tx.salesOrder.findUnique({ where: { id: data.soId }, select: { customerId: true, soNumber: true } })
     if (!so || so.customerId !== data.customerId) throw new AppError("That order is not this customer's", 400, 'ORDER_NOT_THEIRS')
+    if (mo?.soId && mo.soId !== data.soId) throw new AppError(`${mo.moNumber} is another sales order's.`, 400, 'MO_NOT_ON_ORDER')
   }
 
   const items = await tx.item.findMany({
@@ -5364,6 +5392,8 @@ export async function createCustomerReturn(tx: Prisma.TransactionClient, data: z
       customerId: data.customerId,
       grnId: data.grnId ?? null,
       soId,
+      moId: mo?.id ?? null,
+      jobWorkReturnId: data.jobWorkReturnId ?? null,
       warehouseId: data.warehouseId,
       returnDate: when,
       reason: data.reason,
@@ -5750,7 +5780,7 @@ async function traceRoll(tx: Prisma.TransactionClient, packageId: string) {
  * (first-in-first-out stopped it), or waiting for approval. Each is on that
  * challan: it cannot go out on another.
  */
-async function rollsOnChallans(db: Prisma.TransactionClient, pkgs: Array<{ id: string; warehouseId: string }>) {
+export async function rollsOnChallans(db: Prisma.TransactionClient, pkgs: Array<{ id: string; warehouseId: string }>) {
   if (!pkgs.length) return new Map<string, string>()
   const rows = await db.jobWorkChallanRoll.findMany({
     where: { packageId: { in: pkgs.map((p) => p.id) }, line: { challan: { status: { not: 'CANCELLED' } } } },
@@ -5822,7 +5852,11 @@ async function dispatchJobWorkChallan(
   // Multi-brand phase 5: our own goods go out on one share, and come back on
   // it — the MO's brand when it holds them, else central. Another brand's
   // earmark is never sent for this order.
-  const moBrand = c.moId ? await ownShare(tx, (await tx.manufacturingOrder.findUnique({ where: { id: c.moId }, select: { brandId: true } }))?.brandId) : null
+  const moBrandId = c.moId ? ((await tx.manufacturingOrder.findUnique({ where: { id: c.moId }, select: { brandId: true } }))?.brandId ?? null) : null
+  const moBrand = c.moId ? await ownShare(tx, moBrandId) : null
+  // Sent from an order's own Job Work Out (job work Part 3): its window checked first-in-first-out among the order's
+  // own shares only (its brand's and central, as a requisition does); the send checks the same.
+  const fromMoPlan = !!c.orderId && (await tx.jobWorkOrder.findUnique({ where: { id: c.orderId }, select: { moScope: true } }))?.moScope != null
   for (const line of c.lines) {
     const key = { ownership: line.ownership, ownerCustomerId: line.ownerCustomerId, sizeId: line.sizeId }
     let share: string | null = null
@@ -5913,7 +5947,7 @@ async function dispatchJobWorkChallan(
       // job worker's floor, the next unit takes what the first has finished.
       const fifo = c.fromJobWorkerId
         ? { fifoSkippedId: null, fifoReason: null }
-        : await checkFifo(tx, pkg, by.user, by.fifoReason, unit, whole)
+        : await checkFifo(tx, pkg, by.user, by.fifoReason, unit, whole, fromMoPlan ? (line.ownership === 'OWNED' && moBrandId ? [moBrandId, null] : [null]) : undefined)
       const ref = { referenceType: 'JOB_WORK_CHALLAN', referenceId: c.id, referenceNumber: c.challanNumber }
       const cut = await cutOffForMove(tx, pkg, Number(r.qty), {
         notes: `to ${c.jobWorker.name} on ${c.challanNumber}`,
@@ -6250,6 +6284,8 @@ export async function createJobWorkChallan(
         `${it.name}: no value is known for it — ${theirs ? "the customer's receipt gives none" : 'our stock carries it at nothing'}. Type its material unit value; the challan will then wait for a manager to approve it before the goods leave.`,
         400,
         'VALUE_MISSING',
+        // Which material, so a window can open the box for its value (the order's Job Work Out, 31 Dec 2026).
+        { itemId: l.itemId, theirs },
       )
     }
     planned.push({
@@ -6986,6 +7022,8 @@ async function parentChallansOf(tx: Prisma.TransactionClient, challanId: string)
  * body may: each line's excess loss, why damaged, and what is written off as lost (D2).
  */
 type JobWorkReturnIn = Omit<z.infer<typeof createJobWorkReturnSchema>, 'lines'> & {
+  /** Booked by Settle (job work Part 5): what was used, returned, consumed beyond and lost — no goods arrived. */
+  settlement?: boolean
   lines: Array<
     z.infer<typeof createJobWorkReturnSchema>['lines'][number] & {
       excessLossQty?: number
@@ -7006,6 +7044,13 @@ type JobWorkReturnIn = Omit<z.infer<typeof createJobWorkReturnSchema>, 'lines'> 
       byCountReason?: JobWorkByCountReason | null
       /** Came back by sticker: what happens to the line's stickers, carried out after the stock is written. */
       stickerPlan?: { plan: StickerPlan; line: StickerLine }
+      /** Counted in a pack (job work Part 4): the pack and what one holds, for the print. */
+      uomId?: string | null
+      uomFactor?: number | null
+      /** Short in transit, and why (Part 4). */
+      shortReasonId?: string | null
+      /** Used in the pieces the job worker made and sent back, by the BOM (Settle, Part 5). */
+      usedQty?: number
     }
   >
 }
@@ -7019,12 +7064,13 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
   await lockChallans(tx, [data.challanId])
   const challan = await tx.jobWorkChallan.findUnique({
     where: { id: data.challanId },
-    include: { lines: { include: { item: { select: { name: true } } } }, jobWorker: true, order: { select: { inspectionRequired: true } } },
+    include: { lines: { include: { item: { select: { name: true } } } }, jobWorker: true, order: { select: { inspectionRequired: true, moScope: true } } },
   })
   if (!challan) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
   // On an order that is inspected, what comes back waits in the hold — stock grade Q,
   // "To inspect" — until inspected (docs/15 §3, R24). Nothing issues, moves or sells it.
-  const hold = challan.order?.inspectionRequired === true
+  // An order's own job work is always inspected (job work Part 4).
+  const hold = isInspected(challan.order)
   if (challan.cancelledAt) {
     throw new AppError(
       `${challan.challanNumber} was cancelled, so nothing can come back against it.`,
@@ -7059,10 +7105,10 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
     // The same thing back: every piece settled is good, rejected, damaged,
     // wasted or lost. "600 sent, 597 back" must say where the other 3 went.
     if (line.itemId === o.line.itemId) {
-      const accounted = round3(line.receivedQty + (line.unworkedQty ?? 0) + (line.rejectedQty ?? 0) + (line.damagedQty ?? 0) + (line.wastedQty ?? 0) + (line.lostQty ?? 0))
+      const accounted = round3(line.receivedQty + (line.unworkedQty ?? 0) + (line.rejectedQty ?? 0) + (line.damagedQty ?? 0) + (line.wastedQty ?? 0) + (line.lostQty ?? 0) + (line.usedQty ?? 0))
       if (accounted !== round3(line.consumedQty)) {
         throw new AppError(
-          `${nameWithShade(o.line.item)}: ${line.receivedQty} good + ${line.rejectedQty ?? 0} rejected + ${line.damagedQty ?? 0} damaged + ${line.wastedQty ?? 0} wasted${line.lostQty ? ` + ${line.lostQty} lost` : ''} is ${accounted}, but ${line.consumedQty} is being settled. They have to add up.`,
+          `${nameWithShade(o.line.item)}: ${line.usedQty ? `${line.usedQty} used + ` : ''}${line.receivedQty} good + ${line.rejectedQty ?? 0} rejected + ${line.damagedQty ?? 0} damaged + ${line.wastedQty ?? 0} wasted${line.lostQty ? ` + ${line.lostQty} lost` : ''} is ${accounted}, but ${line.consumedQty} is being settled. They have to add up.`,
           400,
           'RETURN_NOT_ACCOUNTED',
         )
@@ -7096,6 +7142,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
       eWayBillNo: data.eWayBillNo?.trim() || null,
       notes: data.notes ?? null,
       receivedById: userId,
+      settlement: data.settlement ?? false,
       lines: {
         create: data.lines.map((l) => ({
           challanLineId: l.challanLineId,
@@ -7103,6 +7150,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
           itemId: l.itemId,
           receivedQty: l.receivedQty,
           wastedQty: l.wastedQty ?? 0,
+          usedQty: l.usedQty ?? 0,
           excessLossQty: l.excessLossQty ?? 0,
           damagedQty: l.damagedQty ?? 0,
           damagedReasonId: l.damagedReasonId ?? null,
@@ -7123,6 +7171,9 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
           inspectionStatus: hold && l.receivedQty > 0 ? 'TO_INSPECT' : 'NOT_REQUIRED',
           byCountQty: l.byCountQty ?? 0,
           byCountReason: l.byCountReason ?? null,
+          uomId: l.uomId ?? null,
+          uomFactor: l.uomFactor ?? null,
+          shortReasonId: l.shortReasonId ?? null,
         })),
       },
     },
@@ -7287,10 +7338,12 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
     // for the job worker's bill) takes its own value out, as damaged pieces do;
     // unworked input went back as itself above (R25).
     // Lost input (close by hand) is not in what came back either: it left as lost, not into the pieces.
-    const carriedValue = round2((consumed - unworked - Number(line.excessLossQty) - Number(line.lostQty)) * usedRate)
+    // What Settle booked as used went into the garments, not into these pieces.
+    const intoOthers = Number(line.usedQty)
+    const carriedValue = round2((consumed - unworked - Number(line.excessLossQty) - Number(line.lostQty) - intoOthers) * usedRate)
     const pieces = received + rejected + damaged
     // A customer's piece carries nothing of ours into stock, but what it is worth to them is what is charged for it.
-    const each = theirs ? round4(((consumed - unworked - Number(line.excessLossQty) - Number(line.lostQty)) * claimRate) / pieces) : round4(carriedValue / pieces)
+    const each = theirs ? round4(((consumed - unworked - Number(line.excessLossQty) - Number(line.lostQty) - intoOthers) * claimRate) / pieces) : round4(carriedValue / pieces)
     // Each part that comes in takes exactly its share of the value, at ledger rates to the paisa.
     const partsOf = (q: number) => (theirs ? [{ qty: q, unitRate: 0 }] : partsForValue(q, round2((carriedValue * q) / pieces)))
     // What one piece that came back is worth, frozen on the line: the debit note
@@ -7846,6 +7899,11 @@ export async function cancelJobWorkReturn(tx: Prisma.TransactionClient, id: stri
   const inspected = await tx.jobWorkInspection.findFirst({ where: { returnId: before.id, cancelledAt: null }, select: { inspectionNumber: true } })
   if (inspected) {
     throw new AppError(`${before.returnNumber} has been inspected (${inspected.inspectionNumber}), so it cannot be cancelled. Cancel the inspection first.`, 409, 'INSPECTED')
+  }
+  // Garments back from a complete outsource (job work Part 4): once through Incoming QC they are bundles on the floor.
+  const onFloor = await tx.jobWorkPiecesLine.count({ where: { returnId: before.id, inspectionStatus: { not: 'TO_INSPECT' } } })
+  if (onFloor) {
+    throw new AppError(`The garments on ${before.returnNumber} have been through Incoming QC and are on the floor as bundles, so it cannot be cancelled.`, 409, 'INSPECTED')
   }
   const rework = await tx.jobWorkChallan.findFirst({ where: { reworkOfReturnId: before.id, status: { not: 'CANCELLED' } }, select: { challanNumber: true } })
   if (rework) throw new AppError(`Rework from ${before.returnNumber} went back on ${rework.challanNumber}. Cancel that challan first.`, 409, 'REWORK_SENT')

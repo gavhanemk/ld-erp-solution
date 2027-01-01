@@ -3,6 +3,8 @@ import { z } from 'zod'
 import { AppError } from '../middleware/errorHandler'
 import { sameGarment } from '@ld-erp/shared'
 import { lockMo } from './wip.service'
+import { planStages } from '@ld-erp/shared'
+import { applyMakePlan, assertJobWorkers, moJobWorkPlan, syncMakeMode, unitStillFits } from './moHowMade.service'
 
 /**
  * An order's route: which steps its pieces go through, in what order.
@@ -187,7 +189,7 @@ const routingSelect = {
       instructions: true,
       operation: { select: { name: true, kind: true, instructions: true, jobWorkRate: true } },
       department: { select: { name: true } },
-      workstation: { select: { name: true, type: true } },
+      workstation: { select: { name: true, type: true, supplierId: true } },
     },
   },
 } satisfies Prisma.RoutingSelect
@@ -278,6 +280,9 @@ export async function applyRouting(tx: Prisma.TransactionClient, moId: string, r
     })),
   })
   await tx.manufacturingOrder.update({ where: { id: moId }, data: { routingId: routing.id, routingVersion: routing.version } })
+  // How the order is made, put on its stages: which go out and to whom (job work design Part 2). An order with
+  // no choice stored keeps the routing's own.
+  await applyMakePlan(tx, moId)
   return routing
 }
 
@@ -288,6 +293,8 @@ export const routeStepSchema = z.object({
   departmentId: z.string().min(1, 'Pick the department'),
   execution: z.enum(['IN_HOUSE', 'OUTSOURCED']).default('IN_HOUSE'),
   workstationId: z.string().optional().nullable(),
+  /** Done outside: the job worker it normally goes to. Left out keeps what the stage had. */
+  jobWorkerId: z.string().min(1).optional().nullable(),
   isQcStep: z.boolean().default(false),
   skip: z.enum(['OPTIONAL', 'WITH_APPROVAL', 'NEVER']).default('NEVER'),
   ratePerPiece: z.number().min(0).max(100_000).optional().nullable(),
@@ -324,7 +331,7 @@ export async function editRoute(tx: Prisma.TransactionClient, moId: string, inpu
   const current = ordered(
     await tx.mOStep.findMany({
       where: { moId },
-      select: { id: true, sequence: true, name: true, operationId: true, departmentId: true, kind: true, skippedAt: true, skippedById: true, skipReason: true, contractorId: true },
+      select: { id: true, sequence: true, name: true, operationId: true, departmentId: true, kind: true, skippedAt: true, skippedById: true, skipReason: true, contractorId: true, execution: true, jobWorkerId: true },
     }),
   )
   if (!current.length) throw new AppError('This order has no route yet. Pick a routing for it first.', 409, 'NO_ROUTE')
@@ -367,10 +374,29 @@ export async function editRoute(tx: Prisma.TransactionClient, moId: string, inpu
   const kinds = input.steps.map((s) => op.get(s.operationId)!.kind)
   if (kinds[0] !== 'CUTTING') throw new AppError('The route starts with cutting: that is where the pieces are made.', 400, 'CUTTING_FIRST')
   if (kinds.filter((k) => k === 'CUTTING').length > 1) throw new AppError('Only one cutting step: the pieces are cut once.', 400, 'ONE_CUTTING')
+  // A stage done outside names a job worker marked as one, and in use; a stage done here has none.
+  // Only one newly picked: a stage already given to a job worker since switched off still saves its other settings.
+  const hadWorker = (s: z.infer<typeof routeStepSchema>, i: number) => (i < fixed.length ? fixed[i].jobWorkerId : s.id ? known.get(s.id)?.jobWorkerId : null)
+  await assertJobWorkers(
+    tx,
+    input.steps.map((s, i) => ((i < fixed.length ? fixed[i].execution : s.execution) === 'OUTSOURCED' && s.jobWorkerId && s.jobWorkerId !== hadWorker(s, i) ? s.jobWorkerId : null)),
+  )
+  const workerOf = (s: z.infer<typeof routeStepSchema>, execution: string, had: string | null | undefined) =>
+    execution !== 'OUTSOURCED' ? null : s.jobWorkerId !== undefined ? (s.jobWorkerId ?? null) : (had ?? null)
   const units = [...new Set(input.steps.map((s) => s.workstationId).filter(Boolean))] as string[]
   if (units.length) {
-    const found = await tx.workstation.count({ where: { id: { in: units } } })
-    if (found !== units.length) throw new AppError('One of those units no longer exists.', 400, 'BAD_UNIT')
+    const found = await tx.workstation.findMany({ where: { id: { in: units } }, select: { id: true, name: true, supplierId: true, supplier: { select: { name: true } } } })
+    if (found.length !== units.length) throw new AppError('One of those units no longer exists.', 400, 'BAD_UNIT')
+    // Done outside at a job worker's unit: that job worker's, or the work would go to the wrong place.
+    const unit = new Map(found.map((u) => [u.id, u]))
+    input.steps.forEach((s, i) => {
+      const execution = i < fixed.length ? fixed[i].execution : s.execution
+      const worker = workerOf(s, execution, i < fixed.length ? fixed[i].jobWorkerId : s.id ? known.get(s.id)?.jobWorkerId : null)
+      const u = s.workstationId ? unit.get(s.workstationId) : undefined
+      if (execution === 'OUTSOURCED' && worker && u?.supplierId && u.supplierId !== worker) {
+        throw new AppError(`${op.get(s.operationId)?.name ?? `Step ${i + 1}`}: ${u.name} is ${u.supplier?.name ?? 'another job worker'}'s unit, not the job worker picked. Pick their unit, or leave the unit to be picked when sent.`, 400, 'STEP_UNIT_WORKER')
+      }
+    })
   }
 
   // Fixed steps: only what does not change how pieces already moved.
@@ -378,7 +404,8 @@ export async function editRoute(tx: Prisma.TransactionClient, moId: string, inpu
     const s = input.steps[i]
     await tx.mOStep.update({
       where: { id: fixed[i].id },
-      data: { instructions: s.instructions ?? null, ratePerPiece: s.ratePerPiece ?? null, workstationId: s.workstationId ?? null },
+      // The job worker too: a default for the next send, open after work has gone out (a split).
+      data: { instructions: s.instructions ?? null, ratePerPiece: s.ratePerPiece ?? null, workstationId: s.workstationId ?? null, jobWorkerId: workerOf(s, fixed[i].execution, fixed[i].jobWorkerId) },
     })
   }
   // Everything after: written afresh, keeping a kept step's "left out".
@@ -397,6 +424,7 @@ export async function editRoute(tx: Prisma.TransactionClient, moId: string, inpu
         kind: o.kind,
         departmentId: s.departmentId,
         execution: s.execution,
+        jobWorkerId: workerOf(s, s.execution, kept?.jobWorkerId),
         workstationId: s.workstationId ?? null,
         isQcStep: s.isQcStep || o.kind === 'QC',
         skip: o.kind === 'CUTTING' ? 'NEVER' : (s.skip as StepSkip),
@@ -410,6 +438,8 @@ export async function editRoute(tx: Prisma.TransactionClient, moId: string, inpu
       },
     })
   }
+  // How it's made follows the stages as now set (never taken up to a complete outsource by itself).
+  await syncMakeMode(tx, moId)
   return { fixed: fixed.map((f) => f.name), steps: input.steps.length }
 }
 
@@ -431,7 +461,7 @@ export async function routeFromRouting(tx: Prisma.TransactionClient, moId: strin
       routingVersion: true,
       steps: {
         orderBy: { sequence: 'asc' },
-        select: { id: true, sequence: true, name: true, operationId: true, departmentId: true, kind: true, execution: true, workstationId: true, isQcStep: true, skip: true, ratePerPiece: true, instructions: true, skippedAt: true },
+        select: { id: true, sequence: true, name: true, operationId: true, departmentId: true, kind: true, execution: true, jobWorkerId: true, workstationId: true, isQcStep: true, skip: true, ratePerPiece: true, instructions: true, skippedAt: true },
       },
     },
   })
@@ -449,6 +479,7 @@ export async function routeFromRouting(tx: Prisma.TransactionClient, moId: strin
       operationId: f.operationId,
       departmentId: f.departmentId,
       execution: f.execution,
+      jobWorkerId: f.jobWorkerId,
       workstationId: f.workstationId,
       isQcStep: f.isQcStep,
       skip: f.skip,
@@ -467,6 +498,23 @@ export async function routeFromRouting(tx: Prisma.TransactionClient, moId: strin
       instructions: r.instructions ?? r.operation.instructions,
     })),
   ]
+  // The stages ahead go where the order's How it's made sends them, as when stages are first loaded (Part 2).
+  const plan = await moJobWorkPlan(tx, moId)
+  if (plan.mode) {
+    const meta = [
+      ...fixed.map((f) => ({ name: f.name, kind: f.kind, unitSupplierId: null as string | null })),
+      ...ahead.map((r) => ({ name: r.operation.name, kind: r.operation.kind, unitSupplierId: r.workstation?.supplierId ?? null })),
+    ]
+    const planned = planStages(
+      steps.map((s, i) => ({ sequence: i + 1, name: meta[i].name, kind: meta[i].kind, isQcStep: s.isQcStep, operationId: s.operationId, execution: s.execution, jobWorkerId: s.jobWorkerId ?? null, ratePerPiece: s.ratePerPiece ?? null })),
+      plan,
+    )
+    for (let i = fixed.length; i < steps.length; i++) {
+      const p = planned[i]
+      const keepUnit = unitStillFits({ execution: steps[i].execution, unitSupplierId: meta[i].unitSupplierId }, p)
+      steps[i] = { ...steps[i], execution: p.execution, jobWorkerId: p.jobWorkerId, ratePerPiece: p.ratePerPiece, workstationId: keepUnit ? steps[i].workstationId : null }
+    }
+  }
   const now = mo.steps.filter((x) => !x.skippedAt).map((x) => x.name)
   const next = [...fixed.filter((x) => !x.skippedAt).map((x) => x.name), ...ahead.map((r) => r.operation.name)]
   const result = { moNumber: mo.moNumber, routing: { code: routing.code, name: routing.name, version: routing.version }, loadedVersion: mo.routingVersion, kept: fixed.map((f) => f.name), now, next }

@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { bomStageFor, bomStageOptions } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
 import { categoryWords, guessProcess, type ProcessOption } from './processGuess.service'
+import { madeOutsideStages } from './jobWork/landing'
 
 /*
  * Material ready by stage (26 Dec 2026, the owner; docs/superpowers/specs/2026-12-26-material-ready-by-stage-design.md).
@@ -115,7 +116,9 @@ async function load(db: Db, moId: string) {
       id: true,
       moNumber: true,
       totalPlannedQty: true,
-      steps: { orderBy: { sequence: 'asc' }, select: { id: true, sequence: true, name: true, kind: true, departmentId: true, operationId: true } },
+      makeMode: true,
+      outsourceJobWorkerId: true,
+      steps: { orderBy: { sequence: 'asc' }, select: { id: true, sequence: true, name: true, kind: true, departmentId: true, operationId: true, execution: true, skippedAt: true } },
       lines: { select: { id: true, color: true, bomId: true, sizes: { select: { sizeId: true, qty: true } } } },
     },
   })
@@ -148,13 +151,20 @@ async function load(db: Db, moId: string) {
       select: {
         itemId: true,
         qty: true,
-        challan: { select: { jobWorkerId: true, order: { select: { stepId: true } } } },
+        challan: { select: { jobWorkerId: true, order: { select: { stepId: true, moScope: true, operationId: true } } } },
         returnLines: { where: { jobWorkReturn: { cancelledAt: null } }, select: { itemId: true, receivedQty: true } },
       },
     }),
     db.wipEntry.findMany({
-      where: { moId, qty: { gt: 0 }, bucket: { in: [...WORKED] }, eventType: { in: ['PROCESS', 'VENDOR_RETURN'] }, event: { reversedAt: null } },
-      select: { stepId: true, moLineId: true, sizeId: true, qty: true, eventType: true, vendorId: true, event: { select: { vendorId: true, jobWorkOrder: { select: { vendorId: true } } } } },
+      // A unit's accepted pieces put straight into the next stage of ours (job work Part 6) were worked at its stage.
+      where: {
+        moId,
+        qty: { gt: 0 },
+        eventType: { in: ['PROCESS', 'VENDOR_RETURN'] },
+        event: { reversedAt: null },
+        OR: [{ bucket: { in: [...WORKED] } }, { eventType: 'VENDOR_RETURN', bucket: 'WIP', vendorId: null }],
+      },
+      select: { stepId: true, moLineId: true, sizeId: true, qty: true, eventType: true, vendorId: true, event: { select: { stepId: true, vendorId: true, jobWorkOrder: { select: { vendorId: true } } } } },
     }),
     db.processTransferLine.findMany({
       where: { transfer: { moId, vendorId: { not: null }, status: { not: 'CANCELLED' } } },
@@ -241,17 +251,26 @@ async function load(db: Db, moId: string) {
     const uk = `${t.transfer.toStepId}|${t.transfer.vendorId}|${t.mrLine.itemId}`
     unit.set(uk, n(unit.get(uk)) + given)
   }
+  // A complete outsource's material (job work Part 4) went to the job worker for the whole garment: by job worker and item.
+  const made = new Map<string, number>()
   for (const c of challanLines) {
-    const stepId = c.challan.order?.stepId
-    if (!stepId) continue
+    // An outside process's Job Work Out (Part 3) names its process, not a step: the stage that process is on the route.
+    const o = c.challan.order
+    const stepId = o?.stepId ?? (o?.moScope === 'PROCESS' && o.operationId ? stepOfOp.get(o.operationId)?.id : undefined)
     const back = c.returnLines.filter((r) => r.itemId === c.itemId).reduce((s, r) => s + n(r.receivedQty), 0)
+    if (!stepId) {
+      if (c.challan.order?.moScope !== 'COMPLETE') continue
+      const mk = `${c.challan.jobWorkerId}|${c.itemId}`
+      made.set(mk, n(made.get(mk)) + n(c.qty) - back)
+      continue
+    }
     const uk = `${stepId}|${c.challan.jobWorkerId}|${c.itemId}`
     unit.set(uk, n(unit.get(uk)) + n(c.qty) - back)
   }
 
   // ── Pieces worked, in-house and by unit; pieces sent to units.
   const worked = entries.map((e) => ({
-    stepId: e.stepId,
+    stepId: e.eventType === 'VENDOR_RETURN' ? (e.event.stepId ?? e.stepId) : e.stepId,
     moLineId: e.moLineId,
     sizeId: e.sizeId,
     qty: n(e.qty),
@@ -264,7 +283,7 @@ async function load(db: Db, moId: string) {
     sentTo.set(l.transfer.toStepId, m)
   }
   const planned = mo.lines.flatMap((ml) => ml.sizes.map((z) => ({ moLineId: ml.id, sizeId: z.sizeId, qty: n(z.qty) })))
-  return { mo, steps, uses, items, noStage, perPiece, dept, unit, worked, sentTo, planned, pendingRows }
+  return { mo, steps, uses, items, noStage, perPiece, dept, unit, made, worked, sentTo, planned, pendingRows }
 }
 type Loaded = Awaited<ReturnType<typeof load>>
 
@@ -296,11 +315,25 @@ function compute(L: Loaded): MaterialReady {
   const left = new Map<string, number>()
   for (const [k, d] of L.dept) left.set(k, d.issued - d.returned - d.givenOut + d.handed)
   const pendingByStep = new Map<string, PendingView[]>()
+  // A complete outsource's stages are the job worker's (Part 4): their material is what went out on its Job Work Out,
+  // never a requisition of ours; what they use of it is settled on the order (Part 5), not counted here.
+  const theirs = new Set(L.mo.makeMode === 'COMPLETE_OUTSOURCE' ? madeOutsideStages(L.steps).map((s) => s.id) : [])
+  const madeBy = [...new Set([...L.made.keys()].map((k) => k.split('|')[0]))]
+  if (!madeBy.length && L.mo.outsourceJobWorkerId) madeBy.push(L.mo.outsourceJobWorkerId)
   const stages: StageMaterial[] = L.steps.map((s) => {
     const empty = { of: plannedAll, readyFor: plannedAll, items: [], short: [] }
     if (s.kind === 'CUTTING') return { stepId: s.id, name: s.name, kind: 'BY_ROLLS' as const, inHouse: empty, units: [], pending: [] }
     const here = [...L.uses.values()].filter((u) => u.stepId === s.id)
     if (!here.length) return { stepId: s.id, name: s.name, kind: 'NONE' as const, inHouse: empty, units: [], pending: [] }
+    if (theirs.has(s.id)) {
+      const units = madeBy.map((vendorId) => {
+        const its = here.map((u) =>
+          itemFigures(L, u, plannedAll, Math.max(0, n(L.made.get(`${vendorId}|${u.itemId}`))), [], { itemId: u.itemId, ...L.items.get(u.itemId)!, issued: 0, returned: 0, givenOut: 0, handedOver: 0, mrNumbers: [] }),
+        )
+        return { ...portion(plannedAll, its), vendorId, vendorName: '' }
+      })
+      return { stepId: s.id, name: s.name, kind: 'CHECKED' as const, inHouse: portion(0, []), units, pending: [] }
+    }
     const toUnits = L.sentTo.get(s.id) ?? new Map<string, number>()
     const sentOut = [...toUnits.values()].reduce((a, b) => a + b, 0)
     const inHouseOf = Math.max(0, plannedAll - sentOut)
@@ -376,6 +409,33 @@ async function withPending(db: Db, L: Loaded, ready: MaterialReady): Promise<Mat
 export async function materialReady(db: Db, moId: string): Promise<MaterialReady> {
   const L = await load(db, moId)
   return withPending(db, L, compute(L))
+}
+
+/** An outside unit's material for one stage of ours done outside (job work Part 6): the floor's Send on note. */
+export interface UnitMaterial {
+  /** Pieces already sent to the unit for this stage, not cancelled. */
+  piecesSent: number
+  items: Array<{ itemId: string; code: string; name: string; unit: string | null; perPiece: number; given: number; mustIssue: boolean }>
+}
+
+/**
+ * What the BOM asks of an outside unit at a stage of the order, item by item, and what it has been given for it:
+ * the material on the order's Job Work Out challans for that stage and the trims given with its cards, less what came
+ * back — the same figures the stage's material check reads. Per piece is the order's average over its colours and
+ * sizes. Nothing at cutting (its fabric goes by rolls). Reads only.
+ */
+export async function unitMaterial(db: Db, moId: string, stepId: string, vendorId: string): Promise<UnitMaterial> {
+  const L = await load(db, moId)
+  const step = L.steps.find((s) => s.id === stepId)
+  if (!step || step.kind === 'CUTTING') return { piecesSent: 0, items: [] }
+  const items = [...L.uses.values()]
+    .filter((u) => u.stepId === stepId && !u.notNeeded)
+    .map((u) => {
+      const f = itemFigures(L, u, 0, 0, [], { itemId: u.itemId, ...L.items.get(u.itemId)!, issued: 0, returned: 0, givenOut: 0, handedOver: 0, mrNumbers: [] })
+      return { itemId: u.itemId, code: f.code, name: f.name, unit: f.unit, perPiece: f.perPiece, given: r3(Math.max(0, n(L.unit.get(`${stepId}|${vendorId}|${u.itemId}`)))), mustIssue: u.mustIssue }
+    })
+    .filter((i) => i.perPiece > 0)
+  return { piecesSent: n(L.sentTo.get(stepId)?.get(vendorId)), items }
 }
 
 /** "Wash care issued for 60 pcs only." — the owner's words — for each short item; joined with " · ". */

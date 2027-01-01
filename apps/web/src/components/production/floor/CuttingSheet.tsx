@@ -59,6 +59,8 @@ interface PrepFabric {
 interface CutPrep {
   fabrics: PrepFabric[]
   lines: Array<{ id: string; ownFabrics: string[] | null; ownFabricCodes: string[] }>
+  /** Cutting done by a job worker (job work Part 6): its Job Work Out orders, each with the fabric its challans took. */
+  outside?: { jobWorker: { id: string; name: string } | null; orders: Array<{ id: string; orderNumber: string; fabrics: PrepFabric[] }> } | null
 }
 const colourKey = (c: string) => c.trim().toLowerCase()
 const m3 = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 })
@@ -141,7 +143,19 @@ export function CuttingSheet({ d, step, onChanged, intent }: { d: JobCardDetail;
   const out = d.cuttings.filter((c) => c.status === 'IN_PROGRESS')
   const left = Math.max(0, toMake - (f?.completed ?? 0) - out.reduce((s, c) => s + c.plannedPieces, 0))
   const steps: NextStep[] = []
-  if (!d.materials.issued) {
+  // Cut by a job worker: the fabric goes on its Job Work Out challan, not on our requisition.
+  const away = prep?.outside ?? null
+  const awaySent = !!away?.orders.some((o) => o.fabrics.some((x) => x.issued > 0))
+  const mayIssue = away ? awaySent : d.materials.issued
+  if (away) {
+    steps.push({
+      key: 'outside',
+      tone: awaySent ? undefined : 'warn',
+      text: awaySent
+        ? `Cut outside by ${away.jobWorker?.name ?? 'the job worker'}: record each lay they cut against ${away.orders.map((o) => o.orderNumber).join(', ')}, then receive the cut pieces here as bundles.`
+        : `Cut outside by ${away.jobWorker?.name ?? 'the job worker'}. Send the fabric on Job Work Out first (the order's Job work tab); the cut pieces are then received here.`,
+    })
+  } else if (!d.materials.issued) {
     steps.push({
       key: 'materials',
       tone: 'warn',
@@ -187,7 +201,9 @@ export function CuttingSheet({ d, step, onChanged, intent }: { d: JobCardDetail;
           )}
         </>
       ),
-      actions: mayCreate ? [{ label: 'Issue to cutting contractor', icon: Scissors, primary: true, disabled: !d.materials.issued, onClick: () => setOpen({ kind: 'issue' }) }] : [],
+      actions: mayCreate
+        ? [{ label: away ? `Lay with ${away.jobWorker?.name ?? 'the job worker'}` : 'Issue to cutting contractor', icon: Scissors, primary: true, disabled: !mayIssue, onClick: () => setOpen({ kind: 'issue' }) }]
+        : [],
     })
   }
   /** The batches received against an issue so far (not those taken back). */

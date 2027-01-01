@@ -96,6 +96,12 @@ const salesOrderLineSchema = z.object({
   jobGstRate: z.number().min(0).max(28).optional().nullable(),
   /** What a B-grade piece is billed at; empty bills it at the line's rate. */
   bGradeRate: z.number().min(0).optional().nullable(),
+  /**
+   * The job worker this garment goes to and their charge per piece (31 Dec 2026): filled on the form from the line's
+   * approved BOM, editable. Empty is as the BOM says. An MO made from the order starts from them.
+   */
+  jobWorkerId: z.string().min(1).optional().nullable(),
+  jobWorkRate: z.number().min(0, 'The job work charge cannot be negative').max(100000).optional().nullable(),
   /** The size run for this line. Quantities must add up to the line total. */
   sizes: z
     .array(z.object({ sizeId: z.string().min(1), qty: z.number().min(0) }))
@@ -135,6 +141,13 @@ const salesOrderBaseSchema = z.object({
    * by the job charge, or billed to the customer separately, as agreed.
    */
   ownMaterialBilling: z.enum(['IN_JOB_CHARGE', 'BILLED']).optional(),
+  /**
+   * Whose material (31 Dec 2026, the owner): the customer's, ours, or mixed. It decides isJobWork (true for the
+   * customer's and mixed) and Mixed bills our material. Left out, an order reads as it did before.
+   */
+  materialSource: z.enum(['CUSTOMER', 'OURS', 'MIXED']).optional().nullable(),
+  /** Our material billed at our cost plus this much, as agreed with the customer (0: at cost). */
+  ownMaterialMarkupPct: z.number().min(0, 'A markup is 0 or more').max(100, 'A markup is at most 100%').optional().nullable(),
   currency: z.string().length(3).optional(),
   notes: z.string().max(1000).optional().nullable(),
   terms: z.string().max(2000).optional().nullable(),
@@ -532,6 +545,7 @@ router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req, res) =>
             },
           },
           sizes: { include: { size: true }, orderBy: { size: { sequence: 'asc' } } },
+          jobWorker: { select: { id: true, name: true } },
         },
       },
       charges: { include: { chargeType: { select: { id: true, name: true } } }, orderBy: { sortOrder: 'asc' } },
@@ -549,7 +563,7 @@ router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req, res) =>
   const started = await workStarted(prisma, order.manufacturingOrders.map((m) => m.id))
   res.json({
     success: true,
-    data: { ...order, manufacturingOrders: order.manufacturingOrders.map((m) => ({ ...m, workStarted: started.get(m.id) ?? null })) },
+    data: jobWorkForViewer(req as AuthRequest, { ...order, manufacturingOrders: order.manufacturingOrders.map((m) => ({ ...m, workStarted: started.get(m.id) ?? null })) }),
   })
 })
 
@@ -692,6 +706,27 @@ async function lineStyleIds(
 }
 
 /**
+ * Whose material (31 Dec 2026, the owner): it decides isJobWork, so every existing job-work rule (requisitions,
+ * cutting, finished goods, tags, ITC-04, accounts) works unchanged, and Mixed bills our material. An order with none
+ * (made before it, or by a form that does not ask) reads as it did.
+ */
+function applyMaterialSource(data: { materialSource?: 'CUSTOMER' | 'OURS' | 'MIXED' | null; isJobWork?: boolean; ownMaterialBilling?: 'IN_JOB_CHARGE' | 'BILLED' }) {
+  if (!data.materialSource) return
+  data.isJobWork = data.materialSource !== 'OURS'
+  if (data.materialSource === 'MIXED') data.ownMaterialBilling = 'BILLED'
+}
+
+/** An edit or amendment that leaves them out keeps the order's material source and markup. */
+export function keepMaterialSource(
+  data: { materialSource?: 'CUSTOMER' | 'OURS' | 'MIXED' | null; ownMaterialMarkupPct?: number | null; isJobWork?: boolean; ownMaterialBilling?: 'IN_JOB_CHARGE' | 'BILLED' },
+  before: { materialSource: 'CUSTOMER' | 'OURS' | 'MIXED' | null; ownMaterialMarkupPct: Prisma.Decimal | number },
+) {
+  if (data.materialSource === undefined) data.materialSource = before.materialSource
+  if (data.ownMaterialMarkupPct == null) data.ownMaterialMarkupPct = Number(before.ownMaterialMarkupPct)
+  applyMaterialSource(data)
+}
+
+/**
  * Checks an order and prices it.
  *
  * The one road both a new order and an edited draft go down, so the two can
@@ -702,8 +737,9 @@ export async function prepareOrder(
   tx: Prisma.TransactionClient,
   data: OrderInput,
   /** A quotation is priced by the piece; an order is split into sizes. */
-  opts: ChargeResolveOptions & { piecesOnly?: boolean } = {},
+  opts: ChargeResolveOptions & { piecesOnly?: boolean; keptJobWorkers?: string[] } = {},
 ) {
+  applyMaterialSource(data)
   const customer = await tx.customer.findUnique({ where: { id: data.customerId }, select: { name: true, isActive: true } })
   if (!customer) throw new AppError('That customer does not exist', 400, 'BAD_CUSTOMER')
   // A blacklisted customer can still have a draft: the approver decides.
@@ -730,6 +766,19 @@ export async function prepareOrder(
     },
   })
   const itemById = new Map(items.map((i) => [i.id, i]))
+
+  // A job worker named on a line (31 Dec 2026): a supplier in use and marked Job worker — one kept from before may stay.
+  const workerIds = [...new Set(data.lines.map((l) => l.jobWorkerId).filter((v): v is string => !!v))]
+  if (workerIds.length) {
+    const workers = await tx.supplier.findMany({ where: { id: { in: workerIds } }, select: { id: true, name: true, isActive: true, isJobWorker: true } })
+    for (const id of workerIds) {
+      const w = workers.find((x) => x.id === id)
+      if (!w) throw new AppError('That job worker does not exist', 400, 'BAD_JOB_WORKER')
+      if ((!w.isActive || !w.isJobWorker) && !opts.keptJobWorkers?.includes(id)) {
+        throw new AppError(`${w.name} is ${!w.isActive ? 'switched off' : 'not marked Job worker'} in Masters → Suppliers: pick another job worker.`, 400, 'BAD_JOB_WORKER')
+      }
+    }
+  }
 
   // The brand: as picked, else the one every garment's style belongs to,
   // else the default (LD Cotton Mills) — worked out from the brands themselves.
@@ -869,6 +918,8 @@ export async function prepareOrder(
     isJobWork: data.isJobWork ?? false,
     // Only a job-work order uses our material on someone else's goods.
     ownMaterialBilling: data.isJobWork ? (data.ownMaterialBilling ?? 'IN_JOB_CHARGE') : 'IN_JOB_CHARGE',
+    materialSource: data.materialSource ?? null,
+    ownMaterialMarkupPct: data.isJobWork ? (data.ownMaterialMarkupPct ?? 0) : 0,
     currency: data.currency ?? 'INR',
     notes: data.notes ?? null,
     terms: data.terms ?? null,
@@ -902,6 +953,8 @@ export async function prepareOrder(
       gstRate: priced.lines[i].gstRate ?? 0,
       hsnCode: data.isJobWork ? jobCode(l) : (item.hsnCode ?? null),
       bGradeRate: l.bGradeRate ?? null,
+      jobWorker: l.jobWorkerId ? { connect: { id: l.jobWorkerId } } : undefined,
+      jobWorkRate: l.jobWorkRate ?? null,
       amount: priced.lines[i].amount,
       pendingQty: l.totalQty,
       sortOrder: i,
@@ -914,13 +967,37 @@ export async function prepareOrder(
   return { header, lines, charges }
 }
 
+/**
+ * The job work charge is a cost (31 Dec 2026): one who may not see costs neither sees nor sets it. Their save keeps
+ * each line's charge as it was — the same line on an amendment, the same garment on a draft — and a new line starts
+ * empty, as the BOM says.
+ */
+export function keepHiddenJobWorkRates(
+  req: AuthRequest,
+  lines: Array<{ id?: string; itemId: string; jobWorkRate?: number | null }>,
+  before: Array<{ id: string; itemId: string; jobWorkRate: Prisma.Decimal | null }>,
+) {
+  if (maySeeCosts(req.user)) return
+  const left = [...before]
+  for (const l of lines) {
+    const at = l.id ? left.findIndex((b) => b.id === l.id) : left.findIndex((b) => b.itemId === l.itemId)
+    const was = at >= 0 ? left.splice(at, 1)[0] : null
+    l.jobWorkRate = was?.jobWorkRate != null ? Number(was.jobWorkRate) : null
+  }
+}
+
+/** An order as it is sent back: the job work charges blank for one who may not see costs. */
+export function jobWorkForViewer<T extends { lines: Array<{ jobWorkRate?: unknown }> }>(req: AuthRequest, order: T): T {
+  return maySeeCosts(req.user) ? order : { ...order, lines: order.lines.map((l) => ({ ...l, jobWorkRate: null })) }
+}
+
 /** What a saved order is sent back with: enough for the form to reopen it. */
 const savedOrderInclude = {
   customer: { select: { id: true, name: true, gstin: true } },
   brand: { select: { id: true, name: true } },
   outsideBrand: { select: { id: true, name: true } },
   broker: { select: { id: true, name: true } },
-  lines: { include: { sizes: { include: { size: true } } }, orderBy: { sortOrder: 'asc' } },
+  lines: { include: { sizes: { include: { size: true } }, jobWorker: { select: { id: true, name: true } } }, orderBy: { sortOrder: 'asc' } },
   charges: { include: { chargeType: { select: { id: true, name: true } } }, orderBy: { sortOrder: 'asc' } },
 } satisfies Prisma.SalesOrderInclude
 
@@ -991,6 +1068,7 @@ async function auditChargeOverrides(req: AuthRequest, doc: { id: string; number:
 // POST /api/sales/orders
 router.post('/orders', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = createSalesOrderSchema.parse(req.body)
+  keepHiddenJobWorkRates(req, data.lines, [])
 
   const { order, confirmed } = await prisma.$transaction(async (tx) => {
     // Checked and priced first, so a refused order never takes a number.
@@ -1033,7 +1111,7 @@ router.post('/orders', requirePermission(MODULE, 'create'), async (req: AuthRequ
   res.status(201).json({
     success: true,
     message: confirmed ? confirmMessage(order.soNumber, confirmed) : `${order.soNumber} saved as a draft`,
-    data: order,
+    data: jobWorkForViewer(req, order),
   })
 })
 
@@ -1060,9 +1138,16 @@ router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
       throw new AppError(`${before.soNumber} is on credit hold, waiting for a manager, and cannot be changed now`, 409, 'ON_HOLD')
     }
 
-    // A form that leaves it out keeps how the order bills our own material.
+    // A form that leaves them out keeps whose material it is, its markup, and how it bills our own material.
+    keepMaterialSource(data, before)
     data.ownMaterialBilling = data.ownMaterialBilling ?? (before.ownMaterialBilling as 'IN_JOB_CHARGE' | 'BILLED')
-    const { header, lines, charges } = await prepareOrder(tx, data, { saved: before.charges, canOverride: mayOverrideSaleChargeGst(req.user), by: { id: req.user!.id } })
+    keepHiddenJobWorkRates(req, data.lines, before.lines)
+    const { header, lines, charges } = await prepareOrder(tx, data, {
+      saved: before.charges,
+      canOverride: mayOverrideSaleChargeGst(req.user),
+      by: { id: req.user!.id },
+      keptJobWorkers: before.lines.map((l) => l.jobWorkerId).filter((v): v is string => !!v),
+    })
 
     // The lines are replaced whole. A draft has nothing pointing at its lines
     // yet — no production, no challan — so nothing is cut loose.
@@ -1100,7 +1185,7 @@ router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
   res.json({
     success: true,
     message: confirmed ? confirmMessage(after.soNumber, confirmed) : `${after.soNumber} saved`,
-    data: after,
+    data: jobWorkForViewer(req, after),
   })
 })
 
@@ -1237,7 +1322,8 @@ router.post('/orders/:id/amend', requirePermission(MODULE, 'edit'), async (req: 
     }
     // Own order or job work stays what it was once anything has been built on
     // it: the customer's fabric received, production planned, goods sent.
-    // A form that leaves the flag out keeps the order's own.
+    // A form that leaves the flag out keeps the order's own (whose material, when it has one, decides it).
+    keepMaterialSource(data, before)
     data.isJobWork = data.isJobWork ?? before.isJobWork
     data.ownMaterialBilling = data.ownMaterialBilling ?? (before.ownMaterialBilling as 'IN_JOB_CHARGE' | 'BILLED')
     if (data.isJobWork !== before.isJobWork) {
@@ -1321,7 +1407,13 @@ router.post('/orders/:id/amend', requirePermission(MODULE, 'edit'), async (req: 
       }
     }
 
-    const { header, lines, charges } = await prepareOrder(tx, data, { saved: before.charges, canOverride: mayOverrideSaleChargeGst(req.user), by: { id: req.user!.id } })
+    keepHiddenJobWorkRates(req, data.lines, before.lines)
+    const { header, lines, charges } = await prepareOrder(tx, data, {
+      saved: before.charges,
+      canOverride: mayOverrideSaleChargeGst(req.user),
+      by: { id: req.user!.id },
+      keptJobWorkers: before.lines.map((l) => l.jobWorkerId).filter((v): v is string => !!v),
+    })
 
     // A change that raises the order's value meets the credit limit, as confirming it did.
     const release = await creditForAmendment(
@@ -1362,6 +1454,8 @@ router.post('/orders/:id/amend', requirePermission(MODULE, 'edit'), async (req: 
           where: { id: input.id },
           data: {
             ...line,
+            // A job worker taken off the line is taken off; connect alone cannot.
+            jobWorker: line.jobWorker ?? { disconnect: true },
             sizes: sizeRows.length ? { create: sizeRows } : undefined,
             pendingQty: Math.max(0, round2(input.totalQty - sent)),
           } as Prisma.SalesOrderLineUpdateInput,
@@ -1399,6 +1493,10 @@ router.post('/orders/:id/amend', requirePermission(MODULE, 'edit'), async (req: 
         if (was) tagsSwitched.push({ id: mo.id, moNumber: mo.moNumber, on: was === 'ON' })
       }
     }
+    // Whose material moves its MOs with it (their plans read the order's; this keeps their own copy the same).
+    if (after.materialSource !== before.materialSource) {
+      await tx.manufacturingOrder.updateMany({ where: { soId: before.id }, data: { materialSource: after.materialSource } })
+    }
     if (after.brandId !== before.brandId) {
       await tx.manufacturingOrder.updateMany({ where: { soId: before.id }, data: { brandId: after.brandId } })
       // Its MOs still in draft take the new brand's prefix; released ones keep their numbers.
@@ -1430,7 +1528,7 @@ router.post('/orders/:id/amend', requirePermission(MODULE, 'edit'), async (req: 
   res.json({
     success: true,
     message: `${after.soNumber} amended — now version ${after.version}. Version ${before.version} is kept in its history.${tagWords}`,
-    data: after,
+    data: jobWorkForViewer(req, after),
   })
 })
 
@@ -1445,7 +1543,10 @@ router.get('/orders/:id/revisions/:version', requirePermission(MODULE, 'view'), 
     include: { changedBy: { select: { id: true, name: true } } },
   })
   if (!revision) throw new AppError('That version of the order was not found', 404, 'NOT_FOUND')
-  res.json({ success: true, data: revision })
+  // Its lines' job work charges are costs, as on the order itself (31 Dec 2026).
+  const snap = revision.snapshot as { lines?: Array<{ jobWorkRate?: unknown }> } | null
+  const shown = snap && Array.isArray(snap.lines) ? { ...revision, snapshot: jobWorkForViewer(req as AuthRequest, { ...snap, lines: snap.lines }) } : revision
+  res.json({ success: true, data: shown })
 })
 
 /**

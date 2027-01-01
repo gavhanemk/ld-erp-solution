@@ -57,12 +57,14 @@ export type IncomingBomLine = {
 
 /**
  * Wastage inflates the quantity actually consumed: cutting 1.65 m of fabric per
- * shirt at 5% wastage really draws 1.7325 m. Rates fall back to the item's
- * standard rate so a BOM can be costed before anyone types a price.
+ * shirt at 5% wastage really draws 1.7325 m.
  *
- * An item with no rate anywhere now raises a warning instead of costing at
- * zero. A total that quietly leaves a component out looks exactly like a total
- * that is right, which is the worse of the two failures.
+ * No rate is filled by itself (30 Dec 2026, the owner): the rate is the one
+ * typed on the line — or put there with "Use from Item" on the BOM form — and a
+ * blank stays blank (null), never the item's standard rate. A line with no
+ * rate (blank or 0, as the approval counts it) costs nothing and raises a
+ * warning: a total that quietly leaves a component out looks exactly like a
+ * total that is right, which is the worse of the two failures.
  *
  * Sizes are a sparse override: a size with no row of its own consumes what the
  * line consumes. That fallback is what keeps a BOM with no size run behaving
@@ -73,7 +75,7 @@ export async function priceBomLines(db: Db, lines: IncomingBomLine[]) {
   const items = await db.item.findMany({
     where: { id: { in: itemIds } },
     // Design and colour, so a warning names which of several same-name fabrics.
-    select: { id: true, code: true, name: true, standardRate: true, ...ITEM_SHADE },
+    select: { id: true, code: true, name: true, ...ITEM_SHADE },
   })
 
   const missing = itemIds.filter((id) => !items.some((i) => i.id === id))
@@ -101,14 +103,14 @@ export async function priceBomLines(db: Db, lines: IncomingBomLine[]) {
       line.unitCost !== null && line.unitCost !== undefined && line.unitCost !== ''
         ? Number(line.unitCost)
         : null
-    const standard = item.standardRate !== null ? Number(item.standardRate) : null
-    const rate = typed ?? standard
 
-    if (rate === null) {
+    if (typed === null || typed === 0) {
       warnings.push({ itemId: item.id, code: item.code, name: item.name, designNo: item.designNo, color: item.color, styleId: item.styleId })
     }
 
-    const unitCost = round(rate ?? 0, 4)
+    // Stored as typed: null when blank, so the form shows an empty box and the approval asks for a rate.
+    const unitCost = typed === null ? null : round(typed, 4)
+    const rate = unitCost ?? 0
     const effectiveQty = round(qty * factor, 4)
 
     // The line's wastage, not a per-size one: size changes how much cloth a
@@ -120,7 +122,7 @@ export async function priceBomLines(db: Db, lines: IncomingBomLine[]) {
         sizeId: s.sizeId,
         qtyPerUnit: sizeQty,
         effectiveQty: sizeEffective,
-        totalCost: round(sizeEffective * unitCost, 2),
+        totalCost: round(sizeEffective * rate, 2),
       }
     })
 
@@ -134,7 +136,7 @@ export async function priceBomLines(db: Db, lines: IncomingBomLine[]) {
       unitCost,
       // Worked out from the rounded quantity and the rounded rate, so that
       // Effective x Rate really does come to Cost on the screen.
-      totalCost: round(effectiveQty * unitCost, 2),
+      totalCost: round(effectiveQty * rate, 2),
       notes: line.notes ?? null,
       sortOrder: line.sortOrder ?? index,
       colors: line.colors ?? [],
@@ -160,6 +162,10 @@ export type IncomingCostLine = {
   departmentId?: string | null
   basis: 'PER_PIECE' | 'PERCENT'
   value: number
+  /** Job work only (30 Dec 2026): the process sent out, the job worker, and whether it is the complete outsource. */
+  operationId?: string | null
+  supplierId?: string | null
+  completeOutsource?: boolean
 }
 
 /**
@@ -192,15 +198,24 @@ export function costBom(material: number, rows: IncomingCostLine[]) {
 
   // Kept in the order they were typed, labour first, then job work, so the
   // list reads the same way the form does.
-  const priced = [...labourRows, ...jobWorkRows, ...overheadRows].map((r, index) => ({
-    kind: r.kind,
-    name: r.name,
-    departmentId: r.departmentId || null,
-    basis: r.basis,
-    value: round(r.value, 2),
-    amount: r.amount,
-    sortOrder: index,
-  }))
+  const priced = [...labourRows, ...jobWorkRows, ...overheadRows].map((r, index) => {
+    // The process and job worker belong to job work only; a labour or overhead row never carries them.
+    const jobWork = r.kind === 'JOB_WORK'
+    const complete = jobWork && r.completeOutsource === true
+    return {
+      kind: r.kind,
+      name: r.name,
+      // A complete outsource is every process, so no one department.
+      departmentId: complete ? null : r.departmentId || null,
+      basis: r.basis,
+      value: round(r.value, 2),
+      amount: r.amount,
+      sortOrder: index,
+      operationId: jobWork && !complete ? r.operationId || null : null,
+      supplierId: jobWork ? r.supplierId || null : null,
+      completeOutsource: complete,
+    }
+  })
 
   return {
     rows: priced,

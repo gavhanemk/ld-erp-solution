@@ -986,6 +986,7 @@ model User {
   grnDraftsMade     GrnDraft[]        @relation("GrnDraftCreatedBy")
   grnDraftsUpdated  GrnDraft[]        @relation("GrnDraftUpdatedBy")
   washLotsCreated   WashLot[]         @relation("WashLotsCreated")
+  jobWorkPiecesInspected JobWorkPiecesLine[] @relation("JobWorkPiecesInspectedBy")
 }
 
 model Role {
@@ -1425,6 +1426,7 @@ model UOM {
   returnLines  PurchaseReturnLine[]
   noteLines    PurchaseNoteLine[]
   customerGrnLines CustomerGRNLine[]
+  jobWorkReturnLines JobWorkReturnLine[] @relation("JobWorkReturnLineUnit")
 
   @@map("uom")
 }
@@ -1908,8 +1910,18 @@ model BOMCostLine {
   /// The row worked out to rupees for one piece.
   amount       Decimal      @db.Decimal(10, 2)
   sortOrder    Int          @default(0)
+  /// Job work (30 Dec 2026, the owner): the process sent out, from Masters → Processes. Blank on a complete
+  /// outsource row, and on job work rows typed before (their name says the process).
+  operationId       String?
+  operation         Operation? @relation("BomCostLineProcess", fields: [operationId], references: [id], onDelete: SetNull)
+  /// Job work: who does it, a supplier marked Job worker. Optional: a BOM may be costed before one is chosen.
+  supplierId        String?
+  supplier          Supplier?  @relation("BomCostLineJobWorker", fields: [supplierId], references: [id], onDelete: SetNull)
+  /// Job work: one row for every production stage of the route; our Final QC and Packing stay with us.
+  completeOutsource Boolean    @default(false)
 
   @@index([bomId])
+  @@index([supplierId])
   @@map("bom_cost_lines")
 }
 
@@ -2131,6 +2143,12 @@ model Supplier {
   jobWorkStores    Warehouse[]       @relation("JobWorkerStores")
   jobWorkReturns   JobWorkReturn[]   @relation("JobWorkReturnsFrom")
   jobWorkRates     JobWorkRate[]     @relation("JobWorkRates")
+  bomCostLines     BOMCostLine[]     @relation("BomCostLineJobWorker")
+  /// Orders sent out whole to this job worker (Complete outsource), and the order stages it does.
+  moOutsourced     ManufacturingOrder[] @relation("MOOutsourceJobWorker")
+  moSteps          MOStep[]          @relation("MOStepJobWorker")
+  moOutsideProcesses MOOutsideProcess[] @relation("MOOutsideProcessJobWorker")
+  salesOrderLines    SalesOrderLine[]   @relation("SalesOrderLineJobWorker")
   ledger           Ledger?
   sampleStages     SampleStage[]     @relation("SampleStageVendor")
   sampleJobWorks   SampleJobWork[]   @relation("SampleJobWorkVendor")
@@ -2303,6 +2321,8 @@ model Operation {
   jobWorkOrders     JobWorkOrder[] @relation("JobWorkOrderProcess")
   jobWorkRates      JobWorkRate[]  @relation("JobWorkRates")
   bomLinesAtStage   BOMLine[]      @relation("BomLineStage")
+  bomCostLines      BOMCostLine[]  @relation("BomCostLineProcess")
+  moOutsideProcesses MOOutsideProcess[]
 
   @@map("operations")
 }
@@ -2426,6 +2446,11 @@ model SalesOrder {
   /// covered by the job charge (IN_JOB_CHARGE) or billed to the customer
   /// separately (BILLED), as agreed with them. Its cost is tracked either way.
   ownMaterialBilling  String    @default("IN_JOB_CHARGE")
+  /// Whose material the order is made from (31 Dec 2026, the owner): the customer's, ours, or mixed. Keeps isJobWork
+  /// (true for CUSTOMER and MIXED); MIXED bills our material. Empty on orders made before it, which read as before.
+  materialSource       MaterialSource?
+  /// Our material billed to the customer at our cost plus this much, as agreed (0: at cost).
+  ownMaterialMarkupPct Decimal         @default(0) @db.Decimal(5, 2)
   /// A job-work order closed or cancelled with the customer's material not
   /// all accounted for: allowed only by a manager, with a reason. What was
   /// missing at that moment is kept as it stood.
@@ -2514,6 +2539,16 @@ model SalesOrderLine {
   /// What a B-grade piece of this line is billed at; empty bills it at the
   /// line's own rate.
   bGradeRate  Decimal? @db.Decimal(12, 2)
+  /// The job worker this garment goes to and their charge per piece (31 Dec
+  /// 2026, the owner: "if Job Work Charges and Job Worker Name are entered in
+  /// BOM, pre-fill both in SO and MO, editable"). Filled on the form from the
+  /// line's approved BOM; an MO made from the order starts from them. Empty
+  /// means as the BOM says. Never printed for the customer.
+  jobWorkerId String?
+  jobWorker   Supplier? @relation("SalesOrderLineJobWorker", fields: [jobWorkerId], references: [id], onDelete: SetNull)
+  jobWorkRate Decimal?  @db.Decimal(12, 2)
+
+  @@index([jobWorkerId])
   @@map("sales_order_lines")
 }
 
@@ -3276,6 +3311,9 @@ model PurchaseOrder {
   purchaseNotes PurchaseNote[]
   /// Advances paid naming this order as a reference (Supplier Advances Part A, 23 Dec 2026).
   advancePayments SupplierPayment[] @relation("AdvancePO")
+  /// The order's job work it backs (job work Part 5): a Service Purchase Order made with an MO's job work order, one
+  /// per order, process and job worker — the store's order for its materials and the floor's for its pieces share it.
+  jobWorkOrders JobWorkOrder[] @relation("JobWorkServicePo")
 
   @@index([poNumber])
   @@index([supplierId])
@@ -4690,6 +4728,16 @@ model StockCountScan {
 }
 
 /// How far a job work consignment has got.
+/// Whose material an order is made from (31 Dec 2026, the owner).
+enum MaterialSource {
+  /// The customer sends every material.
+  CUSTOMER
+  /// A normal order: the garment price covers the material.
+  OURS
+  /// The customer sends some, we give the rest, and ours is billed.
+  MIXED
+}
+
 enum JobWorkStatus {
   /// A line's value missing, or typed by the sender: nothing has left yet, and
   /// a manager approves the value before the goods go (29 Nov 2026).
@@ -4944,7 +4992,14 @@ model CustomerMaterialReturn {
   /// The order the leftover is from, so its fabric reconciles per order.
   soId String?
   so   SalesOrder? @relation("CustomerMaterialReturnOrder", fields: [soId], references: [id])
+  /// The manufacturing order it is left over from (job work Part 5), so a direct MO reconciles too.
+  moId String?
+  mo   ManufacturingOrder? @relation("CustomerMaterialReturnMo", fields: [moId], references: [id])
+  /// When it came back from a job worker first: the receipt it came back on (and so its challan).
+  jobWorkReturnId String?
+  jobWorkReturn   JobWorkReturn? @relation("CustomerReturnFromJobWork", fields: [jobWorkReturnId], references: [id])
   @@index([customerId])
+  @@index([moId])
   @@index([returnDate])
   @@map("customer_material_returns")
 }
@@ -5155,10 +5210,66 @@ model JobWorkReturn {
   lines JobWorkReturnLine[]
 
   debitNotes PurchaseNote[]
+  /// Garments back on it, by colour and size, from a complete outsource (job work Part 4).
+  pieces JobWorkPiecesLine[]
+  /// A settlement, not goods at the gate (job work Part 5): the material the pieces back used, what was consumed
+  /// beyond the BOM's allowance and what is short at the job worker, booked off what is still out. Nothing arrived.
+  settlement Boolean @default(false)
+  /// Leftover customer material sent back to the customer from what came back on this receipt's challan.
+  customerReturns CustomerMaterialReturn[] @relation("CustomerReturnFromJobWork")
+
   @@index([challanId])
   @@index([jobWorkerId])
   @@index([receiveNumber])
   @@map("job_work_returns")
+}
+
+/// Garments back from an order's complete outsource (job work Part 4, 31 Dec 2026), one row per colour and size on
+/// a receipt: counted at our gate and held at Incoming QC — never stock, never usable — until checked. What passes
+/// goes onto our floor at the first stage of ours after the outside work (Final QC) as a bundle, and Packing books it
+/// into finished goods as for garments made on our floor; Incoming QC never stands in for Final QC.
+model JobWorkPiecesLine {
+  id               String             @id @default(cuid())
+  returnId         String
+  jobWorkReturn    JobWorkReturn      @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  moId             String
+  mo               ManufacturingOrder @relation("JobWorkPiecesMo", fields: [moId], references: [id])
+  moLineId         String
+  moLine           MOLine             @relation("JobWorkPiecesMoLine", fields: [moLineId], references: [id])
+  sizeId           String?
+  size             Size?              @relation("JobWorkPiecesSize", fields: [sizeId], references: [id])
+  /// Counted at our gate.
+  receivedQty      Int
+  /// What their challan says, when it is typed.
+  theirQty         Int?
+  /// Their challan says more than was counted (short in transit): why, from Masters → Loss Reasons.
+  shortReasonId    String?
+  shortReason      LossReason?        @relation("JobWorkPiecesShort", fields: [shortReasonId], references: [id], onDelete: Restrict)
+  inspectionStatus InspectionStatus   @default(TO_INSPECT)
+  /// Incoming QC: passed and B-grade go onto the floor; rework goes back to the job worker (still owed); rejected and
+  /// damaged, each with why (Masters, Loss Reasons), go onto the floor held for a decision there.
+  passedQty        Int                @default(0)
+  bGradeQty        Int                @default(0)
+  reworkQty        Int                @default(0)
+  rejectedQty      Int                @default(0)
+  rejectReasonId   String?
+  rejectReason     LossReason?        @relation("JobWorkPiecesReject", fields: [rejectReasonId], references: [id], onDelete: Restrict)
+  damagedQty       Int                @default(0)
+  damagedReasonId  String?
+  damagedReason    LossReason?        @relation("JobWorkPiecesDamage", fields: [damagedReasonId], references: [id], onDelete: Restrict)
+  inspectedAt      DateTime?
+  inspectedById    String?
+  inspectedBy      User?              @relation("JobWorkPiecesInspectedBy", fields: [inspectedById], references: [id])
+  /// The bundle the passed pieces went onto the floor as.
+  bundleId         String?            @unique
+  bundle           ProductionBundle?  @relation("JobWorkPiecesBundle", fields: [bundleId], references: [id])
+  createdAt        DateTime           @default(now())
+  charges          JobWorkCharge[]    @relation("JobWorkChargePieces")
+  proposals        JobWorkProposal[]  @relation("JobWorkProposalPieces")
+
+  @@index([returnId])
+  @@index([moId])
+  @@map("job_work_pieces_lines")
 }
 
 /// An inspection of what came back (JWQ series, docs/15 Phase 3): each piece
@@ -5293,6 +5404,9 @@ model JobWorkCharge {
   /// The Production Floor vendor return it came from (source FLOOR_RETURN).
   wipEventId       String?
   wipEvent         WipEvent?              @relation("JobWorkChargeFloorReturn", fields: [wipEventId], references: [id], onDelete: Restrict)
+  /// Garments that passed Incoming QC (job work Part 5): the pieces line they were checked on.
+  piecesLineId     String?
+  piecesLine       JobWorkPiecesLine?     @relation("JobWorkChargePieces", fields: [piecesLineId], references: [id], onDelete: Restrict)
   createdAt        DateTime               @default(now())
 
   billings JobWorkChargeBilling[]
@@ -5358,6 +5472,9 @@ model JobWorkProposal {
   /// A Production Floor vendor return's damaged pieces (Phase 5): the return, and the piece.
   wipEventId       String?
   wipEvent         WipEvent?              @relation("JobWorkProposalFloorReturn", fields: [wipEventId], references: [id], onDelete: Restrict)
+  /// Garments rejected or damaged at Incoming QC that the job worker pays for (Part 5): their pieces line.
+  piecesLineId     String?
+  piecesLine       JobWorkPiecesLine?     @relation("JobWorkProposalPieces", fields: [piecesLineId], references: [id], onDelete: Restrict)
   itemId           String?
   item             Item?                  @relation("JobWorkProposalItem", fields: [itemId], references: [id], onDelete: Restrict)
   sizeId           String?
@@ -5445,6 +5562,9 @@ model JobWorkReturnLine {
   /// Recorded rather than quietly absorbed, because a unit losing five per cent
   /// every time is a conversation somebody needs to have.
   wastedQty     Decimal            @default(0) @db.Decimal(10, 3)
+  /// Used in the pieces that came back (an order's job work, Part 5): pieces back × the BOM's use per piece with
+  /// its waste %. Consumed into the garments, never loss; 0 on every other receipt.
+  usedQty       Decimal            @default(0) @db.Decimal(10, 3)
   /// Of that process loss, what is above the order's allowed % (the process's own,
   /// in its unit — metres, pieces): "excess loss", for the job worker's bill in
   /// Phase 4; ITC-04 keeps it in losses, named as excess loss (docs/15 §9 F). Frozen at receipt.
@@ -5502,6 +5622,14 @@ model JobWorkReturnLine {
   /// roll was scanned or picked. With its one reason, picked by the clerk.
   byCountQty    Decimal               @default(0) @db.Decimal(10, 3)
   byCountReason JobWorkByCountReason?
+  /// Counted in a pack (a box of 20, from the item's units): the pack and what one held then, for the
+  /// receipt's print. Every quantity on the line stays in the item's own unit (job work Part 4).
+  uomId     String?
+  uom       UOM?     @relation("JobWorkReturnLineUnit", fields: [uomId], references: [id], onDelete: Restrict)
+  uomFactor Decimal? @db.Decimal(12, 4)
+  /// Their challan says more than was counted (short in transit): why, from Masters → Loss Reasons (Part 4).
+  shortReasonId String?
+  shortReason   LossReason? @relation("JobWorkReturnShortReason", fields: [shortReasonId], references: [id], onDelete: Restrict)
   charges      JobWorkCharge[]
   proposals    JobWorkProposal[]
   scraps       JobWorkScrap[]
@@ -5599,6 +5727,25 @@ model ManufacturingOrder {
   /// MO-side rule reads: requisitions, cutting, extra material, finished
   /// goods in, garment tags, the material plan, ITC-04.
   isJobWork        Boolean     @default(false)
+  /// Whose material (31 Dec 2026): the customer's, ours or mixed; copied from the sales order. Empty on older orders.
+  /// CUSTOMER makes every material on the plan the customer's by default.
+  materialSource   MaterialSource?
+  /// The Materials tab's "ours / customer's" switch, saved (31 Dec 2026): the plan's item|department keys turned the
+  /// other way from its default. The material plan reads them, so requisitions, Job Work Out and costs agree.
+  materialSwaps    String[]    @default([])
+  /// How it's made (30 Dec 2026, the owner; job work design Part 2): in our factory, some processes outside, or a
+  /// complete outsource (every production stage outside; our Final QC and Packing stay ours). Separate from
+  /// isJobWork, which is whose material it is. Empty on orders made before it, and by paths that do not ask
+  /// (opening stock): those read it from their stages and keep their routing's own outside stages.
+  makeMode         MOMakeMode?
+  /// Complete outsource: the job worker it goes to and the agreed ₹ per piece (from the BOM's Complete outsource
+  /// row, or typed). Per-stage job workers and rates are on the stages.
+  outsourceJobWorkerId String?
+  outsourceJobWorker   Supplier? @relation("MOOutsourceJobWorker", fields: [outsourceJobWorkerId], references: [id], onDelete: SetNull)
+  outsourceRate        Decimal?  @db.Decimal(10, 2)
+  /// Some processes outside: the processes this order sends out, each with its job worker and ₹ per piece, as
+  /// chosen on the MO form (filled from the BOM's job work rows). None stored: the BOM's rows are read instead.
+  outsideProcesses     MOOutsideProcess[]
   plannedStartDate DateTime?
   plannedEndDate   DateTime?
   actualStartDate  DateTime?
@@ -5689,6 +5836,12 @@ model ManufacturingOrder {
   /// Materials not needed on this order (29 Dec 2026, the owner).
   materialsNotNeeded MoMaterialNotNeeded[] @relation("MoMaterialsNotNeeded")
   materialHandovers MaterialHandover[] @relation("MaterialHandovers")
+  /// Garments back from its complete outsource (job work Part 4).
+  jobWorkPieces     JobWorkPiecesLine[] @relation("JobWorkPiecesMo")
+  /// The customer's leftover material sent back from it (job work Part 5).
+  customerMaterialReturns CustomerMaterialReturn[] @relation("CustomerMaterialReturnMo")
+  /// Its Job Work Out send lists for the store phone (31 Dec 2026): one QR for the whole send.
+  jobWorkOutPickLists IssuePickList[] @relation("JobWorkOutPickLists")
 }
 
 /// An item's process chosen on one order (26 Dec 2026): who draws it and the stage that uses it, for this order
@@ -5733,8 +5886,13 @@ model MoMaterialNotNeeded {
 /// issue's own rules when Issue is pressed, and every quantity comes off its own sticker. Issued once.
 model IssuePickList {
   id          String              @id @default(cuid())
-  mrId        String
-  mr          MaterialRequisition @relation("IssuePickLists", fields: [mrId], references: [id], onDelete: Cascade)
+  /// The requisition it issues; empty on a Job Work Out send list, which names its order instead.
+  mrId        String?
+  mr          MaterialRequisition? @relation("IssuePickLists", fields: [mrId], references: [id], onDelete: Cascade)
+  /// A Job Work Out send list (31 Dec 2026, the owner: "One QR for all … just like scanning each sticker"): the order
+  /// whose materials go to the job worker. Its body is the whole send: target, job worker, stickers, typed lines, dispatch.
+  moId        String?
+  mo          ManufacturingOrder? @relation("JobWorkOutPickLists", fields: [moId], references: [id], onDelete: Cascade)
   /// The issue's own body: { stickers: [{ packageId, lineId, qty, fifoReason?, toContractorId? }], lines: [...] }.
   body        Json
   createdById String
@@ -5746,6 +5904,7 @@ model IssuePickList {
   result      Json?
 
   @@index([mrId])
+  @@index([moId])
   @@map("issue_pick_lists")
 }
 
@@ -5824,6 +5983,7 @@ model MOLine {
   sizeChanges   SizeChange[]
 
   challanValues FloorChallanValue[]
+  jobWorkPieces JobWorkPiecesLine[] @relation("JobWorkPiecesMoLine")
   @@index([soLineId])
   @@map("mo_lines")
 }
@@ -5905,8 +6065,18 @@ model CuttingOrder {
   wipEvents WipEvent[]         @relation("CuttingEvents")
   layRolls  CuttingLayRoll[]
 
+  /// Made by a job worker (a complete outsource, job work Part 4), never cut here: the record its garments' bundles
+  /// hang from once they pass Incoming QC. Kept out of lays and fabric use as an opening one is (isOpening).
+  madeOutside    Boolean            @default(false)
+  /// Cut by a job worker (job work Part 6): the MO's Job Work Out order for its cutting, whose challan took the
+  /// fabric to them. Its fabric is accounted on that order (Settle), not against the fabric issued to our floor.
+  /// Set on the issue and carried to each batch received against it. Empty for every cut of ours.
+  jobWorkOrderId String?
+  jobWorkOrder   JobWorkOrder?      @relation("CuttingAtJobWorker", fields: [jobWorkOrderId], references: [id], onDelete: Restrict)
+
   @@index([layGroup])
   @@index([receiptOfId])
+  @@index([jobWorkOrderId])
   @@map("cutting_orders")
 }
 
@@ -6008,6 +6178,13 @@ enum ProcessKind {
   OTHER
 }
 
+/// How an order is made (job work design Part 2, 30 Dec 2026).
+enum MOMakeMode {
+  IN_HOUSE
+  SOME_OUTSIDE
+  COMPLETE_OUTSOURCE
+}
+
 /// Done on our own floor, or given to an outside unit.
 enum StepExecution {
   IN_HOUSE
@@ -6086,6 +6263,10 @@ enum WipEventType {
   REGROUP
   /// A damaged panel cut again from a same-shade end-bit and put back in its bundle (docs/16 §22, P12).
   RECUT
+  /// Garments made outside (a complete outsource) put onto the floor as they pass Incoming QC, at our first stage after
+  /// the outside work (job work Part 4): like OPENING it only adds pieces and they have passed the stages before —
+  /// but none of those stages is counted as ours.
+  JOB_WORK_IN
 }
 
 /// How a stock transfer travels: straight there, or on the road first.
@@ -6130,6 +6311,13 @@ enum JobWorkOrderStatus {
 enum JobWorkMode {
   SAME_ITEM
   CONVERTS
+}
+
+/// What an order's own job work order covers (job work design Part 3, 31 Dec 2026): one outside process of the MO,
+/// or its complete outsource. Empty on every other order (the hub's own, the floor's).
+enum MoJobWorkScope {
+  PROCESS
+  COMPLETE
 }
 
 /// How a job worker's charge is counted.
@@ -6188,6 +6376,10 @@ model MOStep {
   departmentId  String
   department    Department         @relation(fields: [departmentId], references: [id])
   execution     StepExecution      @default(IN_HOUSE)
+  /// Done outside: the job worker it normally goes to (a supplier marked Job worker), from the BOM or picked in Set
+  /// up stages. A default for Job Work Out, which may send to another (a split). Empty when done here.
+  jobWorkerId   String?
+  jobWorker     Supplier?          @relation("MOStepJobWorker", fields: [jobWorkerId], references: [id], onDelete: SetNull)
   /// The unit it normally goes to: one of our lines, or an outside unit.
   workstationId String?
   workstation   Workstation?       @relation("MOStepUnit", fields: [workstationId], references: [id])
@@ -6284,6 +6476,8 @@ model ProductionBundle {
   @@index([washLotId])
   @@map("production_bundles")
   garments Garment[] @relation("GarmentBundle")
+  /// Made from garments back from a job worker, as they passed Incoming QC (job work Part 4).
+  fromJobWork JobWorkPiecesLine? @relation("JobWorkPiecesBundle")
 }
 
 /// Something that happened on the floor: a cutting, a transfer sent or
@@ -6697,6 +6891,14 @@ model JobWorkOrder {
   inspectionRequired Boolean       @default(false)
   /// Made for goods already out when Job Work Out went live (docs/15 §5.3).
   isLegacy           Boolean       @default(false)
+  /// Made by the MO's Job Work Out (job work design Part 3): one outside process of the order, or its complete
+  /// outsource. Its receipts are always held for QC (Part 4). Empty on the hub's own orders and the floor's.
+  moScope            MoJobWorkScope?
+  /// The Service Purchase Order this job work is backed by (job work Part 5, decision 15): made with an MO's job
+  /// work order, the process as the service, the order's pieces at its rate. The job worker's bill is booked against
+  /// it from Book bill; the Expenses screen does not bill it a second time. Empty on the hub's own orders.
+  servicePoId        String?
+  servicePo          PurchaseOrder? @relation("JobWorkServicePo", fields: [servicePoId], references: [id], onDelete: Restrict)
   releasedAt         DateTime?
   releasedById       String?
   releasedBy         User?         @relation("JobWorkOrderReleasedBy", fields: [releasedById], references: [id])
@@ -6717,7 +6919,10 @@ model JobWorkOrder {
 
   charges   JobWorkCharge[]
   proposals JobWorkProposal[]
+  /// Cut by the job worker on this order (job work Part 6): the issues and batches on the MO's cutting sheet.
+  cuttings  CuttingOrder[]    @relation("CuttingAtJobWorker")
   @@index([source, status])
+  @@index([servicePoId])
   @@index([vendorId, status])
   @@index([moId])
   @@map("job_work_orders")
@@ -7840,6 +8045,7 @@ model Size {
   buyerBarcodes BuyerBarcode[]
   cartonLines FgCartonLine[] @relation("FgCartonLineSize")
   jobWorkFloorProposals JobWorkProposal[] @relation("JobWorkProposalSize")
+  jobWorkPieces JobWorkPiecesLine[] @relation("JobWorkPiecesSize")
 }
 
 model SalesOrderLineSize {
@@ -9601,6 +9807,10 @@ model LossReason {
   jobWorkLostLines JobWorkReturnLine[] @relation("JobWorkReturnLostReason")
   jobWorkReturnRejects JobWorkReturnLine[] @relation("JobWorkReturnRejectReason")
   jobWorkProposals JobWorkProposal[]   @relation("JobWorkProposalReason")
+  jobWorkPiecesRejects JobWorkPiecesLine[] @relation("JobWorkPiecesReject")
+  jobWorkPiecesDamages JobWorkPiecesLine[] @relation("JobWorkPiecesDamage")
+  jobWorkPiecesShorts  JobWorkPiecesLine[] @relation("JobWorkPiecesShort")
+  jobWorkReturnShorts  JobWorkReturnLine[] @relation("JobWorkReturnShortReason")
   @@map("loss_reasons")
 }
 
@@ -10446,4 +10656,26 @@ model JobWorkScrap {
   @@index([returnLineId])
   @@index([disposal, invoiceDate])
   @@map("job_work_scrap")
+}
+
+/// A process an order sends to a job worker when only some go outside (job work design Part 2, 30 Dec 2026, the
+/// owner: "Prefill job work charges from the BOM wherever available"). Chosen on the MO form, filled from the
+/// BOM's job work rows; the order's stages follow it when they are loaded. Read by process, so it holds whichever
+/// routing the stages come from.
+model MOOutsideProcess {
+  id          String             @id @default(cuid())
+  moId        String
+  mo          ManufacturingOrder @relation(fields: [moId], references: [id], onDelete: Cascade)
+  operationId String
+  operation   Operation          @relation(fields: [operationId], references: [id])
+  /// Who does it: a supplier marked Job worker. Empty: asked when it is sent.
+  jobWorkerId String?
+  jobWorker   Supplier?          @relation("MOOutsideProcessJobWorker", fields: [jobWorkerId], references: [id], onDelete: SetNull)
+  /// ₹ per piece agreed for this process on this order (from the BOM's row, or typed).
+  rate        Decimal?           @db.Decimal(10, 2)
+  sortOrder   Int                @default(0)
+
+  @@unique([moId, operationId])
+  @@index([jobWorkerId])
+  @@map("mo_outside_processes")
 }

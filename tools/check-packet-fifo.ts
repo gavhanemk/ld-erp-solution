@@ -109,7 +109,7 @@ async function main() {
     const p1 = await inward(50, 'GRN-A', 5)
     check('2. 50 in on a receipt: one sticker, balance 50', Number(p1.qty) === 50 && p1.status === 'IN_STOCK', p1.code)
     const mr = await prisma.materialRequisition.create({
-      data: { mrNumber: `${tag}-MR`, departmentId: dept.id, status: 'APPROVED', lines: { create: [{ itemId: item.id, requestedQty: 400, warehouseId: storeA.id }] } },
+      data: { mrNumber: `${tag}-MR`, departmentId: dept.id, status: 'APPROVED', lines: { create: [{ itemId: item.id, requestedQty: 400, warehouseId: storeA.id, approval: 'APPROVED' }] } },
       include: { lines: true },
     })
     made.mrId = mr.id
@@ -215,9 +215,12 @@ async function main() {
     // way to reach that window from a requisition issue, by design, so this
     // tool no longer tries to. It still applies to stock going out without
     // going through a requisition at all (test 15 below), which is untouched.
-    const typed = async (qty: number, as: 'admin' | 'clerk' = 'admin') => call('POST', `/inventory/requisitions/${mr.id}/issue`, { lines: [{ lineId, issueQty: qty, warehouseId: storeA.id }] }, as)
+    // A packet item issues by quantity (28 Dec 2026): a typed quantity takes only stock with no sticker, never a sticker
+    // by itself — the stickers are selected oldest first and scanned (31 Dec 2026, the owner).
+    const typed = async (qty: number, as: 'admin' | 'clerk' = 'admin', unscannedReason?: string) =>
+      call('POST', `/inventory/requisitions/${mr.id}/issue`, { lines: [{ lineId, issueQty: qty, warehouseId: storeA.id, unscannedReason }] }, as)
     r = await typed(5)
-    check('14. a typed issue of packaged stock is refused outright, not proposed for the labels window', r.status === 400 && r.body.code === 'SCAN_TO_ISSUE', r.body.message)
+    check('14. a typed issue of stock that is on its stickers is refused: select them and scan them', r.status === 400 && r.body.code === 'FROM_STICKERS', r.body.message)
 
     // ── Stock leaving without a scan keeps the sticker ──────────────────
     const before = await prisma.stockPackage.findUniqueOrThrow({ where: { id: older.id } })
@@ -226,20 +229,23 @@ async function main() {
     check('15. stock going out without a scan comes off the oldest packet, same code', after.status === 'IN_STOCK' && Number(after.qty) === Number(before.qty) - 7 && after.code === older.code, `${before.qty} → ${after.qty}`)
 
     // ── Stickered stock can never be typed (18 Dec 2026: mandatory, not a Settings choice) ──
-    r = await typed(5)
-    check('16. typing an issue of stickered stock is always refused, with no setting to turn it off', r.status === 400 && r.body.code === 'SCAN_TO_ISSUE', r.body.message)
-    // Stock of a stickered item with no sticker yet is not typed out either: it is stickered first.
+    r = await typed(5, 'admin', 'No scanner here')
+    check('16. typing an issue of stickered stock is always refused, even with a reason, with no setting to turn it off', r.status === 400 && r.body.code === 'FROM_STICKERS', r.body.message)
+    // Stock of a stickered item with no sticker yet: stickered first and scanned, or issued as it is only with a reason.
     await prisma.$transaction((tx) => recordMovement(tx, { itemId: item.id, warehouseId: storeA.id, transactionType: 'OPENING', direction: 'IN', qty: 3, unitRate: 2, referenceType: 'ZZCHECK', referenceId: `${tag}-LOOSE` }))
     const loose = await typed(3)
     check(
-      '   not even the 3 without a sticker can be typed: the refusal says to sticker it first',
-      loose.status === 400 && loose.body.code === 'SCAN_TO_ISSUE' && String(loose.body.message).includes('no sticker yet'),
+      '   the 3 without a sticker are not typed out with no reason: make its stickers, or say why',
+      loose.status === 400 && loose.body.code === 'NO_SCAN_REASON' && String(loose.body.message).includes('has no sticker'),
       loose.body.message,
     )
     const byScan = await scanIssue(older.id, 2)
     check('   a scan still issues as before', byScan.status === 200, byScan.body.message)
-    const stillRefused = await typed(1)
-    check('   and still refused afterwards, not just the first time', stillRefused.status === 400 && stillRefused.body.code === 'SCAN_TO_ISSUE', stillRefused.body.message)
+    const withWhy = await typed(3, 'admin', 'No sticker printed yet')
+    const whyMove = await prisma.stockLedger.findFirst({ where: { itemId: item.id, referenceId: mr.id, notes: { contains: 'issued without a sticker: No sticker printed yet' } }, select: { outQty: true } })
+    check('   with a reason picked, the 3 go, and the store’s history keeps why', withWhy.status === 200 && Number(whyMove?.outQty) === 3, `${withWhy.status} ${withWhy.body.message}`)
+    const stillRefused = await typed(1, 'admin', 'No scanner here')
+    check('   and the rest, on its stickers, is still refused, not just the first time', stillRefused.status === 400 && stillRefused.body.code === 'FROM_STICKERS', stillRefused.body.message)
 
     // ── Reports ─────────────────────────────────────────────────────────
     const bal = await call('GET', `/reports/packet-balances/run?warehouseId=${storeA.id}&categoryId=${cat.id}`)

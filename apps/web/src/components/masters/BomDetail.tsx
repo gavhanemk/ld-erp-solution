@@ -448,7 +448,9 @@ export function BomDetail({ bom, inSheet = false }: { bom: Bom; /** In a window:
                           <td className="whitespace-nowrap">{line.componentItem?.uom?.symbol ?? <span className="text-muted-foreground">—</span>}</td>
                           {wasteful && <td className="whitespace-nowrap text-right">{percent(line.wastagePercent)}</td>}
                           {wasteful && <td className="whitespace-nowrap text-right font-medium">{qty(line.effectiveQty)}</td>}
-                          <td className="whitespace-nowrap text-right">{formatRupees(line.unitCost)}</td>
+                          <td className="whitespace-nowrap text-right">
+                            {line.unitCost == null ? <span className="text-muted-foreground">—</span> : formatRupees(line.unitCost)}
+                          </td>
                           <td className="whitespace-nowrap text-right font-semibold">{formatRupees(line.totalCost)}</td>
                         </tr>
 
@@ -529,7 +531,10 @@ export function BomDetail({ bom, inSheet = false }: { bom: Bom; /** In a window:
                     <tbody>
                       {costLines.map((c, i) => (
                         <tr key={c.id ?? i}>
-                          <td className="font-medium">{c.name}</td>
+                          <td className="font-medium">
+                            {c.name}
+                            {c.kind === 'JOB_WORK' && c.supplier && <span className="font-normal text-muted-foreground"> · {c.supplier.name}</span>}
+                          </td>
                           <td className="whitespace-nowrap">{c.kind === 'LABOUR' ? 'Labour' : c.kind === 'JOB_WORK' ? 'Job work' : 'Overhead'}</td>
                           <td className="whitespace-nowrap">
                             <div className="max-w-[12rem] truncate" title={c.department?.name}>

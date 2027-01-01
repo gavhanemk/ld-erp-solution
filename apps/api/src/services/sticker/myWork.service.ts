@@ -15,7 +15,7 @@ type Db = Prisma.TransactionClient | PrismaClient
 
 const DAY = 24 * 60 * 60 * 1000
 /** The events that put pieces in somebody's hand at a step: who took them in holds them (floor.service's holders). */
-const HELD_BY = ['RECEIVE', 'EXCESS', 'OPENING', 'SETTLE'] as Prisma.EnumWipEventTypeFilter['in']
+const HELD_BY = ['RECEIVE', 'EXCESS', 'OPENING', 'SETTLE', 'JOB_WORK_IN'] as Prisma.EnumWipEventTypeFilter['in']
 const daysSince = (d: Date | null | undefined) => (d ? Math.max(0, Math.floor((Date.now() - d.getTime()) / DAY)) : null)
 /** Midnight today in the mill's time (IST), as a moment. */
 function startOfTodayIst() {

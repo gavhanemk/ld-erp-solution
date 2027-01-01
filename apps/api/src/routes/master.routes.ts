@@ -3934,7 +3934,12 @@ const bomInclude = {
   updatedBy: { select: { id: true, name: true } },
   costLines: {
     orderBy: { sortOrder: 'asc' as const },
-    include: { department: { select: { id: true, code: true, name: true } } },
+    include: {
+      department: { select: { id: true, code: true, name: true } },
+      // Job work (30 Dec 2026): the process sent out and who does it.
+      operation: { select: { id: true, name: true } },
+      supplier: { select: { id: true, code: true, name: true } },
+    },
   },
   routing: {
     select: {
@@ -3998,6 +4003,9 @@ const storedCostRows = (
     departmentId: string | null
     basis: 'PER_PIECE' | 'PERCENT'
     value: unknown
+    operationId?: string | null
+    supplierId?: string | null
+    completeOutsource?: boolean
   }>,
 ): IncomingCostLine[] =>
   rows.map((r) => ({
@@ -4006,6 +4014,9 @@ const storedCostRows = (
     departmentId: r.departmentId,
     basis: r.basis,
     value: Number(r.value),
+    operationId: r.operationId ?? null,
+    supplierId: r.supplierId ?? null,
+    completeOutsource: r.completeOutsource ?? false,
   }))
 
 /**
@@ -4095,6 +4106,59 @@ async function assertCostDepartmentsExist(rows: IncomingCostLine[] | undefined) 
     throw new AppError('One of those departments no longer exists', 400, 'INVALID_DEPARTMENT')
   }
 }
+
+/**
+ * The costing rows as they are saved (30 Dec 2026, the owner: a Job Work row names the process and a job worker who
+ * does job work for us). A process row takes its process's name and department, so the cost sheet and the routing
+ * read it as before; the complete outsource row is every process, so it has neither. A job worker must be a
+ * supplier marked Job worker — unless already on this BOM (or the one it is copied from), so a BOM whose job worker
+ * was un-marked later still saves. Rows typed before, with a name and no process, save as they are.
+ */
+async function shapeCostRows(rows: IncomingCostLine[] | undefined, keptSuppliers: Set<string>): Promise<IncomingCostLine[] | undefined> {
+  if (!rows) return rows
+  await assertCostDepartmentsExist(rows)
+  const jobWork = rows.filter((r) => r.kind === 'JOB_WORK')
+  const opIds = [...new Set(jobWork.filter((r) => !r.completeOutsource).map((r) => r.operationId).filter((id): id is string => Boolean(id)))]
+  const ops = opIds.length ? await prisma.operation.findMany({ where: { id: { in: opIds } }, select: { id: true, name: true, departmentId: true } }) : []
+  if (ops.length !== opIds.length) {
+    throw new AppError('One of those processes no longer exists. Pick it again from Masters → Processes.', 400, 'INVALID_OPERATION')
+  }
+  const supplierIds = [...new Set(jobWork.map((r) => r.supplierId).filter((id): id is string => Boolean(id)))]
+  const suppliers = supplierIds.length
+    ? await prisma.supplier.findMany({ where: { id: { in: supplierIds } }, select: { id: true, name: true, isJobWorker: true, isActive: true } })
+    : []
+  if (suppliers.length !== supplierIds.length) throw new AppError('One of those job workers no longer exists.', 400, 'INVALID_SUPPLIER')
+  // One already on the BOM is kept, even if since un-marked or switched off; a new pick must be an active job worker.
+  const switchedOff = suppliers.filter((x) => !x.isActive && !keptSuppliers.has(x.id))
+  if (switchedOff.length > 0) {
+    throw new AppError(
+      `${switchedOff.map((x) => x.name).join(', ')} ${switchedOff.length === 1 ? 'is' : 'are'} switched off in Masters → Suppliers. Pick another job worker.`,
+      400,
+      'BOM_JOB_WORKER_INACTIVE',
+    )
+  }
+  const notJobWorkers = suppliers.filter((x) => !x.isJobWorker && !keptSuppliers.has(x.id))
+  if (notJobWorkers.length > 0) {
+    const named = notJobWorkers.map((x) => x.name).join(', ')
+    throw new AppError(
+      `${named} ${notJobWorkers.length === 1 ? 'is' : 'are'} not marked as a job worker. Tick "Job worker" on the supplier in Masters → Suppliers, or pick another.`,
+      400,
+      'BOM_NOT_JOB_WORKER',
+    )
+  }
+  const opById = new Map(ops.map((o) => [o.id, o]))
+  return rows.map((r) => {
+    if (r.kind !== 'JOB_WORK') return r
+    if (r.completeOutsource) return { ...r, name: 'Complete outsource', departmentId: null, operationId: null }
+    const op = r.operationId ? opById.get(r.operationId) : undefined
+    // The department sent (a routing step's, when filled from a route) is kept; else the process's own.
+    return op ? { ...r, name: op.name, departmentId: r.departmentId || op.departmentId } : r
+  })
+}
+
+/** The job workers already on a BOM's costing rows: kept when it is saved again (shapeCostRows). */
+const jobWorkersOn = (rows: Array<{ supplierId?: string | null }> | undefined) =>
+  new Set((rows ?? []).map((r) => r.supplierId).filter((id): id is string => Boolean(id)))
 
 /**
  * Costing and pricing are for the people with "See costs & margins" (Role
@@ -4543,11 +4607,11 @@ router.get('/bom/:id/history', requirePermission(MODULE, 'view'), async (req: Au
 })
 
 router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
-  const { lines, costLines, styleId, color, colors, version, notes, isActive, copiedFromId, routingId, baseSizeId } =
+  const { lines, costLines: costLinesSent, styleId, color, colors, version, notes, isActive, copiedFromId, routingId, baseSizeId } =
     createBomSchema.parse(req.body)
   const source = copiedFromId ? await prisma.bOM.findUnique({ where: { id: copiedFromId }, include: bomInclude }) : null
   if (copiedFromId && !source) throw new AppError('Source BOM not found', 404, 'NOT_FOUND')
-  assertMayCost(req, costLines)
+  assertMayCost(req, costLinesSent)
   // Left out, the source's; sent as null, none: a new version saved in one call may clear them (LD-547).
   let copyBaseSize = baseSizeId !== undefined ? baseSizeId : (source?.baseSizeId ?? null)
   const copyRouting = routingId !== undefined ? routingId : (source?.styleId === styleId ? source.routingId : null)
@@ -4581,7 +4645,7 @@ router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest
       }
     }
   }
-  await assertCostDepartmentsExist(costLines)
+  const costLines = await shapeCostRows(costLinesSent, jobWorkersOn(source?.costLines))
   await assertActiveForBom(styleId, lines, new Set(), true)
 
   let useVersion = version ?? '1.0'
@@ -4658,9 +4722,10 @@ router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest
 })
 
 router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
-  const { lines: linesSent, costLines, version, notes, isActive, routingId, baseSizeId, colors } =
+  const { lines: linesSent, costLines: costLinesSent, version, notes, isActive, routingId, baseSizeId, colors } =
     updateBomSchema.parse(req.body)
-  assertMayCost(req, costLines)
+  assertMayCost(req, costLinesSent)
+  let costLines: IncomingCostLine[] | undefined = costLinesSent
 
   const before = await prisma.bOM.findUnique({ where: { id: req.params.id }, include: bomInclude })
   if (!before) throw new AppError('BOM not found', 404, 'NOT_FOUND')
@@ -4733,7 +4798,7 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
   const nextBaseSizeId = baseSizeId !== undefined ? baseSizeId : before.baseSizeId
   if (changesCosting) {
     await assertBomRefsExist(before.styleId, nextRoutingId, lines, nextBaseSizeId)
-    await assertCostDepartmentsExist(costLines)
+    costLines = await shapeCostRows(costLines, jobWorkersOn(before.costLines))
     await assertActiveForBom(
       before.styleId,
       lines,
@@ -4928,7 +4993,7 @@ router.patch(
     if (rateless.length > 0) {
       const names = rateless.map((l) => itemNamed(l.componentItem)).join(', ')
       throw new AppError(
-        `${rateless.length} component${rateless.length === 1 ? ' has' : 's have'} no rate yet — ${names}. Set a rate on the item, or type one on the line, before approving.`,
+        `${rateless.length} component${rateless.length === 1 ? ' has' : 's have'} no rate yet — ${names}. Type a rate on the line, or use Use from Item, before approving.`,
         409,
         'BOM_NO_RATE',
       )
@@ -5260,6 +5325,9 @@ router.post('/bom/:id/copy', requirePermission(MODULE, 'create'), async (req: Au
                   value: c.value,
                   amount: c.amount,
                   sortOrder: c.sortOrder,
+                  operationId: c.operationId,
+                  supplierId: c.supplierId,
+                  completeOutsource: c.completeOutsource,
                 })),
               },
             }

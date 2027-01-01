@@ -31,6 +31,7 @@ const TABLES = {
   jobWorkCharge: 'job_work_charges',
   jobWorkBillRequest: 'job_work_bill_requests',
   supplierPayment: 'supplier_payments',
+  manufacturingOrder: 'manufacturing_orders',
 } as const
 
 /**
@@ -51,6 +52,6 @@ export async function lockRow(tx: Prisma.TransactionClient, table: keyof typeof 
  * references it (its FOR KEY SHARE check) does not wait: with FOR UPDATE a
  * bill holding a PO and a receipt holding the supplier deadlocked.
  */
-export async function lockRowNoKey(tx: Prisma.TransactionClient, table: 'supplier' | 'purchaseOrder', id: string) {
+export async function lockRowNoKey(tx: Prisma.TransactionClient, table: 'supplier' | 'purchaseOrder' | 'manufacturingOrder', id: string) {
   await tx.$queryRawUnsafe(`SELECT id FROM ld_erp."${TABLES[table]}" WHERE id = $1 FOR NO KEY UPDATE`, id)
 }

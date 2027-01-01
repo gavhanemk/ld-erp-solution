@@ -1848,12 +1848,60 @@ interface BackRow {
   challanLineId: string
   /** A line that went out on stickers comes back by them (docs/15 §24). */
   st: StickerState
+  /** Counted in a pack of the item (job work Part 4): its unit ('' = the item's own) and how many. Received follows it. */
+  packUomId: string
+  packQty: string
+  /** Their challan says more than was counted: why, a loss reason (Part 4). */
+  shortReason: string
 }
 
 /** Out on more than one round (first time, rework 1, rework 2…): each line names its challan (R32). */
 const mixedRounds = (p: PendingLine) => new Set(p.challanLines.map((c) => c.reworkRound)).size > 1
 
-const emptyBack = (): BackRow => ({ received: '', their: null, loss: '', unworked: '', damaged: '', damagedReason: '', rejected: '', rejectedReason: '', weight: '', warehouseId: '', more: false, actualUse: '', actualUseReason: '', challanLineId: '', st: emptyStickers() })
+const emptyBack = (): BackRow => ({ received: '', their: null, loss: '', unworked: '', damaged: '', damagedReason: '', rejected: '', rejectedReason: '', weight: '', warehouseId: '', more: false, actualUse: '', actualUseReason: '', challanLineId: '', st: emptyStickers(), packUomId: '', packQty: '', shortReason: '' })
+
+/** The pack a row is counted in, when it is one of the item's (job work Part 4). */
+const packOfRow = (p: PendingLine, r: BackRow) => (r.packUomId ? (p.packs ?? []).find((u) => u.uomId === r.packUomId) : undefined)
+
+/**
+ * Under Received, for an item that has packs (a box of 20): count in packs, and Received
+ * fills itself in the item's own unit. The receipt keeps the pack for its print.
+ */
+function PackCount({ p, r, own, label, onRow }: { p: PendingLine; r: BackRow; own: string; label: string; onRow: (patch: Partial<BackRow>) => void }) {
+  const pack = packOfRow(p, r)
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-pack-count>
+      <span>Counted in</span>
+      <select className="form-input h-7 w-auto px-1 py-0 text-xs" value={r.packUomId} onChange={(e) => onRow({ packUomId: e.target.value, packQty: '' })} aria-label={`Counted in: ${label}`}>
+        <option value="">{own || 'its own unit'}</option>
+        {(p.packs ?? []).map((u) => (
+          <option key={u.uomId} value={u.uomId}>
+            {u.symbol} of {fmt(u.factor)} {own}
+          </option>
+        ))}
+      </select>
+      {pack && (
+        <>
+          <input
+            className="form-input h-7 w-20 px-1 py-0 text-right text-xs tabular-nums"
+            inputMode="decimal"
+            value={r.packQty}
+            onChange={(e) => {
+              const v = e.target.value
+              onRow({ packQty: v, received: v.trim() === '' ? '' : String(round3(num(v) * pack.factor)) })
+            }}
+            aria-label={`${pack.symbol} received: ${label}`}
+          />
+          {num(r.packQty) > 0 && (
+            <span className="text-foreground">
+              = {fmt(round3(num(r.packQty) * pack.factor))} {own}
+            </span>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
 /** What Receive back saved: the receipts (one per challan settled), and how much waits for inspection. */
@@ -2147,6 +2195,13 @@ export function ReceiveJobWorkDialog({
         receivedQty: num(r.received),
         // Their count, kept as it is: a difference is held against the job worker, never written over.
         ...(r.their != null || countedIn(r) > 0 ? { theirQty: r.their != null ? num(r.their) : countedIn(r) } : {}),
+        // Counted in a pack, when Received is still what the packs make (Part 4): kept for the print.
+        ...(() => {
+          const pack = packOfRow(p, r)
+          return pack && num(r.received) > 0 && Math.abs(round3(num(r.packQty) * pack.factor) - num(r.received)) < 0.0005 ? { uomId: pack.uomId } : {}
+        })(),
+        // Short in transit, and why (Part 4).
+        ...(r.their != null && num(r.their) - countedIn(r) > 0.0005 && r.shortReason ? { shortReasonId: r.shortReason } : {}),
         ...(converts(p) ? { unworkedQty: num(r.unworked) } : {}),
         processLossQty: num(r.loss),
         damagedNotReturnedQty: num(r.damaged),
@@ -2580,19 +2635,39 @@ export function ReceiveJobWorkDialog({
                         ) : (
                         <>
                         <div className={`mt-2 grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2 ${conv ? 'lg:grid-cols-6' : 'lg:grid-cols-4'}`}>
-                          <label className="block min-w-0">
-                            <span className="form-label">Received</span>
-                            {qtyBox(r.received, (v) => setRow(p.orderLineId, { received: v }), `Received: ${backName(p)}`, outUom(p), bad)}
-                          </label>
-                          <label className="block min-w-0">
-                            <span className="form-label">Their challan says</span>
-                            {qtyBox(r.their ?? (num(r.rejected) > 0 ? String(countedIn(r)) : r.received), (v) => setRow(p.orderLineId, { their: v }), `Their challan says: ${backName(p)}`, outUom(p))}
+                          <div className="block min-w-0">
+                            <label className="block min-w-0">
+                              <span className="form-label">Received</span>
+                              {qtyBox(
+                                r.received,
+                                (v) => {
+                                  // Typed in the item's own unit while counting in packs: the packs follow it.
+                                  const pack = packOfRow(p, r)
+                                  setRow(p.orderLineId, { received: v, ...(pack ? { packQty: v.trim() === '' ? '' : String(round3(num(v) / pack.factor)) } : {}) })
+                                },
+                                `Received: ${backName(p)}`,
+                                outUom(p),
+                                bad,
+                              )}
+                            </label>
+                            {(p.packs?.length ?? 0) > 0 && <PackCount p={p} r={r} own={outUom(p)} label={backName(p)} onRow={(patch) => setRow(p.orderLineId, patch)} />}
+                          </div>
+                          <div className="block min-w-0">
+                            <label className="block min-w-0">
+                              <span className="form-label">Their challan says</span>
+                              {qtyBox(r.their ?? (num(r.rejected) > 0 ? String(countedIn(r)) : r.received), (v) => setRow(p.orderLineId, { their: v }), `Their challan says: ${backName(p)}`, outUom(p))}
+                            </label>
                             {r.their != null && (
-                              <button type="button" className="btn-ghost h-6 w-full justify-end px-0 text-[11px]" onClick={() => setRow(p.orderLineId, { their: null })}>
+                              <button type="button" className="btn-ghost h-6 w-full justify-end px-0 text-[11px]" onClick={() => setRow(p.orderLineId, { their: null, shortReason: '' })}>
                                 Same as received
                               </button>
                             )}
-                          </label>
+                            {r.their != null && num(r.their) - countedIn(r) > 0.0005 && (
+                              <div className="mt-1" title="Short in transit: still held against the job worker. Say why, if you know.">
+                                <ReasonSelect reasons={reasons} kind={p.kind} value={r.shortReason} onChange={(v) => setRow(p.orderLineId, { shortReason: v })} label={`Why short: ${backName(p)}`} />
+                              </div>
+                            )}
+                          </div>
                           <label className="block min-w-0">
                             <span className="form-label">Process loss</span>
                             {qtyBox(r.loss, (v) => setRow(p.orderLineId, { loss: v }), `Process loss: ${p.inputItem.name}`, inUom(p))}

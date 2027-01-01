@@ -477,7 +477,7 @@ const poReceivingInclude = {
  * Where the goods go is still recorded on the order — the delivery address and
  * the customer — it just no longer changes the tax.
  */
-async function purchaseTaxContext(tx: Prisma.TransactionClient, supplierId: string) {
+export async function purchaseTaxContext(tx: Prisma.TransactionClient, supplierId: string) {
   const [company, supplier] = await Promise.all([
     tx.company.findFirst({ select: { stateCode: true, gstin: true } }),
     tx.supplier.findUnique({
@@ -525,7 +525,7 @@ async function purchaseTaxContext(tx: Prisma.TransactionClient, supplierId: stri
  * the supplier itself, so an order raised against a supplier nobody has given
  * addresses to still carries one.
  */
-async function supplierBillingAddress(
+export async function supplierBillingAddress(
   tx: Prisma.TransactionClient,
   supplierId: string,
   addressId?: string | null
@@ -645,7 +645,7 @@ async function customerDeliveryState(tx: Prisma.TransactionClient, customerId: s
  * supplier's bill under reverse charge still has GST worked out — we pay it to
  * the government ourselves — so it is split like a registered supplier's.
  */
-function purchaseSplit(
+export function purchaseSplit(
   tax: { isIntraState: boolean; supplierIsUnregistered: boolean },
   reverseCharge = false
 ): GstSplit {
@@ -708,7 +708,7 @@ type ResolvedCharge = { config?: ChargeTaxSnapshot; chargeTypeId: string; amount
  * discount and before tax; `subtotal` is those added up; `taxable` is the
  * goods alone after every discount; the GST figures cover goods and charges.
  */
-function priceOrder(
+export function priceOrder(
   lines: z.infer<typeof lineSchema>[],
   orderDiscount: number,
   split: GstSplit,
@@ -3211,10 +3211,32 @@ async function checkServiceLines(
   tx: Prisma.TransactionClient,
   lines: Array<{ poLineId?: string | null; qty: number }>,
   supplierId: string,
-  excludeBillId?: string
+  excludeBillId?: string,
+  /** Booked from Job Work Out's Book bill, which may bill a job work order's Service Purchase Order. */
+  jobWorkBill = false
 ): Promise<string[]> {
   const ids = [...new Set(lines.map((l) => l.poLineId).filter((id): id is string => Boolean(id)))]
   if (ids.length === 0) return []
+
+  /*
+   * A job work order's Service Purchase Order (job work Part 5) is billed from Job Work Out's Book bill only, against
+   * the pieces that passed — so the same work is never billed twice, once there and once here. A bill booked there
+   * and edited here keeps its lines.
+   */
+  if (!jobWorkBill) {
+    const jobWork = await tx.jobWorkOrder.findFirst({
+      where: { servicePo: { lines: { some: { id: { in: ids } } } } },
+      select: { orderNumber: true, servicePo: { select: { poNumber: true } } },
+    })
+    const bookedThere = excludeBillId ? (await tx.jobWorkChargeBilling.count({ where: { purchaseInvoiceId: excludeBillId } })) > 0 : false
+    if (jobWork && !bookedThere) {
+      throw new AppError(
+        `${jobWork.servicePo?.poNumber} is the Service Purchase Order of job work ${jobWork.orderNumber}. Book the job worker's bill from Inventory → Job Work Out → Settle & bills (Book bill), against the pieces that passed, so the same work is never billed twice.`,
+        409,
+        'JOB_WORK_SERVICE_PO'
+      )
+    }
+  }
 
   const orderLines = await tx.purchaseOrderLine.findMany({
     where: { id: { in: ids } },
@@ -6245,6 +6267,8 @@ export async function bookBill(
   canOverride = false,
   /** False for anyone but an Admin or Super Admin: receipt lines stay at the order's rate. */
   mayChangeRate = true,
+  /** Booked from Job Work Out's Book bill (job work Part 5): it may bill a job work order's Service Purchase Order. */
+  jobWorkBill = false,
 ) {
   const billDate = data.billDate ?? new Date()
   /*
@@ -6306,7 +6330,7 @@ export async function bookBill(
   const tax = await purchaseTaxContext(tx, data.supplierId)
   const tds = await resolveBillTds(tx, data, data.supplierId, billDate)
   await checkLocation(tx, data.warehouseId)
-  const servicePos = await checkServiceLines(tx, stockLines, data.supplierId)
+  const servicePos = await checkServiceLines(tx, stockLines, data.supplierId, undefined, jobWorkBill)
   const billNumber = await nextDocumentNumber(tx, 'PB', billDate)
 
   const items = await tx.item.findMany({

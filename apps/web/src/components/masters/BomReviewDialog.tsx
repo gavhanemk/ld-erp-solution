@@ -87,7 +87,7 @@ export function BomReviewDialog({
     const rateless = lines.filter((l) => l.unitCost == null || Number(l.unitCost) === 0)
     if (rateless.length) {
       blockers.push(
-        `${rateless.length} component${rateless.length === 1 ? ' has' : 's have'} no rate: ${names(rateless)}. Set a rate on the item, or type one on the line.`,
+        `${rateless.length} component${rateless.length === 1 ? ' has' : 's have'} no rate: ${names(rateless)}. Type a rate on the line, or use Use from Item under its rate box.`,
       )
     }
     const noProcess = lines.filter((l) => !l.departmentId)
