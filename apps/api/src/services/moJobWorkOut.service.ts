@@ -764,12 +764,20 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
   }
 
   // What goes, store by store and material by material: its stickers, and what goes with no sticker.
-  type Going = { rolls: Array<{ packageId: string; qty: number }>; loose: number; reasons: string[]; unscanned: string[] }
+  // Each sticker with how it went (scanned, or by hand and why) and the reason for what went with none (1 Jan 2027),
+  // for the challan to print.
+  type Going = {
+    rolls: Array<{ packageId: string; qty: number; scanned: boolean; manualReason: string | null }>
+    loose: number
+    reasons: string[]
+    unscanned: string[]
+    looseWhy: string[]
+  }
   const byStore = new Map<string, Map<string, Going>>()
   const goingOf = (storeId: string, lineId: string) => {
     const store = byStore.get(storeId) ?? new Map<string, Going>()
     byStore.set(storeId, store)
-    const g = store.get(lineId) ?? { rolls: [], loose: 0, reasons: [], unscanned: [] }
+    const g = store.get(lineId) ?? { rolls: [], loose: 0, reasons: [], unscanned: [], looseWhy: [] }
     store.set(lineId, g)
     return g
   }
@@ -786,7 +794,7 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
       exclude: ids.filter((id) => id !== s.packageId),
     })
     const g = goingOf(pkg.warehouseId, s.lineId)
-    g.rolls.push({ packageId: pkg.id, qty: s.qty })
+    g.rolls.push({ packageId: pkg.id, qty: s.qty, scanned: !s.unscanned, manualReason: s.unscanned ? s.unscannedReason?.trim() || null : null })
     if (s.fifoReason?.trim()) g.reasons.push(s.fifoReason.trim())
     if (s.unscanned) g.unscanned.push(`${pkg.code}${s.unscannedReason?.trim() ? ` (${s.unscannedReason.trim()})` : ''}`)
     add(s.lineId, s.qty)
@@ -801,6 +809,7 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
       if (!why) noWhy ??= `${names.get(t.lineId)} has no sticker on this stock: make its stickers and scan them, or pick why it goes without one.`
       const unit = view.lines.find((x) => x.id === t.lineId)?.item.uom.symbol ?? ''
       goingOf(t.warehouseId, t.lineId).unscanned.push(`${left} ${unit} ${names.get(t.lineId)} with no sticker (${why})`.replace(/\s+/g, ' '))
+      if (why) goingOf(t.warehouseId, t.lineId).looseWhy.push(why)
     }
     if (left > 0.0005) goingOf(t.warehouseId, t.lineId).loose = round3(goingOf(t.warehouseId, t.lineId).loose + left)
     add(t.lineId, t.issueQty)
@@ -864,6 +873,7 @@ export async function sendJobWorkOut(tx: Prisma.TransactionClient, moId: string,
         ownerCustomerId: l.ownerCustomerId,
         ...(typed != null ? { declaredUnitValue: typed } : {}),
         rolls: g.rolls.length ? g.rolls : undefined,
+        manualReason: [...new Set(g.looseWhy)].join('; ').slice(0, 200) || null,
         loose: g.loose,
       }
     })

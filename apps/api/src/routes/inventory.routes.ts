@@ -71,6 +71,7 @@ import { moveTags, tagPosition, tagsForTransferLine, transferTagsIn, type TagKey
 import { autoStickers, stickersNote, withdrawStickers } from '../services/stickers.service'
 import { assertOwnersFitOrder } from '../services/ownership.service'
 import { firstChallanOf, markOrderSent, markOrderUnsent, orderForChallan, unitStoreFor } from '../services/jobWork/sendOut'
+import { challanTracking } from '../services/jobWork/challanTracking.service'
 import { cleanEWayNo, eWayFor } from '../services/jobWork/eway'
 import { gstReturnByOf } from '../services/jobWork/figures'
 import { isInspected } from '../services/jobWork/inspected'
@@ -6132,6 +6133,9 @@ export async function createJobWorkChallan(
         partyChallanDate: traced.grn?.challanDate ?? null,
         receiptNumber: traced.grn?.grnNumber ?? null,
         sortOrder: n,
+        // How it was picked, for the challan (1 Jan 2027): scanned, or by hand with its reason; not said, not recorded.
+        scanned: r.scanned ?? null,
+        manualReason: r.scanned === false ? r.manualReason?.trim() || null : null,
       })
       rollValues.push({ qty: r.qty, value: traced.value, since: traced.since })
     }
@@ -6379,6 +6383,7 @@ export async function createJobWorkChallan(
           valueSource: planned[i].source,
           gstBaseDate: planned[i].base,
           gstReturnBy: planned[i].returnBy,
+          manualReason: l.manualReason?.trim() || null,
           ...(planned[i].rolls.length ? { rolls: { create: planned[i].rolls } } : {}),
           ...(planned[i].sources.length
             ? { sources: { create: planned[i].sources.map((x) => ({ qty: x.qty, parentLine: { connect: { id: x.parentLineId } } })) } }
@@ -6399,6 +6404,28 @@ export async function createJobWorkChallan(
 }
 
 /**
+ * Send out's own rule for stock kept on stickers (1 Jan 2027, the issue's rule — the owner, 31 Dec 2026: "no material
+ * should be issued without valid scanning or authorised manual issue with a selected reason"): a line typed by
+ * quantity that the stock with no sticker in that store cannot cover takes stickers down without their being scanned,
+ * so it goes only with its reason. Lines sent on from a job worker (by count, with their own reason) and garments by
+ * size (traced by their tags and bundles) are left as they were.
+ */
+async function assertWhyNotScanned(db: Prisma.TransactionClient, data: z.infer<typeof createJobWorkChallanSchema>) {
+  if (data.fromJobWorkerId) return
+  for (const l of data.lines) {
+    if (l.rolls?.length || l.sizeId || (l.manualReason ?? '').trim().length >= 3) continue
+    const pos = await positionOf(db, { itemId: l.itemId, warehouseId: data.fromWarehouseId, ownership: l.ownership ?? 'OWNED', ownerCustomerId: l.ownerCustomerId ?? null })
+    if (!pos.packages || l.qty <= pos.loose + 0.0005) continue
+    const item = await db.item.findUnique({ where: { id: l.itemId }, select: { name: true } })
+    throw new AppError(
+      `${item?.name ?? 'That item'} is kept on stickers here: scan or tick the rolls going out, or pick why it goes without scanning.`,
+      400,
+      'NO_SCAN_REASON',
+    )
+  }
+}
+
+/**
  * Sending material out to an outside unit.
  *
  * The stock does not leave the ledger — it moves to a store standing for that
@@ -6414,6 +6441,7 @@ export async function createJobWorkChallan(
 router.post('/job-work', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = createJobWorkChallanSchema.parse(req.body)
   await assertQtyFitsUnits(prisma, data.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, what: 'Sent' })))
+  await assertWhyNotScanned(prisma, data)
   const userId = req.user?.id ?? null
   // A double click or a retry sends it once: the form sends one request id until it saves.
   const { doc: challan, repeat } = await createOnce({
@@ -6681,8 +6709,13 @@ router.get('/job-work/rolls', requirePermission(MODULE, 'view'), async (req, res
     const first = q.ownerCustomerId ? await firstReceiptOf(prisma, { customerId: q.ownerCustomerId, itemId: q.itemId, soId: q.soId || null }) : null
     value = first?.value != null ? { value: first.value, source: 'RECEIPT' } : { value: null, source: null }
   }
+  // The stock here with no sticker: what a quantity typed without picking rolls can take before it needs its
+  // reason for going unscanned (1 Jan 2027, the rule Send out checks as it saves). None when nothing here is on a
+  // sticker: then there is nothing to scan.
+  const pos = q.code ? null : await positionOf(prisma, spot)
+  const loose = pos?.packages ? Math.max(0, pos.loose) : null
 
-  res.json({ success: true, data: { rolls, value } })
+  res.json({ success: true, data: { rolls, value, loose } })
 })
 
 /*
@@ -6917,16 +6950,23 @@ async function jobWorkChallanPrintData(db: Prisma.TransactionClient | typeof pri
   const packageIds = challan.lines.flatMap((l) => l.rolls.map((r) => r.packageId).filter((x): x is string => !!x))
   const packages = packageIds.length ? await db.stockPackage.findMany({ where: { id: { in: packageIds } }, select: { id: true, code: true, barcode: true } }) : []
   const byId = new Map(packages.map((p) => [p.id, p]))
+  // A roll sent ahead of older ones on the rack: the store manager's reason, as its sticker's history keeps it (FIFO).
+  const skipped = packageIds.length
+    ? await db.stockPackageMove.findMany({ where: { packageId: { in: packageIds }, referenceId: challan.id, fifoReason: { not: null } }, select: { packageId: true, fifoReason: true } })
+    : []
+  const fifoOf = new Map(skipped.map((m) => [m.packageId, m.fifoReason]))
   const lines = challan.lines.map((l) => ({
     ...l,
     rolls: l.rolls.map((r) => {
       const p = r.packageId ? byId.get(r.packageId) : undefined
-      return { ...r, packageCode: p?.code ?? null, ownBarcode: r.customerGrnId ? r.barcode : (p?.barcode ?? null) }
+      return { ...r, packageCode: p?.code ?? null, ownBarcode: r.customerGrnId ? r.barcode : (p?.barcode ?? null), fifoReason: (r.packageId && fifoOf.get(r.packageId)) || null }
     }),
   }))
+  // What has come back against it, line by line and sticker by sticker (1 Jan 2027); none on a challan with nothing back.
+  const tracking = challan.status === 'CANCELLED' || challan.status === 'PENDING_APPROVAL' ? null : await challanTracking(db, challan)
 
   const header = await getPrintHeader('JW')
-  return { ...header, challan: { ...challan, lines, reworkOf } }
+  return { ...header, challan: { ...challan, lines, reworkOf, tracking } }
 }
 
 /**
@@ -6944,6 +6984,7 @@ router.post('/job-work/preview', requirePermission(MODULE, 'create'), async (req
   const data = createJobWorkChallanSchema.parse(req.body)
   await assertNotSavedAlready(req.body, 'JOB_WORK_CHALLAN')
   await assertQtyFitsUnits(prisma, data.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, what: 'Sent' })))
+  await assertWhyNotScanned(prisma, data)
   const sheet = await dryRun(async (tx) => jobWorkChallanPrintData(tx, (await createJobWorkChallan(tx, data, req.user?.id ?? null, req.user)).id))
   if (!sheet) throw new AppError('The preview could not be prepared.', 500, 'NO_PREVIEW')
   const order = sheet.challan.order && !data.orderId ? { ...sheet.challan.order, orderNumber: PREVIEW_NUMBER } : sheet.challan.order
