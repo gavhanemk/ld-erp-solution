@@ -531,7 +531,11 @@ async function jobWorkOrderPrintData(db: Prisma.TransactionClient | typeof prism
     select: { name: true, code: true, gstin: true, phone: true, address: true, city: true, state: true, stateCode: true, pincode: true },
   })
   const header = await getPrintHeader('JWO')
-  return { ...header, order: shapeOrder(o, seesMoney(req), await sentByLine(db, [o.id])), jobWorker }
+  const order = shapeOrder(o, seesMoney(req), await sentByLine(db, [o.id]))
+  // An MO's request: the lines it no longer needs and nothing went on are not printed, as its page leaves them out
+  // (owner, 2 Jan 2027: "print still showing 6 items").
+  const stale = o.moScope && o.moId ? new Set(await staleRequestLines(db, o.moId, o.id)) : new Set<string>()
+  return { ...header, order: stale.size ? { ...order, lines: order.lines.filter((l) => !stale.has(l.id)) } : order, jobWorker }
 }
 
 /**
