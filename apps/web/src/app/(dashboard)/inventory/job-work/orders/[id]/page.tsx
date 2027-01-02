@@ -2,10 +2,40 @@
 
 import { use, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
-import { AlertCircle, ArrowLeft, Ban, Boxes, CheckCircle2, ClipboardCheck, Factory, History as HistoryIcon, Loader2, PackageCheck, Pencil, PencilLine, Printer, Receipt as ReceiptIcon, RefreshCw, Send, X } from 'lucide-react'
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  Ban,
+  Boxes,
+  CalendarDays,
+  CheckCircle2,
+  ClipboardCheck,
+  Download,
+  ExternalLink,
+  Factory,
+  FileText,
+  Filter,
+  History as HistoryIcon,
+  Layers,
+  Loader2,
+  MoreHorizontal,
+  PackageCheck,
+  Pencil,
+  PencilLine,
+  Printer,
+  Receipt as ReceiptIcon,
+  RefreshCw,
+  Scale,
+  Search,
+  Send,
+  Truck,
+  X,
+} from 'lucide-react'
 import { api, apiErrorMessage, can, currentUser } from '@/lib/api'
 import { isAdminRole } from '@/lib/access'
 import { formatDate } from '@/lib/utils'
+import { downloadRows } from '@/lib/export'
 import { Section } from '@/components/purchase/Section'
 import { JobWorkOrderDialog } from '@/components/inventory/jobWorkOrders/JobWorkOrderDialog'
 import { AmendOrderDialog, CancelOrderDialog } from '@/components/inventory/jobWorkOrders/OrderDialogs'
@@ -44,6 +74,8 @@ import {
  */
 
 type History = { id: string; at: string; by: string | null; what: string }
+/** The parts of the order, one at a time (owner's reference, 2 Jan 2027). */
+type OrderTab = 'items' | 'balance' | 'dispatches' | 'receipts' | 'history' | 'settle'
 
 /** A challan's status, in the words of the challans list. */
 const CHALLAN_STATUS: Record<OrderChallan['status'], { label: string; cls: string }> = {
@@ -95,6 +127,10 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
   const [cancelling, setCancelling] = useState<OrderInspection | null>(null)
   const [inward, setInward] = useState<InwardRef | null>(null)
   const [releasing, setReleasing] = useState(false)
+  const [tab, setTab] = useState<OrderTab>('items')
+  const [search, setSearch] = useState('')
+  const [pendingOnly, setPendingOnly] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
   const mayEdit = can('inventory', 'edit')
   const maySend = can('inventory', 'create')
 
@@ -185,29 +221,77 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
     void load()
   }
 
+  // Orders & Quantities: the lines found by the search, and only those still to send when the filter is on.
+  const needle = search.trim().toLowerCase()
+  const shownLines = (order?.lines ?? []).filter(
+    (l) => (!pendingOnly || l.toSendQty > 0) && (!needle || `${itemLabel(l.inputItem)} ${l.inputItem.code ?? ''}`.toLowerCase().includes(needle)),
+  )
+  /** A figure per unit, never metres and pieces added together: "50 mtr · 500 doz · 500 pcs". */
+  const perUnit = (pick: (l: JobWorkOrder['lines'][number]) => number) => {
+    const by = new Map<string, number>()
+    for (const l of order?.lines ?? []) {
+      const u = l.inputItem.uom?.symbol ?? ''
+      by.set(u, (by.get(u) ?? 0) + pick(l))
+    }
+    return [...by].map(([u, n]) => ({ n, u }))
+  }
+  const dispatches = (order?.challans ?? []).length
+  const receiptCount = (order?.receipts ?? []).length
+  const maySettle = !!order && can('purchase', 'view') && order.status !== 'DRAFT' && order.status !== 'CANCELLED'
+  const tabs: Array<{ key: OrderTab; label: string; icon: React.ElementType; count?: number }> = [
+    { key: 'items', label: 'Orders & Quantities', icon: Boxes },
+    ...(!floor
+      ? [
+          { key: 'balance' as const, label: 'Material Balance', icon: Scale },
+          { key: 'dispatches' as const, label: 'Dispatches', icon: Truck, count: dispatches },
+          { key: 'receipts' as const, label: 'Receipts', icon: PackageCheck, count: receiptCount },
+        ]
+      : []),
+    { key: 'history', label: 'History', icon: HistoryIcon },
+    ...(maySettle ? [{ key: 'settle' as const, label: 'Settle & bill', icon: ReceiptIcon }] : []),
+  ]
+  const downloadLines = () =>
+    void downloadRows({
+      rows: shownLines,
+      name: `${order?.orderNumber ?? 'job-work-order'}-items`,
+      format: 'csv',
+      columns: [
+        { header: '#', value: (l) => l.lineNo },
+        { header: 'Item', value: (l) => itemLabel(l.inputItem) },
+        { header: 'Code', value: (l) => l.inputItem.code ?? '' },
+        { header: 'Whose stock', value: (l) => (l.ownership === 'CUSTOMER_OWNED' ? `${l.ownerCustomer?.name ?? 'Customer'}'s` : 'Ours') },
+        { header: moRequest ? 'Requested' : 'Planned', value: (l) => l.plannedQty },
+        { header: 'Sent', value: (l) => l.sentQty },
+        { header: 'Still to send', value: (l) => l.toSendQty },
+        { header: 'Unit', value: (l) => l.inputItem.uom?.symbol ?? '' },
+        { header: 'Expected back', value: (l) => l.expectedOutputQty },
+        { header: 'Back in', value: (l) => l.outputItem.uom?.symbol ?? '' },
+        { header: 'Note', value: (l) => l.notes ?? '' },
+      ],
+    })
+
   return (
     <div className="space-y-5">
-      <div className="page-header flex-wrap gap-3">
+      {/* The owner's reference (2 Jan 2027): the number large with its status, the actions on the right. */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <Link href="/inventory/job-work?view=orders" className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-xs">
+          {/* The app's breadcrumb is above the page already: here only the way back to the list. */}
+          <Link href="/inventory/job-work?view=orders" className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-sm">
             <ArrowLeft size={13} /> Job work orders
           </Link>
-          <h1 className="page-title mt-1 flex flex-wrap items-center gap-2">
+          <h1 className="text-foreground mt-2 flex flex-wrap items-center gap-2.5 text-[28px] font-bold leading-tight tracking-tight">
             {order?.orderNumber ?? 'Job work order'}
-            {s && <span className={s.cls}>{s.label}</span>}
-            {order?.needsRate && order.status !== 'CANCELLED' && <span className="badge-warning">No rate — set it before billing</span>}
-            {order?.isLegacy && <span className="badge-neutral">Legacy</span>}
+            {s && <span className={`${s.cls} text-xs`}>{s.label}</span>}
+            {order?.needsRate && order.status !== 'CANCELLED' && <span className="badge-warning text-xs">No rate — set it before billing</span>}
+            {order?.isLegacy && <span className="badge-neutral text-xs">Legacy</span>}
           </h1>
           {order && (
-            <p className="page-subtitle">
+            <p className="text-muted-foreground mt-1 text-[15px]">
               {order.jobWorker.name} · {order.moScope === 'COMPLETE' ? 'Complete outsource' : (order.process?.name ?? '—')}
             </p>
           )}
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <button className="btn-ghost" onClick={() => void load()} disabled={loading} title="Refresh">
-            <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
-          </button>
           {order && !floor && (
             <Link href={`/print/job-work-order/${order.id}`} target="_blank" className="btn-secondary">
               <Printer size={15} /> Print order
@@ -287,6 +371,44 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
               </button>
             </>
           )}
+          {/* What is seldom needed: read it again, the job worker's statement. */}
+          <div
+            className="relative"
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setMoreOpen(false)
+            }}
+          >
+            <button className="btn-secondary px-2.5" onClick={() => setMoreOpen((o) => !o)} aria-label="More" aria-haspopup="menu" aria-expanded={moreOpen} title="More">
+              <MoreHorizontal size={16} />
+            </button>
+            {moreOpen && (
+              <div role="menu" className="border-border bg-card absolute right-0 top-11 z-30 min-w-[220px] rounded-xl border p-1 text-left shadow-xl">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="hover:bg-secondary text-foreground flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm"
+                  onClick={() => {
+                    setMoreOpen(false)
+                    void load()
+                  }}
+                  disabled={loading}
+                >
+                  <RefreshCw size={14} className={loading ? 'animate-spin' : undefined} /> Refresh
+                </button>
+                {order && (
+                  <Link
+                    role="menuitem"
+                    href={`/print/job-work-statement?jobWorkerId=${order.jobWorker.id}`}
+                    target="_blank"
+                    className="hover:bg-secondary text-foreground flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm"
+                    onClick={() => setMoreOpen(false)}
+                  >
+                    <FileText size={14} /> {order.jobWorker.name}&apos;s statement
+                  </Link>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -300,9 +422,9 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
         </div>
       )}
       {message && (
-        <div className="flex items-start gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-3">
-          <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-emerald-400" />
-          <p className="flex-1 text-sm">{message}</p>
+        <div className="border-primary/30 bg-primary/10 flex items-start gap-3 rounded-xl border px-4 py-3">
+          <CheckCircle2 size={17} className="text-primary mt-0.5 shrink-0" />
+          <p className="text-foreground flex-1 text-sm font-medium">{message}</p>
           <button type="button" onClick={() => setMessage(null)} className="text-muted-foreground" aria-label="Dismiss">
             <X size={14} />
           </button>
@@ -319,129 +441,240 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
 
       {order && (
         <>
-          <Section icon={Factory} title="Order details">
-          <div className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
-            <Fact label="Job worker">
-              <Link href={`/print/job-work-statement?jobWorkerId=${order.jobWorker.id}`} target="_blank" className="hover:text-teal-400">
-                {order.jobWorker.name}
-              </Link>
-            </Fact>
-            <Fact label="Process">{order.moScope === 'COMPLETE' ? 'Complete outsource: the whole garment' : (order.process?.name ?? '—')}</Fact>
-            <Fact label="Purpose">{order.mo ? `${order.mo.moNumber}${order.so ? ` · ${order.so.soNumber}` : ''}` : order.so ? `${order.so.soNumber} · ${order.so.customer}` : 'Stock'}</Fact>
-            <Fact label="Due back">{order.expectedBy ? formatDate(order.expectedBy) : '—'}</Fact>
-            <Fact label="Rate">
-              {order.needsRate ? (
-                <span className="badge-warning">No rate</span>
-              ) : order.rate != null ? (
-                <>
-                  <span className="font-semibold">{rateText(order.rate, order.rateBasis)}</span>
-                  {order.rateSource && <span className="text-muted-foreground block text-xs">{order.rateSource}</span>}
-                </>
-              ) : (
-                <span className="text-muted-foreground">Not shown</span>
-              )}
-            </Fact>
-            <Fact label="What comes back">
-              {/* A complete outsource's garments come back on the MO's Job work tab (Part 4); here only leftover material. */}
-              {order.moScope === 'COMPLETE'
-                ? 'Finished garments, received on the MO’s Job work tab; leftover material here'
-                : order.mode === 'CONVERTS'
-                  ? 'Something else made from it, by a yield'
-                  : 'The same item, one step on'}
-            </Fact>
-            <Fact label="Process loss allowed">{qty(order.lossNormPct)}%</Fact>
-            <Fact label="Inspection">{order.inspectionRequired ? 'What comes back is inspected' : 'Not inspected: received counts as passed'}</Fact>
-            <Fact label="Created">
-              {formatDate(order.createdAt)} · {order.createdBy.name}
-            </Fact>
-            {order.releasedAt && (
-              <Fact label="Released">
-                {formatDate(order.releasedAt)}
-                {order.releasedBy ? ` · ${order.releasedBy}` : ''}
-              </Fact>
-            )}
-            {order.cancelledAt && (
-              <Fact label="Cancelled">
-                {formatDate(order.cancelledAt)}
-                {order.cancelledBy ? ` · ${order.cancelledBy}` : ''}
-                {order.cancelReason && <span className="text-muted-foreground block text-xs">{order.cancelReason}</span>}
-              </Fact>
-            )}
-            {order.notes && (
-              <Fact label="Note" wide>
-                {order.notes}
-              </Fact>
-            )}
-          </div>
-          </Section>
+          {/* Order Details: what it is, at a glance, as the reference lays it out. */}
+          <section className="border-border bg-card overflow-hidden rounded-2xl border" data-jwo-details>
+            <div className="grid lg:grid-cols-[15rem_minmax(0,1fr)]">
+              <div className="border-border flex items-center gap-3 border-b p-5 lg:flex-col lg:items-start lg:border-b-0 lg:border-r">
+                <span className="bg-primary/10 text-primary flex h-12 w-12 shrink-0 items-center justify-center rounded-xl">
+                  <Factory size={22} />
+                </span>
+                <div>
+                  <h2 className="text-foreground text-lg font-bold">Order Details</h2>
+                  <p className="text-muted-foreground text-sm">Key information for this job work order</p>
+                </div>
+              </div>
+              <div className="divide-border divide-y">
+                <div className="divide-border grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 lg:divide-x">
+                  <Fact label="Job worker">{order.jobWorker.name}</Fact>
+                  <Fact label="Process">{order.moScope === 'COMPLETE' ? 'Complete outsource: the whole garment' : (order.process?.name ?? '—')}</Fact>
+                  <Fact label={order.mo ? 'Purpose (MO)' : 'Purpose'}>
+                    {order.mo ? (
+                      <Link href={`/production/orders?open=${order.mo.id}&tab=jobwork`} target="_blank" className="text-primary inline-flex items-center gap-1 font-semibold hover:underline" title="Open the MO">
+                        {order.mo.moNumber}
+                        <ExternalLink size={13} />
+                      </Link>
+                    ) : order.so ? (
+                      `${order.so.soNumber} · ${order.so.customer}`
+                    ) : (
+                      'Stock'
+                    )}
+                    {order.mo && order.so && <span className="text-muted-foreground block text-xs">{order.so.soNumber}</span>}
+                  </Fact>
+                  <Fact label="Due back">{order.expectedBy ? formatDate(order.expectedBy) : '—'}</Fact>
+                </div>
+                <div className="divide-border grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 lg:divide-x">
+                  <Fact label="Rate">
+                    {order.needsRate ? (
+                      <span className="badge-warning">No rate</span>
+                    ) : order.rate != null ? (
+                      <>
+                        <span className="font-semibold">{rateText(order.rate, order.rateBasis)}</span>
+                        {order.rateSource && <span className="text-muted-foreground block text-xs">{order.rateSource}</span>}
+                      </>
+                    ) : (
+                      <span className="text-muted-foreground">Not shown</span>
+                    )}
+                  </Fact>
+                  <Fact label="What comes back">
+                    {/* A complete outsource's garments come back on the MO's Job work tab (Part 4); here only leftover material. */}
+                    {order.moScope === 'COMPLETE'
+                      ? 'Finished garments, received on the MO’s Job work tab; leftover material here'
+                      : order.mode === 'CONVERTS'
+                        ? 'Something else made from it, by a yield'
+                        : 'The same item, one step on'}
+                  </Fact>
+                  <Fact label="Process loss allowed">{qty(order.lossNormPct)}%</Fact>
+                  <Fact label="Inspection">{order.inspectionRequired ? 'What comes back is inspected' : 'Not inspected: received counts as passed'}</Fact>
+                </div>
+                <div className="flex flex-wrap gap-x-10 gap-y-3 px-5 py-4 text-sm">
+                  <Stamp icon={CalendarDays} label="Created">
+                    {formatDate(order.createdAt)} · {order.createdBy.name}
+                  </Stamp>
+                  {order.releasedAt && (
+                    <Stamp icon={Send} label="Released">
+                      {formatDate(order.releasedAt)}
+                      {order.releasedBy ? ` · ${order.releasedBy}` : ''}
+                    </Stamp>
+                  )}
+                  {order.cancelledAt && (
+                    <Stamp icon={Ban} label="Cancelled">
+                      {formatDate(order.cancelledAt)}
+                      {order.cancelledBy ? ` · ${order.cancelledBy}` : ''}
+                      {order.cancelReason && <span className="text-muted-foreground block text-xs">{order.cancelReason}</span>}
+                    </Stamp>
+                  )}
+                  {order.notes && (
+                    <Stamp icon={FileText} label="Note" wide>
+                      {order.notes}
+                    </Stamp>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
 
-          {floor && (
+          {/* One part of the order at a time (owner's reference, 2 Jan 2027). */}
+          <div className="border-border flex gap-1 overflow-x-auto border-b" role="tablist" aria-label="Parts of the order">
+            {tabs.map((t) => {
+              const on = tab === t.key
+              return (
+                <button
+                  key={t.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={on}
+                  onClick={() => setTab(t.key)}
+                  className={`-mb-px inline-flex shrink-0 items-center gap-2 border-b-2 px-3.5 py-2.5 text-sm font-semibold transition-colors ${
+                    on ? 'border-primary text-primary' : 'text-muted-foreground hover:text-foreground border-transparent'
+                  }`}
+                  data-jwo-tab={t.key}
+                >
+                  <t.icon size={16} />
+                  {t.label}
+                  {t.count ? <span className={`rounded-full px-1.5 text-[11px] ${on ? 'bg-primary/15' : 'bg-secondary'}`}>{t.count}</span> : null}
+                </button>
+              )
+            })}
+          </div>
+
+          {tab === 'items' && floor && (
             <Section icon={Boxes} title="Items">
-            <p className="text-muted-foreground text-sm">
-              Bundles of {order.mo?.moNumber ?? 'the MO'}
-              {order.step ? ` for ${order.step.name}` : ''} go to {order.jobWorker.name} and come back on the Production Floor, on that stage&apos;s sheet. What they are owed
-              for the pieces passed, and what they pay for damaged ones, is settled and billed below.
-            </p>
+              <p className="text-muted-foreground text-sm">
+                Bundles of {order.mo?.moNumber ?? 'the MO'}
+                {order.step ? ` for ${order.step.name}` : ''} go to {order.jobWorker.name} and come back on the Production Floor, on that stage&apos;s sheet. What they are owed
+                for the pieces passed, and what they pay for damaged ones, is settled and billed under Settle &amp; bill.
+              </p>
             </Section>
           )}
-          {!floor && (
-          <Section icon={Boxes} title="Items">
-          <div className="-mx-4 -mb-3.5 -mt-3 overflow-x-auto">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th style={{ width: 28 }}>#</th>
-                  <th>Item</th>
-                  <th>Whose stock</th>
-                  <th style={{ textAlign: 'right' }}>{moRequest ? 'Requested' : 'Planned'}</th>
-                  <th style={{ textAlign: 'right' }}>Sent</th>
-                  <th style={{ textAlign: 'right' }}>Still to send</th>
-                  {order.mode === 'CONVERTS' && (
-                    <>
-                      <th>Comes back as</th>
-                      <th style={{ textAlign: 'right' }}>Per unit</th>
-                    </>
-                  )}
-                  <th style={{ textAlign: 'right' }}>Expected back</th>
-                  <th>Note</th>
-                </tr>
-              </thead>
-              <tbody>
-                {order.lines.map((l) => (
-                  <tr key={l.id} data-jwo-line={l.inputItem.code}>
-                    <td className="text-muted-foreground text-xs">{l.lineNo}</td>
-                    <td className="text-sm">
-                      {itemLabel(l.inputItem)}
-                      <span className="text-muted-foreground block font-mono text-[11px]">{l.inputItem.code}</span>
-                    </td>
-                    <td className="whitespace-nowrap text-sm">{l.ownership === 'CUSTOMER_OWNED' ? `${l.ownerCustomer?.name ?? 'Customer'}'s` : 'Ours'}</td>
-                    <td className="whitespace-nowrap text-right text-sm tabular-nums">
-                      {qty(l.plannedQty)} {l.inputItem.uom?.symbol}
-                    </td>
-                    <td className="whitespace-nowrap text-right text-sm tabular-nums" data-jwo-sent-qty>{qty(l.sentQty)}</td>
-                    <td className={`whitespace-nowrap text-right text-sm tabular-nums ${l.toSendQty > 0 ? 'font-semibold' : 'text-muted-foreground'}`} data-jwo-to-send>{qty(l.toSendQty)}</td>
-                    {order.mode === 'CONVERTS' && (
-                      <>
-                        <td className="text-sm">{itemLabel(l.outputItem)}</td>
-                        <td className="whitespace-nowrap text-right text-sm tabular-nums">{qty(l.yieldPerInput)}</td>
-                      </>
-                    )}
-                    <td className="whitespace-nowrap text-right text-sm tabular-nums">
-                      {qty(l.expectedOutputQty)} {l.outputItem.uom?.symbol}
-                    </td>
-                    <td className="text-muted-foreground text-xs">{l.notes ?? ''}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          </Section>
+
+          {tab === 'items' && !floor && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                <Figure icon={Layers} label="Total items" values={[{ n: order.lines.length, u: '' }]} />
+                <Figure icon={Send} label={moRequest ? 'Total requested' : 'Total planned'} values={perUnit((l) => l.plannedQty)} />
+                <Figure icon={Truck} label="Total sent" values={perUnit((l) => l.sentQty)} />
+                <Figure icon={Boxes} label="Still to send" values={perUnit((l) => l.toSendQty)} tone="primary" />
+              </div>
+
+              <section className="border-border bg-card overflow-hidden rounded-2xl border">
+                <div className="border-border flex flex-wrap items-center gap-3 border-b px-4 py-3">
+                  <span className="bg-primary/10 text-primary flex h-8 w-8 items-center justify-center rounded-lg">
+                    <Boxes size={16} />
+                  </span>
+                  <h2 className="text-foreground text-[17px] font-bold">Items &amp; Quantities</h2>
+                  <span className="bg-secondary text-muted-foreground rounded-full px-2.5 py-0.5 text-xs font-medium">
+                    {order.lines.length} {order.lines.length === 1 ? 'item' : 'items'}
+                  </span>
+                  <div className="ml-auto flex flex-wrap items-center gap-2">
+                    <label className="relative block">
+                      <Search size={14} className="text-muted-foreground pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input className="form-input h-9 w-60 pl-8 text-sm" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search items…" aria-label="Search items" />
+                    </label>
+                    <button
+                      type="button"
+                      className={`btn-secondary h-9 px-2.5 ${pendingOnly ? 'border-primary/50 text-primary bg-primary/10' : ''}`}
+                      onClick={() => setPendingOnly((v) => !v)}
+                      aria-pressed={pendingOnly}
+                      title={pendingOnly ? 'Showing only what is still to send: show every item' : 'Show only what is still to send'}
+                    >
+                      <Filter size={15} />
+                    </button>
+                    <button type="button" className="btn-secondary h-9 px-2.5" onClick={downloadLines} title="Download these items (CSV)" aria-label="Download items">
+                      <Download size={15} />
+                    </button>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="data-table">
+                    <thead>
+                      <tr className="uppercase">
+                        <th style={{ width: 44 }}>#</th>
+                        <th>Item</th>
+                        <th>Whose stock</th>
+                        <th style={{ textAlign: 'right' }}>{moRequest ? 'Requested' : 'Planned'}</th>
+                        <th style={{ textAlign: 'right' }}>Sent</th>
+                        <th style={{ textAlign: 'right' }}>Still to send</th>
+                        {order.mode === 'CONVERTS' && (
+                          <>
+                            <th>Comes back as</th>
+                            <th style={{ textAlign: 'right' }}>Per unit</th>
+                          </>
+                        )}
+                        <th style={{ textAlign: 'right' }}>Expected back</th>
+                        <th>Note</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {shownLines.map((l) => (
+                        <tr key={l.id} data-jwo-line={l.inputItem.code}>
+                          <td className="text-muted-foreground text-sm">{l.lineNo}</td>
+                          <td className="text-sm">
+                            <span className="text-foreground font-semibold">{itemLabel(l.inputItem)}</span>
+                            <span className="text-muted-foreground block font-mono text-[11px]">{l.inputItem.code}</span>
+                          </td>
+                          <td className="whitespace-nowrap text-sm">
+                            <span className={l.ownership === 'CUSTOMER_OWNED' ? 'badge-info' : 'badge-success'}>
+                              {l.ownership === 'CUSTOMER_OWNED' ? `${l.ownerCustomer?.name ?? 'Customer'}'s` : 'Ours'}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap text-right text-sm tabular-nums">
+                            {qty(l.plannedQty)} {l.inputItem.uom?.symbol}
+                          </td>
+                          <td className="whitespace-nowrap text-right text-sm tabular-nums" data-jwo-sent-qty>{qty(l.sentQty)}</td>
+                          <td className={`bg-primary/5 whitespace-nowrap text-right text-sm tabular-nums ${l.toSendQty > 0 ? 'text-primary font-bold' : 'text-muted-foreground'}`} data-jwo-to-send>{qty(l.toSendQty)}</td>
+                          {order.mode === 'CONVERTS' && (
+                            <>
+                              <td className="text-sm">{itemLabel(l.outputItem)}</td>
+                              <td className="whitespace-nowrap text-right text-sm tabular-nums">{qty(l.yieldPerInput)}</td>
+                            </>
+                          )}
+                          <td className="whitespace-nowrap text-right text-sm tabular-nums">
+                            {qty(l.expectedOutputQty)} {l.outputItem.uom?.symbol}
+                          </td>
+                          <td className="text-muted-foreground text-xs">{l.notes || '—'}</td>
+                        </tr>
+                      ))}
+                      {shownLines.length === 0 && (
+                        <tr>
+                          <td colSpan={order.mode === 'CONVERTS' ? 10 : 8} className="text-muted-foreground py-6 text-center text-sm">
+                            {pendingOnly ? 'Nothing is still to send.' : 'No item matches that search.'}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section className="border-border bg-card flex flex-wrap items-center gap-4 rounded-2xl border px-4 py-3.5">
+                <span className="bg-primary/10 text-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
+                  <Scale size={19} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-foreground text-[15px] font-bold">Material Balance</h3>
+                  <p className="text-muted-foreground text-sm">Where everything sent is now, and what happened to what came back. Each row adds up; the tick shows it does.</p>
+                </div>
+                <button type="button" className="btn-secondary" onClick={() => setTab('balance')}>
+                  View balance <ArrowRight size={15} />
+                </button>
+              </section>
+            </div>
           )}
 
-          {!floor && <MaterialBalance orderId={order.id} version={reads} />}
+          {tab === 'balance' && !floor && <MaterialBalance orderId={order.id} version={reads} />}
 
-          {!floor && (
-          <Section icon={Send} title="Challans">
+          {tab === 'dispatches' && !floor && (
+          <Section icon={Truck} title="Dispatches">
             {(order.challans ?? []).length === 0 ? (
               <p className="text-muted-foreground text-sm">Nothing has gone out on it yet.{open && maySend ? ' Send out sends the goods on this order.' : ''}</p>
             ) : (
@@ -489,7 +722,8 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
           </Section>
           )}
 
-          {!floor && (
+          {tab === 'receipts' && !floor && (
+            <>
           <Section icon={PackageCheck} title="Receipts">
             {(order.receipts ?? []).length === 0 ? (
               <p className="text-muted-foreground text-sm">Nothing has come back on it yet.{open && maySend ? ' Receive back records what arrives.' : ''}</p>
@@ -509,11 +743,12 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
               </div>
             )}
           </Section>
+              {/* What became of each receipt's process loss (Phase 7). */}
+              <ScrapSection orderId={order.id} />
+            </>
           )}
 
-          {/* What became of each receipt's process loss (Phase 7). */}
-          {!floor && <ScrapSection orderId={order.id} />}
-
+          {tab === 'history' && (
           <Section icon={HistoryIcon} title="History">
             {history.length === 0 ? (
               <p className="text-muted-foreground text-sm">Nothing recorded yet.</p>
@@ -529,16 +764,18 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
               </ul>
             )}
           </Section>
+          )}
+
+          {/* Settle (Phase 4): what the job worker pays for, charges not billed, and the bill. */}
+          {tab === 'settle' && maySettle && (
+            <Section icon={ReceiptIcon} title="Settle and bill">
+              <SettleTab key={settleKey} orderId={order.id} onChanged={() => void load()} />
+            </Section>
+          )}
         </>
       )}
 
       {order && dialog === 'edit' && <JobWorkOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
-      {/* Settle (Phase 4): what the job worker pays for, charges not billed, and the bill. */}
-      {order && can('purchase', 'view') && order.status !== 'DRAFT' && order.status !== 'CANCELLED' && (
-        <Section icon={ReceiptIcon} title="Settle and bill">
-          <SettleTab key={settleKey} orderId={order.id} onChanged={() => void load()} />
-        </Section>
-      )}
 
       {order && dialog === 'amend' && <AmendOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
       {order && dialog === 'cancel' && <CancelOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
@@ -758,11 +995,51 @@ function Receipt({
   )
 }
 
-function Fact({ label, children, wide = false }: { label: string; children: React.ReactNode; wide?: boolean }) {
+/** One fact in the Order Details card's columns. */
+function Fact({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className={wide ? 'sm:col-span-2 lg:col-span-4' : undefined}>
+    <div className="min-w-0 px-5 py-3.5">
       <span className="text-muted-foreground block text-xs">{label}</span>
-      <div>{children}</div>
+      <div className="text-foreground mt-0.5 text-sm font-medium">{children}</div>
+    </div>
+  )
+}
+
+/** Created, released, a note: with its icon, under the facts. */
+function Stamp({ icon: Icon, label, children, wide = false }: { icon: React.ElementType; label: string; children: React.ReactNode; wide?: boolean }) {
+  return (
+    <div className={`flex min-w-0 items-start gap-2.5 ${wide ? 'flex-1 basis-80' : ''}`}>
+      <Icon size={17} className="text-muted-foreground mt-0.5 shrink-0" />
+      <div className="min-w-0">
+        <span className="text-muted-foreground block text-xs">{label}</span>
+        <div className="text-foreground">{children}</div>
+      </div>
+    </div>
+  )
+}
+
+/** A summary figure: one per unit, never different units added together. */
+function Figure({ icon: Icon, label, values, tone }: { icon: React.ElementType; label: string; values: Array<{ n: number; u: string }>; tone?: 'primary' }) {
+  return (
+    <div className="border-border bg-card flex items-center gap-3.5 rounded-2xl border px-4 py-3.5" data-jwo-figure={label}>
+      <span className="bg-primary/10 text-primary flex h-11 w-11 shrink-0 items-center justify-center rounded-xl">
+        <Icon size={20} />
+      </span>
+      <div className="min-w-0">
+        <span className="text-muted-foreground block text-sm">{label}</span>
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+          {values.length === 0 ? (
+            <span className="text-muted-foreground text-2xl font-bold">—</span>
+          ) : (
+            values.map((v) => (
+              <span key={v.u} className="whitespace-nowrap">
+                <span className={`text-2xl font-bold tabular-nums ${tone === 'primary' ? 'text-primary' : 'text-foreground'}`}>{qty(v.n)}</span>
+                {v.u && <span className="text-muted-foreground ml-1 text-sm">{v.u}</span>}
+              </span>
+            ))
+          )}
+        </div>
+      </div>
     </div>
   )
 }
