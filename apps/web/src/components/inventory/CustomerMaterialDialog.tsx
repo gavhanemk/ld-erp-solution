@@ -1953,6 +1953,10 @@ export function CustomerMaterialDialog({
                 <span className="text-muted-foreground text-xs">
                   Receipt lot <span className="text-foreground font-mono font-semibold">{saved.lotNo}</span>
                 </span>
+              ) : lotView.receiptLot ? (
+                <span className="text-muted-foreground text-xs" title={LOT_HELP} data-receipt-lot-preview>
+                  Receipt lot <span className="font-mono font-semibold">{lotView.receiptLot}</span> · given on save
+                </span>
               ) : (
                 <span className="text-muted-foreground text-xs italic">Receipt lot given on save</span>
               )
@@ -1979,6 +1983,9 @@ export function CustomerMaterialDialog({
                       packName={units.find((u) => u.id === packOf(l, itemId))?.name}
                       lot={l.lot}
                       onChange={(patch) => setLot(e, j, patch)}
+                      lotPreview={lotView.lotOf[l.key]}
+                      keyOf={(k) => lotView.keysOf[l.key]?.[k] ?? null}
+                      compactHead
                     />
                   )
                 })}

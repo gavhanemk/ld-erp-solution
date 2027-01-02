@@ -180,6 +180,8 @@ export function LotLineCard({
   firstNo = 1,
   toolbar,
   emptyText,
+  lotPreview,
+  compactHead = false,
 }: {
   /** The line's number on the screen: 3, or 3.2 for a colour row. */
   no: string
@@ -221,6 +223,14 @@ export function LotLineCard({
   toolbar?: React.ReactNode
   /** Said, with only Received in the heading, when the line lists no packages. */
   emptyText?: React.ReactNode
+  /*
+   * Job Work In only (owner, 2 Jan 2027); Receive goods passes neither and
+   * looks as it always has.
+   */
+  /** The lot saving will give, shown (grey) while the line has none of its own. */
+  lotPreview?: string
+  /** Split received evenly and the "without a quantity" note in the heading line; a narrower quantity column. */
+  compactHead?: boolean
 }) {
   const boxRef = useRef<HTMLDivElement>(null)
   const one = packWord(packName, 1)
@@ -264,6 +274,18 @@ export function LotLineCard({
   )
   // Theme classes, not dark: pairs: the page always carries "dark", so those leaked into the light theme.
   const balanceTone = balance < -0.0005 ? 'text-red-500' : balance > 0.0005 ? 'warn-text' : 'teal-ink'
+  const blankNote = s.blank > 0 ? `${s.blank} ${packWord(packName, s.blank)} without a quantity` : ''
+  const splitButton = (
+    <button
+      type="button"
+      className="btn-secondary h-7 px-2.5 py-0 text-xs"
+      disabled={!(received > 0)}
+      onClick={split}
+      title={`Shares ${fmt(received)} ${unit} over the ${n} ${packWord(packName, n)}; what does not divide goes to the first ones`}
+    >
+      Split received evenly
+    </button>
+  )
 
   return (
     <div ref={boxRef} className="border-border overflow-hidden rounded-lg border">
@@ -273,7 +295,13 @@ export function LotLineCard({
         <span className="text-foreground min-w-0 flex-1 truncate text-sm font-semibold" title={title}>
           {title}
         </span>
-        {lot.lotNumber && figure('Lot', lot.lotNumber)}
+        {lot.lotNumber
+          ? figure('Lot', lot.lotNumber)
+          : lotPreview && (
+              <span className="whitespace-nowrap" title="Given on save: if another Job Work In is saved first, this one takes the next number" data-lot-preview>
+                <span className="text-muted-foreground">Lot</span> <span className="text-muted-foreground font-mono font-semibold">{lotPreview}</span>
+              </span>
+            )}
         {figure('Received', `${fmt(received)} ${unit}`)}
         {!(emptyText && n === 0) && (
           <>
@@ -281,6 +309,13 @@ export function LotLineCard({
             {figure(`In ${many}`, `${fmt(s.total)} ${unit}`)}
             {figure('Balance', `${fmt(balance)} ${unit}`, balanceTone)}
             <span className={complete ? 'badge-success' : 'badge-neutral'}>{complete ? 'Matches' : 'Pending'}</span>
+          </>
+        )}
+        {compactHead && n > 0 && (
+          <>
+            {blankNote && <span className="warn-text whitespace-nowrap">{blankNote}</span>}
+            {toolbar}
+            {splitButton}
           </>
         )}
       </div>
@@ -295,23 +330,15 @@ export function LotLineCard({
         </p>
       ) : (
         <div className="space-y-2.5 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="warn-text">
-              {s.blank > 0 ? `${s.blank} ${packWord(packName, s.blank)} without a quantity` : ''}
-            </span>
-            <span className="ml-auto flex items-center gap-2">
-            {toolbar}
-            <button
-              type="button"
-              className="btn-secondary h-7 px-2.5 py-0 text-xs"
-              disabled={!(received > 0)}
-              onClick={split}
-              title={`Shares ${fmt(received)} ${unit} over the ${n} ${packWord(packName, n)}; what does not divide goes to the first ones`}
-            >
-              Split received evenly
-            </button>
-            </span>
-          </div>
+          {!compactHead && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="warn-text">{blankNote}</span>
+              <span className="ml-auto flex items-center gap-2">
+                {toolbar}
+                {splitButton}
+              </span>
+            </div>
+          )}
           <div
             className={columns?.length ? 'overflow-x-auto' : 'grid items-start gap-3'}
             style={columns?.length ? undefined : { gridTemplateColumns: `repeat(${Math.min(blocks.length, 3)}, minmax(0, 1fr))` }}
@@ -325,9 +352,9 @@ export function LotLineCard({
                   <col style={{ width: columns?.length ? 88 : 64 }} />
                   {lotLabel && <col style={{ width: 230 }} />}
                   {keyShown && keyLabel && <col style={{ width: 250 }} />}
-                  <col style={columns?.length ? { width: 120 } : undefined} />
+                  <col style={columns?.length ? { width: 120 } : compactHead ? { width: 136 } : undefined} />
                   {columns?.map((c) => <col key={c.field} />)}
-                  {keyShown && !keyLabel && <col style={{ width: columns?.length ? 230 : '42%' }} />}
+                  {keyShown && !keyLabel && <col style={compactHead ? undefined : { width: columns?.length ? 230 : '42%' }} />}
                 </colgroup>
                 <thead className="bg-secondary/70 border-border border-b">
                   <tr className="text-muted-foreground text-[10px] font-semibold uppercase tracking-wider">
