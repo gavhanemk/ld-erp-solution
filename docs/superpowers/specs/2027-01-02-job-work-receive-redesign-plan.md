@@ -139,14 +139,27 @@ Stitching, Piece process) and to metres and rolls (Fabric process). A send with 
 are filled before the order can be confirmed. A2–A4 shown on localhost before Part B; Part F ready before Part B goes
 live.
 
-Part B, built later with: rework pieces not back by close charged once in Settle part c, all types; fabric process loss
-= fabric sent on returned rolls − processed back − unprocessed back, chargeable = loss − allowed (≥ 0), rolls not back
-at close charged in full separately, a part-returned roll's rest is "still out" or "process loss" by the user's choice;
-one bundle may come back in several sizes (40 XL = 35 XL + 5 L), sizes add up to Back now, never more than sent, only
-changed pieces move, history on both stickers; piece process received bundle by bundle with the size grid as a total
-and the bundles the missing pieces are from (the grid alone only without bundles); a lost or spoiled piece's value is
-only the material already in it at that stage plus earlier processes' cost (washing before Kaj Button: no buttons);
-the settle bill shows billed, paid, balance, GST and TDS apart, never a debit note twice; returned rolls joined or cut
-get new stickers linked to the originals. Extra tests: 20 to rework, 18 back, closed → 2 charged once, fabric used
-stays 3,294.4 m; dyeing 300 m sent, 290 m back, 2% → chargeable 4 m; 40 XL back as 35 XL + 5 L → both stickers right;
-washing closed with 20 lost, no buttons yet → 20 × ₹197.40 = ₹3,948; wastage changed by a non-approver → refused.
+### Part B rules (owner, 2 Jan 2027 — still apply; Part B starts only after Part F is approved)
+
+7. **Rework not returned.** Pieces sent for rework and not back by close are charged once, in Settle part c, for all
+   job work types.
+8. **Fabric process loss.** Loss = fabric sent on the returned rolls − processed fabric back − unprocessed fabric back.
+   Chargeable = loss − allowed, never below zero. Rolls not returned at close are charged in full, separately. On a
+   part-returned roll the user chooses: the rest is "still out" or "process loss".
+9. **Size change.** One bundle may come back in more than one size (40 XL sent = 35 XL + 5 L). The sizes add up to
+   Back now, never more than sent. Only the changed pieces move; both stickers keep the history.
+10. **Piece process.** Received bundle by bundle, with the size grid as a total, showing which bundles the missing
+    pieces are from. The grid alone only when pieces were sent without bundles.
+11. **Value of a lost or spoiled piece.** Only the material already in the piece at that stage, plus the cost of the
+    earlier processes. Washing before Kaj Button does not include buttons.
+12. **Settle bill.** Shows already billed and paid, the balance, and GST and TDS separately. The same debit note is
+    never deducted twice.
+13. **Returned rolls joined or cut.** New stickers, linked to the original rolls.
+
+### Part B extra tests
+
+- 20 sent for rework, 18 back, order closed: the 2 are charged once; fabric used stays 3,294.4 m.
+- Dyeing: 300 m sent, 290 m back, 2% allowed: chargeable 4 m.
+- A bundle of 40 XL comes back as 35 XL + 5 L: both stickers correct.
+- Washing closed with 20 pieces lost, no buttons yet: 20 × ₹197.40 = ₹3,948.
+- Wastage % changed by someone who cannot approve purchases: refused. (Already passes: tools/check-job-work-part-a.ts.)
