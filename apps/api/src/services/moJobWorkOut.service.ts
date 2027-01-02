@@ -777,6 +777,46 @@ async function requestOf(db: Db, moId: string, orderId: string) {
   return { order, target }
 }
 
+/**
+ * Lines of an MO's open requests it no longer needs and nothing has gone on (its material changed from ours to the
+ * customer's, say): taken off when the MO is saved (owner, 2 Jan 2027: "3 rows are deleted but in Items & Quantities
+ * all rows are there"). A request every line of which would go is left for someone to cancel; its page says so.
+ */
+export async function dropStaleRequestLinesOfMo(tx: Prisma.TransactionClient, moId: string) {
+  const open = { moId, source: 'STORE' as const, moScope: { not: null }, status: { in: [...APPROVED, 'DRAFT'] as Array<'RELEASED' | 'IN_PROGRESS' | 'OPEN' | 'DRAFT'> } }
+  if (!(await tx.jobWorkOrder.count({ where: open }))) return 0
+  const { targets } = await jobWorkOutTargets(tx, moId)
+  let gone = 0
+  for (const t of new Map(targets.map((x) => [x.key, x])).values()) {
+    const { lines } = await jobWorkOutPlan(tx, moId, t.key)
+    const wanted = new Set(lines.filter((l) => needOf(l) > 0).map((l) => l.key))
+    const orders = await tx.jobWorkOrder.findMany({
+      where: { ...ordersOf(moId, t), status: { in: [...APPROVED, 'DRAFT'] } },
+      select: { lines: { select: { id: true, inputItemId: true, ownership: true, ownerCustomerId: true, _count: { select: { challanLines: { where: { challan: { status: { not: 'CANCELLED' } } } } } } } } },
+    })
+    for (const o of orders) {
+      const off = o.lines.filter((l) => !wanted.has(keyOf(l.inputItemId, l.ownership, l.ownerCustomerId)) && l._count.challanLines === 0)
+      if (!off.length || off.length === o.lines.length) continue
+      await tx.jobWorkOrderLine.deleteMany({ where: { id: { in: off.map((l) => l.id) } } })
+      gone += off.length
+    }
+  }
+  return gone
+}
+
+/** A request's lines the MO no longer needs and nothing has gone on, by line: flagged on its page (none when it cannot be read). */
+export async function staleRequestLines(db: Db, moId: string, orderId: string) {
+  try {
+    const { order } = await requestOf(db, moId, orderId)
+    const view = await readJobWorkOutRequest(db, moId, orderId)
+    const stale = new Set(view.lines.filter((l) => l.stale && !l.locked).map((l) => l.key))
+    return order.lines.filter((l) => stale.has(keyOf(l.inputItemId, l.ownership, l.ownerCustomerId))).map((l) => l.id)
+  } catch (e) {
+    if (e instanceof AppError) return []
+    throw e
+  }
+}
+
 /** What has gone on one order, by material and owner (its challans, not cancelled). */
 async function goneOn(db: Db, orderId: string) {
   const gone = new Map<string, number>()

@@ -88,6 +88,12 @@ async function main() {
         const view0 = await out.readJobWorkOutRequest(tx, mo.id, reqId)
         const stale = view0.lines.filter((l) => l.stale)
         console.log(`      (${view0.order.orderNumber}: ${view0.lines.length} lines, ${stale.length} no longer needed)`)
+        const flagged = await out.staleRequestLines(tx, mo.id, reqId)
+        check(`its page flags the ${stale.length} lines no longer needed`, flagged.length === stale.length && stale.length > 0, flagged)
+        await out.dropStaleRequestLinesOfMo(tx, mo.id)
+        const afterMoSave = await out.readJobWorkOutRequest(tx, mo.id, reqId)
+        check('the MO saved: they come off at once, the rest stays', afterMoSave.lines.every((l) => !l.stale) && afterMoSave.lines.length === view0.lines.length - stale.length, afterMoSave.lines.map((l) => [l.item.code, l.ownership]))
+        check('…and the page has nothing left to flag', (await out.staleRequestLines(tx, mo.id, reqId)).length === 0)
         const live = view0.lines.filter((l) => !l.stale)
         const a = live.find((l) => l.key === first.key)!
         const half = Math.floor(a.planned / 2)

@@ -29,7 +29,7 @@ import {
   STATUS_WORDS,
   type LoadedOrder,
 } from '../services/jobWork/order.service'
-import { approveJobWorkOutRequest } from '../services/moJobWorkOut.service'
+import { approveJobWorkOutRequest, staleRequestLines } from '../services/moJobWorkOut.service'
 import {
   acceptAsBGrade,
   closeOrder,
@@ -608,10 +608,13 @@ router.get('/:id', requirePermission(MODULE, 'view'), async (req: AuthRequest, r
       },
     },
   })
+  // An MO's request: its lines the MO no longer needs and nothing went on, flagged on the page (owner, 2 Jan 2027).
+  const staleLineIds = o.moScope && o.moId ? await staleRequestLines(prisma, o.moId, o.id) : []
   res.json({
     success: true,
     data: {
       ...(await shaped(o, req)),
+      staleLineIds,
       receipts: receipts.map((r) => ({
         id: r.id,
         returnNumber: r.returnNumber,

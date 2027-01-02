@@ -36,6 +36,7 @@ import {
   jobWorkOutSent,
   jobWorkOutRequestState,
   moSendNeed,
+  dropStaleRequestLinesOfMo,
   type JobWorkOutTarget,
   readJobWorkOutRequest,
   editJobWorkOutRequest,
@@ -1648,6 +1649,8 @@ export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.i
     // Its stages follow a new choice (or a new job worker for the complete outsource).
     if (howMadeChanged || outsideChanged || filledFromBom) await applyMakePlan(tx, before.id)
   }
+  // Its open Job Work Out requests no longer ask for what it no longer needs (its material changed, say).
+  await dropStaleRequestLinesOfMo(tx, before.id)
   const after = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: before.id }, include: moInclude })
   return { before, after }
 }

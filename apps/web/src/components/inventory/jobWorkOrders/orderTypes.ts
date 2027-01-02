@@ -94,6 +94,8 @@ export interface JobWorkOrder {
   challans?: OrderChallan[]
   /** On the order page only: what came back on it, receipt by receipt, newest first. */
   receipts?: OrderReceipt[]
+  /** On an MO request's page: its lines the MO no longer needs and nothing went on (owner, 2 Jan 2027). */
+  staleLineIds?: string[]
 }
 
 export interface OrderChallan {

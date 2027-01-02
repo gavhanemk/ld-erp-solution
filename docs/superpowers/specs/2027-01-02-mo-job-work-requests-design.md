@@ -34,3 +34,6 @@ No change to approval, sending, challans, stickers, values or receiving. No data
   with a reason, and from which day). Amend is hidden on MO requests; it stays for the hub's own and floor orders.
 - **Whoever raised a Job Work Out request may approve it** ("remove this rule, user can approve their own order").
   Inventory's approve right is still needed. Other documents' own-approval rules are unchanged.
+- **Lines no longer needed go at once, or are flagged.** "In edit request 3 rows are deleted but in Items & Quantities
+  all rows are there": saving the MO takes them off its open requests (unless that would empty a request). Any still
+  there show "No longer needed" on the request page, out of its totals, with **Remove them**.

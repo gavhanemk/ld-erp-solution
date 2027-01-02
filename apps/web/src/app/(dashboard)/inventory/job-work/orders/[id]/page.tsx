@@ -229,10 +229,30 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
   const shownLines = (order?.lines ?? []).filter(
     (l) => (!pendingOnly || l.toSendQty > 0) && (!needle || `${itemLabel(l.inputItem)} ${l.inputItem.code ?? ''}`.toLowerCase().includes(needle)),
   )
+  // Lines the MO no longer needs and nothing went on (its material changed, say): flagged, left out of the figures.
+  const stale = new Set(order?.staleLineIds ?? [])
+  const liveLines = (order?.lines ?? []).filter((l) => !stale.has(l.id))
+  const [removingStale, setRemovingStale] = useState(false)
+  const removeStale = async () => {
+    if (!order?.mo || removingStale) return
+    setRemovingStale(true)
+    setError(null)
+    try {
+      const res = await api.patch<{ message: string }>(`/production/orders/${order.mo.id}/job-work-out/request/${order.id}`, {
+        lines: liveLines.map((l) => ({ key: `${l.inputItem.id}|${l.ownership}|${l.ownerCustomer?.id ?? ''}`, qty: Number(l.plannedQty) })),
+      })
+      setMessage(res.message)
+      void load()
+    } catch (err) {
+      setError(apiErrorMessage(err))
+    } finally {
+      setRemovingStale(false)
+    }
+  }
   /** A figure per unit, never metres and pieces added together: "50 mtr · 500 doz · 500 pcs". */
   const perUnit = (pick: (l: JobWorkOrder['lines'][number]) => number) => {
     const by = new Map<string, number>()
-    for (const l of order?.lines ?? []) {
+    for (const l of liveLines) {
       const u = l.inputItem.uom?.symbol ?? ''
       by.set(u, (by.get(u) ?? 0) + pick(l))
     }
@@ -574,8 +594,23 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
 
           {tab === 'items' && !floor && (
             <div className="space-y-4">
+              {stale.size > 0 && (
+                <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-sm" data-jwo-stale>
+                  <AlertCircle size={15} className="shrink-0 text-amber-600" />
+                  <span className="text-foreground min-w-0 flex-1">
+                    {stale.size} {stale.size === 1 ? 'line is' : 'lines are'} no longer needed on {order.mo?.moNumber ?? 'the MO'} (its material changed) and nothing went on{' '}
+                    {stale.size === 1 ? 'it' : 'them'}: left out of the totals.
+                    {liveLines.length === 0 ? ' Nothing else is on this request: cancel it.' : ''}
+                  </span>
+                  {mayEditRequest && liveLines.length > 0 && (
+                    <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => void removeStale()} disabled={removingStale} data-jwo-stale-remove>
+                      {removingStale ? <Loader2 size={13} className="animate-spin" /> : null} Remove {stale.size === 1 ? 'it' : 'them'}
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                <Figure icon={Layers} label="Total items" values={[{ n: order.lines.length, u: '' }]} />
+                <Figure icon={Layers} label="Total items" values={[{ n: liveLines.length, u: '' }]} />
                 <Figure icon={Send} label={moRequest ? 'Total requested' : 'Total planned'} values={perUnit((l) => l.plannedQty)} />
                 <Figure icon={Truck} label="Total sent" values={perUnit((l) => l.sentQty)} />
                 <Figure icon={Boxes} label="Still to send" values={perUnit((l) => l.toSendQty)} tone="primary" />
@@ -588,7 +623,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                   </span>
                   <h2 className="text-foreground text-[17px] font-bold">Items &amp; Quantities</h2>
                   <span className="bg-secondary text-muted-foreground rounded-full px-2.5 py-0.5 text-xs font-medium">
-                    {order.lines.length} {order.lines.length === 1 ? 'item' : 'items'}
+                    {liveLines.length} {liveLines.length === 1 ? 'item' : 'items'}
                   </span>
                   <div className="ml-auto flex flex-wrap items-center gap-2">
                     <label className="relative block">
@@ -631,7 +666,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                     </thead>
                     <tbody>
                       {shownLines.map((l) => (
-                        <tr key={l.id} data-jwo-line={l.inputItem.code}>
+                        <tr key={l.id} data-jwo-line={l.inputItem.code} className={stale.has(l.id) ? 'opacity-60' : undefined} data-jwo-stale-line={stale.has(l.id) ? l.inputItem.code : undefined}>
                           <td className="text-muted-foreground text-sm">{l.lineNo}</td>
                           <td className="text-sm">
                             <span className="text-foreground font-semibold">{itemLabel(l.inputItem)}</span>
@@ -641,12 +676,15 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                             <span className={l.ownership === 'CUSTOMER_OWNED' ? 'badge-info' : 'badge-success'}>
                               {l.ownership === 'CUSTOMER_OWNED' ? `${l.ownerCustomer?.name ?? 'Customer'}'s` : 'Ours'}
                             </span>
+                            {stale.has(l.id) && <span className="badge-warning ml-1.5 text-[10px]">No longer needed</span>}
                           </td>
                           <td className="whitespace-nowrap text-right text-sm tabular-nums">
                             {qty(l.plannedQty)} {l.inputItem.uom?.symbol}
                           </td>
                           <td className="whitespace-nowrap text-right text-sm tabular-nums" data-jwo-sent-qty>{qty(l.sentQty)}</td>
-                          <td className={`bg-primary/5 whitespace-nowrap text-right text-sm tabular-nums ${l.toSendQty > 0 ? 'text-primary font-bold' : 'text-muted-foreground'}`} data-jwo-to-send>{qty(l.toSendQty)}</td>
+                          <td className={`bg-primary/5 whitespace-nowrap text-right text-sm tabular-nums ${l.toSendQty > 0 && !stale.has(l.id) ? 'text-primary font-bold' : 'text-muted-foreground'}`} data-jwo-to-send>
+                            {stale.has(l.id) ? '—' : qty(l.toSendQty)}
+                          </td>
                           {order.mode === 'CONVERTS' && (
                             <>
                               <td className="text-sm">{itemLabel(l.outputItem)}</td>
