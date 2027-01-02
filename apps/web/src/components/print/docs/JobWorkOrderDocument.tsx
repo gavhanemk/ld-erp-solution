@@ -46,6 +46,8 @@ function perUnit<T>(lines: T[], unitOf: (l: T) => string, figure: (l: T) => numb
 export function JobWorkOrderDocument({ data }: { data: JobWorkOrderPrint }) {
   const { company, template, order: o, jobWorker: jw } = data
   const converts = o.mode === 'CONVERTS'
+  // An MO's complete outsource: the whole garment, not one step.
+  const whole = o.moScope === 'COMPLETE'
 
   const banner =
     o.status === 'CANCELLED'
@@ -143,7 +145,8 @@ export function JobWorkOrderDocument({ data }: { data: JobWorkOrderPrint }) {
         meta: [
           ['Order No', o.orderNumber, true],
           ['Order Date', shortDate(o.releasedAt ?? o.createdAt), true],
-          ['Process', o.process?.name ?? null],
+          // A complete outsource says so, as its page does (owner, 2 Jan 2027), not its main step.
+          ['Process', whole ? 'Complete outsource' : (o.process?.name ?? null)],
           ['Due back', shortDate(o.expectedBy), true],
           ['Against MO', o.mo?.moNumber ?? null, true],
           ['Against SO', o.so ? `${o.so.soNumber}` : null, true],
@@ -154,8 +157,14 @@ export function JobWorkOrderDocument({ data }: { data: JobWorkOrderPrint }) {
           label: 'Work to be done',
           body: (
             <div style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase' }}>
-              {o.process?.name ?? <Dash />}
-              {converts ? ' — returned as another item, by the yield shown' : ' — the same item comes back, one step on'}
+              {whole ? (
+                'Complete outsource: the whole garment — finished garments come back'
+              ) : (
+                <>
+                  {o.process?.name ?? <Dash />}
+                  {converts ? ' — returned as another item, by the yield shown' : ' — the same item comes back, one step on'}
+                </>
+              )}
             </div>
           ),
         },
