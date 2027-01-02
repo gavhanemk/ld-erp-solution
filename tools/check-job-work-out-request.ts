@@ -106,16 +106,13 @@ async function main() {
         await out.sendJobWorkOut(tx, mo.id, out.sendJobWorkOutSchema.parse({ target: 'complete', jobWorkerId: w1.id, eWayBillNo: EWAY, lines: [{ lineId: bLine.key, warehouseId: trimStore.id, issueQty: 100 }] }), user).catch((e) => (refused = codeOf(e)))
         check('a send before approval is refused', refused === 'NOT_APPROVED', refused)
 
-        // ── Approval: Inventory's approve right, never one's own (except the Admin) ──
+        // ── Approval: Inventory's approve right; whoever raised it may approve it (owner, 2 Jan 2027) ──
         refused = ''
         await out.approveJobWorkOutRequest(tx, asked.id, noApprove).catch((e) => (refused = codeOf(e)))
         check('approving needs Inventory’s approve right', refused === 'FORBIDDEN', refused)
-        refused = ''
-        await out.approveJobWorkOutRequest(tx, asked.id, clerk).catch((e) => (refused = codeOf(e)))
-        check('…and nobody approves their own request', refused === 'SELF_APPROVAL', refused)
         check('…so it still waits', (await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: asked.id }, select: { status: true } })).status === 'DRAFT')
-        await out.approveJobWorkOutRequest(tx, asked.id, user)
-        check('the Admin approves it: released', (await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: asked.id }, select: { status: true } })).status === 'RELEASED')
+        await out.approveJobWorkOutRequest(tx, asked.id, clerk)
+        check('the store clerk who raised it approves it: released', (await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: asked.id }, select: { status: true } })).status === 'RELEASED')
 
         // ── Sent on as many challans as it takes ──
         const s1 = await out.sendJobWorkOut(

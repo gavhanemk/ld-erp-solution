@@ -1,8 +1,9 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { ClipboardList, Loader2, Lock, Package, Save, Trash2, Undo2 } from 'lucide-react'
-import { api, ApiError } from '@/lib/api'
+import { CalendarClock, ClipboardList, Loader2, Lock, Package, Save, Trash2, Undo2 } from 'lucide-react'
+import { api, ApiError, can } from '@/lib/api'
+import { BASIS_WORDS, rateText, type RateBasis } from '@/components/inventory/jobWorkOrders/orderTypes'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { StepInput } from '@/components/ui/StepInput'
@@ -11,8 +12,12 @@ import { StepInput } from '@/components/ui/StepInput'
  * Edit a Job Work Out request until it is sent (owner, 2 Jan 2027: "the request is editable until sent"). Each line
  * nothing has gone on can be changed or taken off; a line something has gone on is locked at what went (it can grow,
  * never go below). A line the order no longer needs comes off on save. Saved on the same JWO number. Adding a
- * material is Request Job Work Out, which tops this request up.
+ * material is Request Job Work Out, which tops this request up. Its due back and rate are changed here too (owner,
+ * 2 Jan 2027: one button on an MO's request, not Amend and Edit request), by Amend's own rules for the rate.
  */
+
+const day = (d: string | null | undefined) => (d ? d.slice(0, 10) : '')
+const todayIst = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
 
 interface EditLine {
   key: string
@@ -26,7 +31,7 @@ interface EditLine {
   stale: boolean
 }
 interface EditData {
-  order: { id: string; orderNumber: string; status: string }
+  order: { id: string; orderNumber: string; status: string; expectedBy: string | null; rate: number | null; rateBasis: RateBasis; createdById: string }
   target: { key: string; process: string }
   lines: EditLine[]
 }
@@ -41,6 +46,12 @@ export function EditJobWorkOutRequestDialog({ moId, orderId, onClose, onSaved }:
   const [tried, setTried] = useState(false)
   // Each line's quantity as typed; a line taken off is left out.
   const [qty, setQty] = useState<Record<string, string>>({})
+  // Its due back and a new rate, as Amend had them.
+  const [expectedBy, setExpectedBy] = useState('')
+  const [rate, setRate] = useState('')
+  const [rateReason, setRateReason] = useState('')
+  const [rateFrom, setRateFrom] = useState(todayIst())
+  const mayChangeRate = can('purchase', 'approve')
 
   const read = useCallback(async () => {
     setLoading(true)
@@ -49,6 +60,7 @@ export function EditJobWorkOutRequestDialog({ moId, orderId, onClose, onSaved }:
       const res = await api.get<{ data: EditData }>(`/production/orders/${moId}/job-work-out/request/${orderId}`, { fresh: true })
       setData(res.data)
       setQty(Object.fromEntries(res.data.lines.filter((l) => !l.stale).map((l) => [l.key, String(l.planned)])))
+      setExpectedBy(day(res.data.order.expectedBy))
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not read the request.')
     } finally {
@@ -66,7 +78,23 @@ export function EditJobWorkOutRequestDialog({ moId, orderId, onClose, onSaved }:
   })
   const kept = rows.filter((r) => r.on)
   const bad = kept.find((r) => r.below || r.over || r.empty)
-  const blockedWhy = !kept.length
+  // Only an order that already had a rate asks from when: one without takes it on everything.
+  const asksFrom = rate !== '' && data?.order.rate != null
+  const rateWhy =
+    rate === ''
+      ? ''
+      : !(Number(rate) > 0)
+        ? 'A rate is more than zero.'
+        : rateReason.trim().length < 5
+          ? 'Say why the rate is changing — one line is enough.'
+          : asksFrom && !rateFrom
+            ? 'Pick the day the new rate starts.'
+            : asksFrom && rateFrom > todayIst()
+              ? 'A new rate starts today at the latest.'
+              : ''
+  const blockedWhy = rateWhy
+    ? rateWhy
+    : !kept.length
     ? `Nothing would be left on ${data?.order.orderNumber ?? 'it'}. Cancel the request instead.`
     : bad?.below
       ? `${bad.l.item.name.trim()}: ${fmt(bad.l.sent)} ${bad.l.item.unit} has gone already, so it cannot ask less.`
@@ -85,7 +113,11 @@ export function EditJobWorkOutRequestDialog({ moId, orderId, onClose, onSaved }:
     setBusy(true)
     setError(null)
     try {
-      const res = await api.patch<{ message: string }>(`/production/orders/${moId}/job-work-out/request/${orderId}`, { lines: kept.map((r) => ({ key: r.l.key, qty: r.n })) })
+      const res = await api.patch<{ message: string }>(`/production/orders/${moId}/job-work-out/request/${orderId}`, {
+        lines: kept.map((r) => ({ key: r.l.key, qty: r.n })),
+        ...(expectedBy !== day(data.order.expectedBy) ? { expectedBy: expectedBy || null } : {}),
+        ...(rate !== '' ? { rate: Number(rate), rateReason: rateReason.trim(), ...(asksFrom ? { rateFrom } : {}) } : {}),
+      })
       onSaved(res.message)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not save the request.')
@@ -120,6 +152,48 @@ export function EditJobWorkOutRequestDialog({ moId, orderId, onClose, onSaved }:
         {loading && !data ? (
           <div className="skeleton h-24 w-full rounded-lg" />
         ) : !data ? null : (
+          <div className="space-y-4">
+          <Section icon={CalendarClock} title="Due back and rate">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-4" data-jwo-edit-terms>
+              <label className="block space-y-1">
+                <span className="form-label">Due back</span>
+                <input type="date" className="form-input" value={expectedBy} onChange={(e) => setExpectedBy(e.target.value)} aria-label="Due back" data-jwo-edit-due />
+              </label>
+              <div>
+                <span className="form-label">Rate now</span>
+                <p className="pt-2 text-sm">{data.order.rate == null ? <span className="badge-warning">No rate</span> : (rateText(data.order.rate, data.order.rateBasis) ?? '—')}</p>
+              </div>
+              {mayChangeRate ? (
+                <>
+                  <label className="block space-y-1">
+                    <span className="form-label">New rate (₹ {BASIS_WORDS[data.order.rateBasis]})</span>
+                    <StepInput className={`form-input ${tried && rateWhy && !(Number(rate) > 0) ? 'border-accent' : ''}`} value={rate} step={0.25} onValueChange={setRate} placeholder="Leave blank to keep" aria-label="New rate" data-jwo-edit-rate />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="form-label">Why it changes</span>
+                    <input
+                      className={`form-input ${tried && rate !== '' && rateReason.trim().length < 5 ? 'border-accent' : ''}`}
+                      value={rateReason}
+                      maxLength={300}
+                      onChange={(e) => setRateReason(e.target.value)}
+                      placeholder={rate === '' ? 'Only with a new rate' : 'New rate agreed for the festive run'}
+                      aria-label="Why the rate changes"
+                    />
+                  </label>
+                  {asksFrom && (
+                    <label className="block space-y-1">
+                      <span className="form-label">New rate from</span>
+                      <input type="date" className="form-input" value={rateFrom} max={todayIst()} onChange={(e) => setRateFrom(e.target.value)} aria-label="New rate from" />
+                      <span className="text-muted-foreground block text-xs">Pieces passed before this day keep the old rate.</span>
+                    </label>
+                  )}
+                  <p className="text-muted-foreground text-xs md:col-span-4">Only someone who may approve purchases changes a rate, and never on an order they made.</p>
+                </>
+              ) : (
+                <p className="text-muted-foreground self-end pb-2 text-xs md:col-span-2">To change the rate, ask someone who may approve purchases.</p>
+              )}
+            </div>
+          </Section>
           <Section icon={Package} title="Materials on the request">
             <p className="text-muted-foreground mb-3 text-sm">Change what a line asks, or take it off. A line something has gone on cannot ask less than what went.</p>
             <div className="-mx-4 -mb-3.5 overflow-x-auto">
@@ -234,6 +308,7 @@ export function EditJobWorkOutRequestDialog({ moId, orderId, onClose, onSaved }:
               </table>
             </div>
           </Section>
+          </div>
         )}
       </div>
     </FormFrame>

@@ -276,10 +276,10 @@ export function MoJobWorkTab({
                     <span className={`${st.cls} text-[10px]`}>{st.label}</span>
                     {r.sentAny && !r.editable && (
                       <span className="text-muted-foreground basis-full text-xs sm:basis-auto">
-                        All sent. To redo it: cancel its challans (the goods come back to the store), cancel the request, then request again.
+                        All sent. To redo what went: cancel its challans (the goods come back to the store), cancel the request, then request again.
                       </span>
                     )}
-                    {r.editable && mayRequest && (
+                    {mayRequest && (
                       <button type="button" className="btn-secondary ml-auto h-7 px-2.5 text-xs" onClick={() => (setNotice(null), setEditingRequest(r.id))} data-jwo-edit-request={r.orderNumber}>
                         <Pencil size={12} /> Edit request
                       </button>

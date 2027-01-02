@@ -2,7 +2,7 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
-import { isAdmin, userCan, type AuthRequest } from '../middleware/auth'
+import { userCan, type AuthRequest } from '../middleware/auth'
 import { dryRun } from '../lib/dryRun'
 import { ITEM_SHADE } from '../lib/fabric'
 import { lockRowNoKey } from '../lib/lockRow'
@@ -762,6 +762,10 @@ async function requestOf(db: Db, moId: string, orderId: string) {
       status: true,
       moScope: true,
       operationId: true,
+      expectedBy: true,
+      rate: true,
+      rateBasis: true,
+      createdById: true,
       lines: { orderBy: { lineNo: 'asc' }, select: { id: true, lineNo: true, inputItemId: true, ownership: true, ownerCustomerId: true, plannedQty: true } },
     },
   })
@@ -797,7 +801,16 @@ export async function readJobWorkOutRequest(db: Db, moId: string, orderId: strin
   ])
   const owners = await db.customer.findMany({ where: { id: { in: order.lines.map((l) => l.ownerCustomerId).filter((x): x is string => !!x) } }, select: { id: true, name: true } })
   return {
-    order: { id: order.id, orderNumber: order.orderNumber, status: order.status },
+    order: {
+      id: order.id,
+      orderNumber: order.orderNumber,
+      status: order.status,
+      // Changed here too (owner, 2 Jan 2027: one button, not Amend and Edit request).
+      expectedBy: order.expectedBy,
+      rate: order.rate == null ? null : Number(order.rate),
+      rateBasis: order.rateBasis,
+      createdById: order.createdById,
+    },
     target: { key: target.key, process: target.process },
     lines: order.lines.map((l) => {
       const key = keyOf(l.inputItemId, l.ownership, l.ownerCustomerId)
@@ -855,6 +868,11 @@ export async function jobWorkOutRequestState(db: Db, moId: string) {
 export const editJobWorkOutRequestSchema = z.object({
   /** Each line kept, at what it now asks; a line left out is taken off (only one nothing has gone on). */
   lines: z.array(z.object({ key: z.string().min(1), qty: z.number().min(0, 'A quantity cannot be less than nothing') })).max(200),
+  /** Its due back and rate, as Amend changes them (Amend's own rules for the rate): left out, kept. */
+  expectedBy: z.coerce.date().optional().nullable(),
+  rate: z.number({ invalid_type_error: 'The rate has to be a number' }).positive('A rate is more than zero').max(999_999, 'That rate looks like a typo').optional(),
+  rateReason: z.string().trim().max(300).optional(),
+  rateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Pick the day the new rate starts').optional(),
 })
 
 /**
@@ -890,15 +908,14 @@ export async function editJobWorkOutRequest(tx: Prisma.TransactionClient, moId: 
 }
 
 /**
- * Approve a Job Work Out request (the requisition's rule, docs/04-business-rules.md section 7): Inventory's approve right,
- * and nobody signs off their own request, except the Admin. Then it is released: goods can go out on it.
+ * Approve a Job Work Out request: Inventory's approve right. Whoever raised it may approve it too (owner, 2 Jan 2027:
+ * "remove this rule, user can approve their own order"). Then it is released: goods can go out on it.
  */
 export async function approveJobWorkOutRequest(tx: Prisma.TransactionClient, orderId: string, user: NonNullable<User>) {
   const o = await tx.jobWorkOrder.findUnique({ where: { id: orderId }, select: { orderNumber: true, moScope: true, createdById: true } })
   if (!o) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
   if (o.moScope) {
     if (!userCan(user, 'inventory', 'approve')) throw new AppError(`Approving ${o.orderNumber} needs Inventory's approve right.`, 403, 'FORBIDDEN')
-    if (o.createdById === user.id && !(user.superAdmin || isAdmin(user))) throw new AppError('You raised this request, so somebody else has to approve it.', 403, 'SELF_APPROVAL')
   } else if (!userCan(user, 'inventory', 'edit')) {
     // The hub's own order: released by whoever may change job work orders, as before.
     throw new AppError(`Releasing ${o.orderNumber} needs Inventory's edit right.`, 403, 'FORBIDDEN')

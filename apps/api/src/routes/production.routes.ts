@@ -54,6 +54,8 @@ import {
   sendListState,
   sentKey,
 } from '../services/moJobWorkOut.service'
+import { amendOrder } from '../services/jobWork/order.service'
+import { rerateOrder } from '../services/jobWork/settle.service'
 import { bomLabourPerPiece, routeForBom, routeForMo, routeForStyles, type RoutePreview } from '../services/moRoutePreview.service'
 import { garmentsBackPlan, inspectGarments, inspectGarmentsSchema, receiveGarments, receiveGarmentsSchema } from '../services/moGarmentsBack.service'
 import { lossReasonsFor } from '../services/jobWork/lossReasons'
@@ -1048,9 +1050,25 @@ router.get('/orders/:id/job-work-out/request/:orderId', requireAnyPermission([[M
 
 router.patch('/orders/:id/job-work-out/request/:orderId', requireAnyPermission([[MODULE, 'create'], ['inventory', 'create']]), async (req: AuthRequest, res) => {
   const body = editJobWorkOutRequestSchema.parse(req.body)
-  const order = await prisma.$transaction((tx) => editJobWorkOutRequest(tx, req.params.id, req.params.orderId, body), { timeout: 60_000 })
-  await writeAuditLog(req, { module: 'inventory', action: 'UPDATE', entityType: 'JobWorkOrder', entityId: order.id, after: { orderNumber: order.orderNumber, moId: req.params.id, lines: body.lines } })
-  res.json({ success: true, message: `${order.orderNumber} saved: what it asks is changed.`, data: { id: order.id, orderNumber: order.orderNumber } })
+  // Its due back and rate too (owner, 2 Jan 2027: one button on an MO's request), by Amend's own rules.
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+  const fromDay = body.rateFrom ?? today
+  if (body.rate !== undefined && fromDay > today) throw new AppError('A new rate starts today at the latest: pieces passed from then on take it anyway.', 400, 'RATE_FROM_FUTURE')
+  const me = await prisma.user.findUniqueOrThrow({ where: { id: req.user!.id }, select: { id: true, name: true } })
+  const before = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.orderId }, select: { rate: true } })
+  const order = await prisma.$transaction(
+    async (tx) => {
+      const o = await editJobWorkOutRequest(tx, req.params.id, req.params.orderId, body)
+      if (body.expectedBy !== undefined || body.rate !== undefined) {
+        await amendOrder(tx, o.id, { expectedBy: body.expectedBy, rate: body.rate, rateReason: body.rateReason }, { ...me, mayApproveRates: userCan(req.user, 'purchase', 'approve') })
+        if (body.rate !== undefined) await rerateOrder(tx, o.id, me.name, { from: before?.rate != null ? new Date(`${fromDay}T00:00:00+05:30`) : null })
+      }
+      return o
+    },
+    { timeout: 60_000 },
+  )
+  await writeAuditLog(req, { module: 'inventory', action: 'UPDATE', entityType: 'JobWorkOrder', entityId: order.id, after: { orderNumber: order.orderNumber, moId: req.params.id, lines: body.lines, expectedBy: body.expectedBy, rate: body.rate, rateReason: body.rateReason } })
+  res.json({ success: true, message: `${order.orderNumber} saved.`, data: { id: order.id, orderNumber: order.orderNumber } })
 })
 
 // Check challan: the send run and rolled back, to show what each challan will carry. Nothing is saved.

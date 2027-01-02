@@ -127,6 +127,21 @@ async function main() {
           const view3 = await out.readJobWorkOutRequest(tx, mo.id, reqId)
           check(`${b.item.code} taken off: its line is gone`, !view3.lines.some((l) => l.key === b.key), view3.lines.map((l) => l.item.code))
           check(`…and all of it is free to request again`, Math.abs(((await plan()).find((l) => l.key === b.key)?.toRequest ?? 0) - b.planned) < 1e-6)
+
+          // ── 6. One button (owner, 2 Jan 2027): due back and rate on Edit request; whoever raised a request approves it ──
+          console.log("\nDue back, rate, approving one's own")
+          const { amendOrder } = await import('../apps/api/src/services/jobWork/order.service')
+          const due = new Date('2027-01-20T00:00:00+05:30')
+          await amendOrder(tx, reqId, { expectedBy: due, rate: 90, rateReason: 'ZZTEST check rate' }, { id: admin.id, name: admin.name, mayApproveRates: true })
+          const o6 = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: reqId }, select: { expectedBy: true, rate: true } })
+          check('its due back and rate are saved by Amend’s rules', o6.expectedBy?.toISOString() === due.toISOString() && Number(o6.rate) === 90, o6)
+          const other = await tx.supplier.findFirstOrThrow({ where: { isJobWorker: true, isActive: true, id: { not: jobWorkerId } }, select: { id: true } })
+          const clerkRow = await tx.user.findFirstOrThrow({ where: { email: 'test.store@ldcm.test' }, select: { id: true, email: true, name: true, roleId: true } })
+          const clerk = { ...clerkRow, role: 'ZZ Store', superAdmin: false, permissions: ['production:view', 'production:create', 'inventory:view', 'inventory:create', 'inventory:approve'] }
+          const own = await out.requestJobWorkOut(tx, mo.id, { target: t.target, jobWorkerId: other.id, lines: [{ key: b.key, qty: 1 }] }, clerk)
+          await out.approveJobWorkOutRequest(tx, own.id, clerk)
+          const o7 = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: own.id }, select: { status: true, createdById: true } })
+          check('the store user who raised a request approves it: released', o7.status === 'RELEASED' && o7.createdById === clerk.id, o7)
         }
         throw ROLLBACK
       },

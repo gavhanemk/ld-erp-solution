@@ -26,3 +26,11 @@ request button stays active while items and qty remain, but no item is sent twic
 ## Non-goals
 
 No change to approval, sending, challans, stickers, values or receiving. No data changed on live.
+
+## Later the same day (owner, 2 Jan 2027)
+
+- **One button on an MO's request.** "Why given 2 buttons for same task, Amend, Edit request": Edit request also
+  changes the due back and the rate (Amend's rules: someone who may approve purchases, never on an order they made,
+  with a reason, and from which day). Amend is hidden on MO requests; it stays for the hub's own and floor orders.
+- **Whoever raised a Job Work Out request may approve it** ("remove this rule, user can approve their own order").
+  Inventory's approve right is still needed. Other documents' own-approval rules are unchanged.

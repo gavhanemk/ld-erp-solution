@@ -32,8 +32,7 @@ import {
   Truck,
   X,
 } from 'lucide-react'
-import { api, apiErrorMessage, can, currentUser } from '@/lib/api'
-import { isAdminRole } from '@/lib/access'
+import { api, apiErrorMessage, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { downloadRows } from '@/lib/export'
 import { Section } from '@/components/purchase/Section'
@@ -185,8 +184,6 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
 
   // An MO's Job Work Out request: approved, then sent through the MO's own picking.
   const moRequest = !!order?.moScope && !!order.mo
-  const me = currentUser() as { id?: string; role?: string; superAdmin?: boolean } | null
-  const ownRequest = moRequest && !!me?.id && order?.createdBy.id === me.id && !me.superAdmin && !isAdminRole(me.role)
   const s = order ? (moRequest && order.status === 'DRAFT' ? { label: 'Waiting for approval', cls: 'badge-warning' } : ORDER_STATUS[order.status]) : null
   // A Production Floor order (R58): its bundles go out and come back on the floor; here it is amended, settled and billed.
   const floor = order?.source === 'FLOOR'
@@ -198,8 +195,9 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
   const floorOpen = floor && ['IN_PROGRESS', 'OPEN'].includes(order.status)
   // An MO's request is edited until it is sent (owner, 2 Jan 2027): while a line has nothing gone on it.
   const requestLive = moRequest && !!order && ['DRAFT', 'RELEASED', 'IN_PROGRESS', 'OPEN'].includes(order.status)
-  const mayEditRequest = requestLive && (can('production', 'create') || can('inventory', 'create')) && (order?.lines ?? []).some((l) => !(Number(l.sentQty) > 0))
-  const allSent = requestLive && sentSomething && !mayEditRequest
+  // Its due back and rate are changed there too (owner, 2 Jan 2027: one button, Amend is for the hub's own orders).
+  const mayEditRequest = requestLive && (can('production', 'create') || can('inventory', 'create'))
+  const allSent = requestLive && sentSomething && !(order?.lines ?? []).some((l) => !(Number(l.sentQty) > 0))
   const closeOrder = async () => {
     if (!order) return
     setClosing(true)
@@ -327,7 +325,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
           )}
           {/* The request's materials come from the MO: changed here until sent, approved or cancelled. */}
           {mayEditRequest && (
-            <button className="btn-secondary" onClick={() => setDialog('editRequest')} title="Change what it asks, or take a line off, until it is sent" data-jwo-edit-request-page>
+            <button className="btn-secondary" onClick={() => setDialog('editRequest')} title="What it asks, its due back and its rate" data-jwo-edit-request-page>
               <Pencil size={15} /> Edit request
             </button>
           )}
@@ -342,8 +340,8 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                 <button
                   className="btn-primary"
                   onClick={() => void release()}
-                  disabled={releasing || ownRequest}
-                  title={ownRequest ? 'You raised this request, so somebody else approves it.' : 'Approve it: its materials can then be sent out'}
+                  disabled={releasing}
+                  title="Approve it: its materials can then be sent out"
                   data-jwo-approve
                 >
                   {releasing ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />} Approve
@@ -358,9 +356,11 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                   <Ban size={15} /> Cancel
                 </button>
               )}
-              <button className="btn-secondary" onClick={() => setDialog('amend')}>
-                <PencilLine size={15} /> Amend
-              </button>
+              {!moRequest && (
+                <button className="btn-secondary" onClick={() => setDialog('amend')}>
+                  <PencilLine size={15} /> Amend
+                </button>
+              )}
             </>
           )}
           {/* Closed once nothing is out, everything is billed or waived, and every proposal decided (R38). */}
