@@ -1309,11 +1309,11 @@ export function CustomerMaterialDialog({
              * right inline, which no table rule can override.
              */}
             <div className="-mx-4 -mt-3 overflow-x-auto">
-              <table className="line-table w-full min-w-[1390px] table-fixed text-sm [&>tbody>tr>td]:px-2 [&>tbody>tr>td]:py-2 [&>thead>tr>th]:px-2 [&_tr>*:first-child]:pl-4 [&_tr>*:last-child]:pr-4">
+              <table className="line-table w-full min-w-[1360px] table-fixed text-sm [&>tbody>tr>td]:px-2 [&>tbody>tr>td]:py-2 [&>thead>tr>th]:px-2 [&_tr>*:first-child]:pl-4 [&_tr>*:last-child]:pr-4">
                 <colgroup>
                   <col style={{ width: 48 }} />
                   <col />
-                  <col style={{ width: 200 }} />
+                  <col style={{ width: 168 }} />
                   <col style={{ width: 112 }} />
                   <col style={{ width: 112 }} />
                   <col style={{ width: 96 }} />
@@ -1375,7 +1375,7 @@ export function CustomerMaterialDialog({
                       <td>
                         <div className="flex flex-wrap gap-1.5">
                           <SmartSelect
-                            className="form-input h-9 w-32 text-[13px]"
+                            className="form-input h-9 w-36 text-[13px]"
                             value={x.categoryId}
                             onChange={(ev) => {
                               const categoryId = ev.target.value
@@ -1394,7 +1394,7 @@ export function CustomerMaterialDialog({
                             ))}
                           </SmartSelect>
                           <SmartSelect
-                            className="form-input h-9 w-32 text-[13px]"
+                            className="form-input h-9 w-36 text-[13px]"
                             value={x.subCategoryId}
                             onChange={(ev) => {
                               const subCategoryId = ev.target.value
