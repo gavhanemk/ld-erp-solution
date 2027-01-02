@@ -53,6 +53,10 @@ interface MoRow {
   /** Why it cannot, in a few words. */
   editBlock?: string | null
   brand: { id: string; name: string; type: string }
+  /** Made from the customer's own material (the order's, or its sales order's). */
+  customersMaterial?: boolean
+  /** How it's made: our factory, some processes outside, or a complete outsource; none on an order before the choice. */
+  makeMode?: 'IN_HOUSE' | 'SOME_OUTSIDE' | 'COMPLETE_OUTSOURCE' | null
   soId: string | null
   customer: string | null
   soNumber: string | null
@@ -166,6 +170,30 @@ function FloorState({ mo }: { mo: MoRow }) {
   return p ? <span className={p.cls}>{p.label}</span> : null
 }
 
+/**
+ * How it is made and whose material, on the row (owner, 2 Jan 2027: "how will users get to know from the row"): a
+ * complete outsource or some processes outside, and the customer's own material, as the MO window's header says.
+ */
+function JobWorkTags({ mo, className = '', own = false }: { mo: MoRow; className?: string; own?: boolean }) {
+  const made = mo.makeMode === 'COMPLETE_OUTSOURCE' ? 'Complete outsource' : mo.makeMode === 'SOME_OUTSIDE' ? 'Some outside' : null
+  if (!made && !mo.customersMaterial) return null
+  return (
+    // own: on a line of its own under the MO number (the table), so the row keeps its width.
+    <span className={`${own ? 'flex' : 'inline-flex'} flex-wrap items-center gap-1 ${className}`} data-mo-jobwork-tags>
+      {made && (
+        <span className="badge-purple text-[10px]" title={made === 'Complete outsource' ? 'A job worker makes the whole garment; Final QC and Packing are ours' : 'Some of its processes are done by job workers'}>
+          {made}
+        </span>
+      )}
+      {mo.customersMaterial && (
+        <span className="badge-info text-[10px]" title="Made from the customer's own material (job work)">
+          Job work
+        </span>
+      )}
+    </span>
+  )
+}
+
 /** What has been asked of the store for it, and how much of that is issued. */
 function Materials({ mo }: { mo: MoRow }) {
   const n = mo.requisitions
@@ -176,6 +204,37 @@ function Materials({ mo }: { mo: MoRow }) {
       return <span className="text-muted-foreground whitespace-nowrap">After release</span>
     case 'NOT_ASKED':
       return <span className="warn-text whitespace-nowrap">Not asked for yet</span>
+    // A complete outsource: its materials go on Job Work Out.
+    case 'JW_NOT_ASKED':
+      return (
+        <div className="whitespace-nowrap">
+          <span className="warn-text">Job Work Out not requested</span>
+          <div className="text-muted-foreground text-[11px]">From the MO's Job work tab</div>
+        </div>
+      )
+    case 'JW_ASKED':
+      return (
+        <div className="whitespace-nowrap">
+          <span className="text-foreground">Job Work Out requested</span>
+          <div className="text-muted-foreground text-[11px]">Nothing sent yet</div>
+        </div>
+      )
+    case 'JW_PART_SENT':
+      return (
+        <div className="whitespace-nowrap" title="Materials on its Job Work Out, and how many are sent to the job worker in full">
+          <span className="warn-text">
+            {mo.materialItemsInFull ?? 0} of {mo.materialItems ?? 0} sent in full
+          </span>
+          <div className="text-muted-foreground text-[11px]">to the job worker</div>
+        </div>
+      )
+    case 'JW_SENT':
+      return (
+        <div className="whitespace-nowrap">
+          <span className="text-foreground">All {mo.materialItems ?? ''} sent in full</span>
+          <div className="text-muted-foreground text-[11px]">to the job worker</div>
+        </div>
+      )
     case 'ASKED':
       return (
         <div className="whitespace-nowrap">
@@ -547,6 +606,8 @@ export default function ManufacturingOrdersPage() {
               <option value="">All types</option>
               <option value="own">Own order</option>
               <option value="job-work">Customer&apos;s material</option>
+              <option value="complete">Complete outsource</option>
+              <option value="some-outside">Some processes outside</option>
             </SmartSelect>
             <SmartSelect className="form-input h-8 min-w-0 px-1.5 py-0 text-[11px] sm:w-44 sm:px-3 sm:text-xs" value={stage} onChange={(e) => setStage(e.target.value)} aria-label="Filter by status">
               <option value="">{openOnly ? 'Open and cancelled' : 'All statuses'}</option>
@@ -620,6 +681,7 @@ export default function ManufacturingOrdersPage() {
                           </span>
                           <FloorState mo={mo} />
                           <BrandTag brand={mo.brand} />
+                          <JobWorkTags mo={mo} />
                         </div>
                         <p className={`text-foreground mt-1 font-medium leading-snug ${struck}`}>{mo.customer ?? (mo.purpose === 'SAMPLE' ? 'Samples' : 'For stock')}</p>
                         <p className={`text-muted-foreground text-[11px] ${struck}`}>
@@ -688,6 +750,7 @@ export default function ManufacturingOrdersPage() {
                             {mo.moNumber}
                           </button>
                           <BrandTag brand={mo.brand} className="ml-1.5" />
+                          <JobWorkTags mo={mo} className="mt-1" own />
                           {mo.openingRef && <div className="text-muted-foreground font-mono text-[11px]">old ref {mo.openingRef}</div>}
                         </td>
                         <td className={`max-w-[15rem] truncate font-medium text-foreground ${struck}`}>
@@ -773,7 +836,8 @@ export default function ManufacturingOrdersPage() {
           <Info size={14} className="text-primary mt-0.5 shrink-0" />
           <p className="text-muted-foreground text-xs">
             Status follows the work: Draft → Materials not asked → Materials asked → Part issued → Materials issued → In production → Packing →
-            Completed. Open one to see the materials its BOM needs and ask the store for them. Packed counts what is booked into Finished Goods In
+            Completed. A complete outsource: Job work not requested → Job work requested → Part sent → At job worker → In production (garments back) →
+            Packing. Open one to see the materials its BOM needs and ask the store for them. Packed counts what is booked into Finished Goods In
             against it.
           </p>
         </div>

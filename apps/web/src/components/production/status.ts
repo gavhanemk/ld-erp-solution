@@ -36,6 +36,11 @@ export const MO_STAGE: Record<string, StatusLook & { hint: string }> = {
   ASKED: { label: 'Materials asked', cls: 'badge-purple', hint: 'Requisitions raised; the store has not issued anything yet' },
   PART_ISSUED: { label: 'Part issued', cls: 'badge-warning', hint: 'The store has issued some of its materials, not all of them in full' },
   ISSUED: { label: 'Materials issued', cls: 'badge-info', hint: 'Every material issued in full; ready for cutting' },
+  // A complete outsource (owner, 2 Jan 2027): its material goes to the job worker on Job Work Out, not on requisitions.
+  JW_NOT_ASKED: { label: 'Job work not requested', cls: 'badge-warning', hint: 'Complete outsource: nobody has requested Job Work Out for its materials yet (the MO\'s Job work tab)' },
+  JW_ASKED: { label: 'Job work requested', cls: 'badge-purple', hint: 'Job Work Out requested: waiting for approval, or approved and nothing sent yet' },
+  JW_PART_SENT: { label: 'Part sent to job worker', cls: 'badge-warning', hint: 'Some of its materials are with the job worker, not all of them in full' },
+  JW_SENT: { label: 'At job worker', cls: 'badge-info', hint: 'Every material sent to the job worker in full; the garments come back on its Job work tab' },
   IN_PRODUCTION: { label: 'In production', cls: 'badge-info', hint: 'Cutting recorded; the pieces are moving through their stages' },
   PACKING: { label: 'Packing', cls: 'badge-info', hint: 'Some pieces packed into finished goods, not all yet' },
   ORDER_CLOSED: {

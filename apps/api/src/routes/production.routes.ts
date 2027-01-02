@@ -593,6 +593,9 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
   const type = text(req.query.type)
   if (type === 'own') and.push({ isJobWork: false })
   else if (type === 'job-work') and.push({ isJobWork: true })
+  // How it's made (owner, 2 Jan 2027): the orders a job worker makes whole, or some of whose processes go outside.
+  else if (type === 'complete') and.push({ makeMode: 'COMPLETE_OUTSOURCE' })
+  else if (type === 'some-outside') and.push({ makeMode: 'SOME_OUTSIDE' })
   else if (type) throw new AppError(`Unknown order type '${type}'`, 400, 'BAD_TYPE')
   const from = dateParam(req.query.from, 'from')
   const to = dateParam(req.query.to, 'to')
@@ -643,7 +646,7 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       include: {
         brand: { select: { id: true, name: true, type: true } },
         outsideBrand: { select: { id: true, name: true } },
-        so: { select: { id: true, soNumber: true, status: true, shortClosedAt: true, deliveryDate: true, customerId: true, customer: { select: { name: true } } } },
+        so: { select: { id: true, soNumber: true, status: true, shortClosedAt: true, deliveryDate: true, customerId: true, isJobWork: true, customer: { select: { name: true } } } },
         // A direct order made for a customer: who.
         customer: { select: { name: true } },
         lines: {
@@ -703,6 +706,9 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       // Whose material it is made from, for pickers that offer the customer's (Job Work Out).
       customerId: mo.so?.customerId ?? mo.customerId ?? null,
       isJobWork: mo.isJobWork,
+      // For the row's tags (owner, 2 Jan 2027): the customer's material, on the order or its sales order, and how it's made.
+      customersMaterial: mo.isJobWork || !!mo.so?.isJobWork,
+      makeMode: mo.makeMode,
       soNumber: mo.so?.soNumber ?? null,
       purpose: mo.purpose,
       deliveryDate: mo.so?.deliveryDate ?? null,

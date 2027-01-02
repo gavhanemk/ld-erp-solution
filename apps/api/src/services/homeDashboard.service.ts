@@ -91,6 +91,10 @@ const MO_STAGES: Array<[string, string]> = [
   ['ASKED', 'Materials asked'],
   ['PART_ISSUED', 'Part issued'],
   ['ISSUED', 'Materials issued'],
+  ['JW_NOT_ASKED', 'Job work not requested'],
+  ['JW_ASKED', 'Job work requested'],
+  ['JW_PART_SENT', 'Part sent to job worker'],
+  ['JW_SENT', 'At job worker'],
   ['IN_PRODUCTION', 'In production'],
   ['PACKING', 'Packing'],
   ['ORDER_CLOSED', 'Sales order closed'],
@@ -622,7 +626,7 @@ export async function homeDashboard(opts: { days: number; access: HomeAccess }) 
           // Not finished: where each stands, as the MO list says it.
           prisma.manufacturingOrder.findMany({
             where: { status: { notIn: ['COMPLETED', 'CLOSED'] } },
-            select: { id: true, status: true, totalCutQty: true, totalPackedQty: true, totalPlannedQty: true, so: { select: { status: true } } },
+            select: { id: true, status: true, makeMode: true, totalCutQty: true, totalPackedQty: true, totalPlannedQty: true, so: { select: { status: true } } },
           }),
         ])
         const stageOf = await moStages(prisma, onFloor.map((m) => ({ ...m, soStatus: m.so?.status ?? null })))

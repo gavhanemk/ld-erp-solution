@@ -794,7 +794,23 @@ export async function syncMoPacked(tx: Prisma.TransactionClient, moId: string) {
  *
  * Worked out from what has been done, never stored, so it cannot go stale.
  */
-export const MO_STAGES = ['DRAFT', 'NOT_ASKED', 'ASKED', 'PART_ISSUED', 'ISSUED', 'IN_PRODUCTION', 'PACKING', 'ORDER_CLOSED', 'COMPLETED', 'CLOSED'] as const
+export const MO_STAGES = [
+  'DRAFT',
+  'NOT_ASKED',
+  'ASKED',
+  'PART_ISSUED',
+  'ISSUED',
+  // A complete outsource (owner, 2 Jan 2027): its material goes to the job worker on Job Work Out, not on requisitions.
+  'JW_NOT_ASKED',
+  'JW_ASKED',
+  'JW_PART_SENT',
+  'JW_SENT',
+  'IN_PRODUCTION',
+  'PACKING',
+  'ORDER_CLOSED',
+  'COMPLETED',
+  'CLOSED',
+] as const
 export type MoStage = (typeof MO_STAGES)[number]
 
 /** Released and not finished. */
@@ -815,6 +831,39 @@ const atMaterials: Prisma.ManufacturingOrderWhereInput = {
   totalPackedQty: { lte: 0 },
   totalCutQty: { lte: 0 },
   cuttingOrders: { none: liveCutting },
+}
+
+/** A complete outsource, whose material goes out on Job Work Out; and every other order (none chosen reads as ours). */
+const completeOutsource: Prisma.ManufacturingOrderWhereInput = { makeMode: 'COMPLETE_OUTSOURCE' }
+const notCompleteOutsource: Prisma.ManufacturingOrderWhereInput = { OR: [{ makeMode: null }, { makeMode: { not: 'COMPLETE_OUTSOURCE' } }] }
+/** Its Job Work Out request(s) for the whole garment, still standing; and a challan that has actually gone (fresh goods). */
+const liveOutsource: Prisma.JobWorkOrderWhereInput = { moScope: 'COMPLETE', status: { not: 'CANCELLED' } }
+const sentChallan: Prisma.JobWorkChallanWhereInput = { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] }, purpose: { not: 'REWORK' } }
+
+/**
+ * Where a complete outsource's materials stand on Job Work Out, before its garments come back: nothing requested,
+ * requested (waiting for approval, or approved and not sent), part sent, or every material sent in full. Counted line
+ * by line over its requests, as the request's page counts Sent against Requested.
+ */
+async function outsourceStages(db: Db, moIds: string[]): Promise<Map<string, MoStageOf>> {
+  const out = new Map<string, MoStageOf>()
+  if (!moIds.length) return out
+  const orders = await db.jobWorkOrder.findMany({
+    where: { moId: { in: moIds }, ...liveOutsource },
+    select: { moId: true, lines: { select: { plannedQty: true, challanLines: { where: { challan: sentChallan }, select: { qty: true } } } } },
+  })
+  for (const id of moIds) {
+    const lines = orders.filter((o) => o.moId === id).flatMap((o) => o.lines)
+    if (!lines.length) {
+      out.set(id, { stage: 'JW_NOT_ASKED' })
+      continue
+    }
+    const sent = lines.map((l) => ({ planned: Number(l.plannedQty), sent: l.challanLines.reduce((t, c) => t + Number(c.qty), 0) }))
+    const inFull = sent.filter((l) => l.sent >= l.planned - 0.0005).length
+    const stage: MoStage = !sent.some((l) => l.sent > 0) ? 'JW_ASKED' : inFull >= sent.length ? 'JW_SENT' : 'JW_PART_SENT'
+    out.set(id, { stage, materialItems: sent.length, materialItemsInFull: inFull })
+  }
+  return out
 }
 
 /** Sales orders that are over: nothing more is made for them. */
@@ -879,7 +928,7 @@ export interface MoStageOf {
 /** The stage of each of these orders, by id. `soStatus`: its sales order's, when it has one. */
 export async function moStages(
   db: Db,
-  mos: Array<{ id: string; status: MOStatus; totalCutQty: number; totalPackedQty: number; soStatus?: string | null }>,
+  mos: Array<{ id: string; status: MOStatus; totalCutQty: number; totalPackedQty: number; soStatus?: string | null; makeMode?: string | null }>,
 ): Promise<Map<string, MoStageOf>> {
   const out = new Map<string, MoStageOf>()
   const open: typeof mos = []
@@ -900,8 +949,11 @@ export async function moStages(
   const asked = new Set(askedOn.map((m) => m.moId))
   const issued = new Set(issuedOn.map((m) => m.moId))
   const toCount: string[] = []
+  const outsourced: typeof open = []
   for (const mo of open) {
     if (mo.totalCutQty > 0 || cut.has(mo.id)) out.set(mo.id, { stage: 'IN_PRODUCTION' })
+    // A complete outsource: until its garments come back, where it stands is its Job Work Out, not requisitions.
+    else if (mo.makeMode === 'COMPLETE_OUTSOURCE') outsourced.push(mo)
     else if (issued.has(mo.id)) toCount.push(mo.id)
     // Nothing made on it, and its sales order is over: only waiting to be closed.
     else if (mo.soStatus && CLOSED_ORDER.includes(mo.soStatus)) out.set(mo.id, { stage: 'ORDER_CLOSED' })
@@ -912,6 +964,13 @@ export async function moStages(
     const c = counted[i]
     out.set(id, { stage: c.all ? 'ISSUED' : 'PART_ISSUED', materialItems: c.items, materialItemsInFull: c.inFull })
   })
+  const jw = await outsourceStages(db, outsourced.map((m) => m.id))
+  for (const mo of outsourced) {
+    const st = jw.get(mo.id)!
+    // Nothing sent, and its sales order is over: only waiting to be closed.
+    const nothingSent = st.stage === 'JW_NOT_ASKED' || st.stage === 'JW_ASKED'
+    out.set(mo.id, nothingSent && mo.soStatus && CLOSED_ORDER.includes(mo.soStatus) ? { stage: 'ORDER_CLOSED' } : st)
+  }
   return out
 }
 
@@ -940,13 +999,26 @@ export async function stageWhere(db: Db, stage: MoStage, within: Prisma.Manufact
     case 'IN_PRODUCTION':
       return { status: { in: ON_FLOOR }, totalPackedQty: { lte: 0 }, OR: [{ totalCutQty: { gt: 0 } }, { cuttingOrders: { some: liveCutting } }] }
     case 'NOT_ASKED':
-      return { AND: [atMaterials, soOpen, { materialRequisitions: { none: askingMr } }] }
+      return { AND: [atMaterials, soOpen, notCompleteOutsource, { materialRequisitions: { none: askingMr } }] }
     case 'ASKED':
-      return { AND: [atMaterials, soOpen, { materialRequisitions: { some: askingMr, none: issuedMr } }] }
+      return { AND: [atMaterials, soOpen, notCompleteOutsource, { materialRequisitions: { some: askingMr, none: issuedMr } }] }
+    case 'JW_NOT_ASKED':
+      return { AND: [atMaterials, soOpen, completeOutsource, { jobWorkOrders: { none: liveOutsource } }] }
+    case 'JW_ASKED':
+      return { AND: [atMaterials, soOpen, completeOutsource, { jobWorkOrders: { some: liveOutsource } }, { jobWorkOrders: { none: { ...liveOutsource, challans: { some: sentChallan } } } }] }
+    case 'JW_PART_SENT':
+    case 'JW_SENT': {
+      const some = await db.manufacturingOrder.findMany({
+        where: { AND: [within, atMaterials, completeOutsource, { jobWorkOrders: { some: { ...liveOutsource, challans: { some: sentChallan } } } }] },
+        select: { id: true },
+      })
+      const st = await outsourceStages(db, some.map((m) => m.id))
+      return { id: { in: some.filter((m) => st.get(m.id)?.stage === stage).map((m) => m.id) } }
+    }
     case 'PART_ISSUED':
     case 'ISSUED': {
       const some = await db.manufacturingOrder.findMany({
-        where: { AND: [within, atMaterials, { materialRequisitions: { some: issuedMr } }] },
+        where: { AND: [within, atMaterials, notCompleteOutsource, { materialRequisitions: { some: issuedMr } }] },
         select: { id: true },
       })
       const counted = await fewAtATime(some, (m) => materialsInFull(db, m.id))

@@ -153,6 +153,8 @@ export async function cancellationImpact(db: Db, soId: string) {
           totalPlannedQty: true,
           totalCutQty: true,
           totalPackedQty: true,
+          // A complete outsource's stage is read from its Job Work Out (moStages).
+          makeMode: true,
           _count: { select: { steps: true } },
         },
       },
