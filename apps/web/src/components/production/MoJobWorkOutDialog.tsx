@@ -8,6 +8,7 @@ import { formatRupees, newRequestId } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { SupplierVehicleInput } from '@/components/purchase/SupplierVehicleInput'
+import { TransporterSelect } from '@/components/inventory/TransporterSelect'
 import { useIssueCart, type IssueWay } from '@/components/inventory/issueCart'
 import { IssueChoose, IssueLoading, IssueStepper, goingRows, type IssueStep } from '@/components/inventory/IssueSteps'
 import { planRows, type FulfilData, type ProcessLine } from '@/components/inventory/processPlan'
@@ -548,10 +549,11 @@ export function MoJobWorkOutDialog({
               listUrl={(id) => `/inventory/job-work/vehicles/${id}`}
             />
           </div>
-          <label className="block min-w-0">
+          <div className="block min-w-0">
             <span className="form-label">Transporter</span>
-            <input className="form-input" value={transporter} onChange={(e) => setTransporter(e.target.value)} placeholder="Own vehicle / none" maxLength={120} />
-          </label>
+            {/* Masters → Transporters, as Send out and Job Work In have it (owner, 2 Jan 2027). */}
+            <TransporterSelect value={transporter} onChange={setTransporter} />
+          </div>
           <label className="block min-w-0">
             <span className="form-label">LR number</span>
             <input className="form-input" value={lrNumber} onChange={(e) => setLrNumber(e.target.value)} placeholder="From the transporter's receipt" maxLength={50} />
