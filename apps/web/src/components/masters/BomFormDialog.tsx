@@ -11,7 +11,8 @@ import { nextBomVersion } from './bomVersion'
 import { Dot } from '@/components/purchase/VariantChips'
 import { StepInput } from '@/components/ui/StepInput'
 
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import dynamic from 'next/dynamic'
 import {
   ClipboardCheck,
@@ -2942,6 +2943,8 @@ function BomFormWindow({
   )
   /** A ⋯ menu's list, and one choice in it. */
   const menuList = 'absolute right-0 top-8 z-30 min-w-[230px] rounded-xl border border-border bg-card p-1 text-left shadow-xl'
+  /** The same list drawn over the window (FloatingMenu), where it is placed for it. */
+  const menuPanel = 'min-w-[230px] rounded-xl border border-border bg-card p-1 text-left shadow-xl'
   const menuItem = (label: string, onClick: () => void, danger = false) => (
     <button
       key={label}
@@ -3767,12 +3770,13 @@ function BomFormWindow({
           <td className="bom-figure whitespace-nowrap px-2.5 py-2.5 text-right align-middle text-sm font-bold text-foreground">
             {p.hasItem && p.hasQty ? formatRupees(p.cost) : '—'}
           </td>
-          <td className="relative py-2.5 pl-1 pr-3 text-right align-middle" data-bom-menu data-grid-skip>
+          <td className="relative py-2.5 pl-1 pr-3 text-right align-middle" data-bom-menu data-bom-menu-anchor={String(l.rowKey)} data-grid-skip>
             {!frozen && (
               <>
                 {moreButton(`More for ${label}`, rowMenu || copyOpen, () => setMenu(rowMenu || copyOpen ? null : { kind: 'line', key: String(l.rowKey) }))}
                 {rowMenu && (
-                  <div role="menu" className={menuList}>
+                  <FloatingMenu anchorKey={String(l.rowKey)}>
+                  <div role="menu" className={menuPanel}>
                     {others.length > 0 &&
                       menuItem('Copy to colours…', () => {
                         setCopyTargets(others)
@@ -3787,9 +3791,11 @@ function BomFormWindow({
                       })}
                     {menuItem('Remove line', () => removeLine(l.rowKey), true)}
                   </div>
+                  </FloatingMenu>
                 )}
                 {copyOpen && (
-                  <div role="group" aria-label={`Copy ${cs.join(', ')} to other colours`} className="absolute right-0 top-9 z-30 w-72 space-y-2.5 rounded-xl border border-border bg-card p-3 text-left shadow-xl">
+                  <FloatingMenu anchorKey={String(l.rowKey)}>
+                  <div role="group" aria-label={`Copy ${cs.join(', ')} to other colours`} className="w-72 space-y-2.5 rounded-xl border border-border bg-card p-3 text-left shadow-xl">
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Copy {cs.join(', ')} to</p>
                     <div className="flex flex-wrap gap-1.5">
                       {others.map((c) => (
@@ -3822,6 +3828,7 @@ function BomFormWindow({
                       </button>
                     </div>
                   </div>
+                  </FloatingMenu>
                 )}
               </>
             )}
@@ -6210,5 +6217,41 @@ function Operator({ icon: Icon }: { icon: LucideIcon }) {
     <span className="flex items-center justify-center text-muted-foreground" aria-hidden="true">
       <Icon size={16} />
     </span>
+  )
+}
+
+/**
+ * A line's ⋯ menu drawn over the window (owner, 2 Jan 2027: inside a colour table the menu was cut off by the table's
+ * scroll box and sat over the next row). Placed under its line's ⋯ button, right edges lined up; upwards when there is
+ * no room below; it follows the button as the window scrolls. It keeps data-bom-menu, so a click in it does not close it.
+ */
+function FloatingMenu({ anchorKey, children }: { anchorKey: string; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [at, setAt] = useState<CSSProperties | null>(null)
+  useLayoutEffect(() => {
+    const place = () => {
+      const anchor = document.querySelector<HTMLElement>(`[data-bom-menu-anchor="${CSS.escape(anchorKey)}"] button[aria-haspopup]`)
+      if (!anchor) return
+      const r = anchor.getBoundingClientRect()
+      const h = ref.current?.offsetHeight ?? 0
+      const up = window.innerHeight - r.bottom < h + 12 && r.top > h + 12
+      setAt({ position: 'fixed', right: Math.max(8, window.innerWidth - r.right), ...(up ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }) })
+    }
+    place()
+    // Again once its own height is known, to choose up or down.
+    const again = requestAnimationFrame(place)
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      cancelAnimationFrame(again)
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  }, [anchorKey])
+  return createPortal(
+    <div ref={ref} data-bom-menu className="z-[70]" style={at ?? { position: 'fixed', top: 0, right: 0, visibility: 'hidden' }}>
+      {children}
+    </div>,
+    document.body,
   )
 }

@@ -5011,7 +5011,8 @@ router.patch(
       )
       if (withoutFabric.length > 0) {
         throw new AppError(
-          `${withoutFabric.join(', ')} ${withoutFabric.length === 1 ? 'has' : 'have'} no fabric line. Add the fabric for ${withoutFabric.length === 1 ? 'it' : 'them'} (Split by colour on the fabric line), or make a fabric line common, before approving.`,
+          // The third way out (owner, 2 Jan 2027, a fabric that does not come in those colours): a BOM for fewer colours.
+          `${withoutFabric.join(', ')} ${withoutFabric.length === 1 ? 'has' : 'have'} no fabric line. Add the fabric for ${withoutFabric.length === 1 ? 'it' : 'them'} (Split by colour on the fabric line), make a fabric line common, or untick ${withoutFabric.length === 1 ? 'it' : 'them'} under Colours on this BOM if this BOM is not for ${withoutFabric.length === 1 ? 'that colour' : 'those colours'}, before approving.`,
           409,
           'BOM_COLOUR_NO_FABRIC',
         )
