@@ -978,6 +978,7 @@ model User {
   jobWorkScrapsMade      JobWorkScrap[]       @relation("JobWorkScrapCreatedBy")
   jobWorkScrapsCancelled JobWorkScrap[]       @relation("JobWorkScrapCancelledBy")
   jobWorkOrdersMade    JobWorkOrder[]         @relation("JobWorkOrderCreatedBy")
+  jobWorkWastageChanges JobWorkWastageChange[] @relation("JobWorkWastageChangedBy")
   jobCardsMade         JobCard[]              @relation("JobCardCreatedBy")
   packageMoves StockPackageMove[] @relation("PackageMovesBy")
   garmentEvents GarmentEvent[] @relation("GarmentEventBy")
@@ -6334,6 +6335,8 @@ enum MoJobWorkScope {
 enum JobWorkType {
   /// Fabric and trims out, garments back.
   COMPLETE_GARMENT
+  /// Fabric out, cut bundles back by colour and size.
+  CUTTING
   /// Cut bundles and trims out, stitched pieces back.
   STITCHING
   /// Pieces out, the same pieces back, processed (washing, embroidery, fusing).
@@ -6357,12 +6360,51 @@ model JobWorkOrderOutput {
   sizeId    String?
   size      Size?        @relation("JobWorkOrderOutputSize", fields: [sizeId], references: [id], onDelete: Restrict)
   qty       Decimal      @db.Decimal(12, 3)
+  /// A fabric process: the roll sent it comes back from, and how many rolls (qty is its metres).
+  packageId String?
+  package   StockPackage? @relation("JobWorkOutputRoll", fields: [packageId], references: [id], onDelete: Restrict)
+  rolls     Int?
   notes     String?
   createdAt DateTime     @default(now())
+  /// The bundles it is: sent out (Stitching, a Piece process) or cut by the job worker (Cutting).
+  bundles   JobWorkOutputBundle[]
 
   @@unique([orderId, lineNo])
   @@index([moLineId])
+  @@index([packageId])
   @@map("job_work_order_outputs")
+}
+
+/// A bundle that a job work order's "What must come back" row is, with its pieces (job work Part A, 2 Jan 2027).
+model JobWorkOutputBundle {
+  id        String             @id @default(cuid())
+  outputId  String
+  output    JobWorkOrderOutput @relation(fields: [outputId], references: [id], onDelete: Cascade)
+  bundleId  String
+  bundle    ProductionBundle   @relation(fields: [bundleId], references: [id], onDelete: Restrict)
+  pieces    Int
+  createdAt DateTime           @default(now())
+
+  @@unique([outputId, bundleId])
+  @@index([bundleId])
+  @@map("job_work_output_bundles")
+}
+
+/// A change to the wastage allowed on a material sent (owner, 2 Jan 2027): old and new, who, when and why. Only
+/// someone who may approve purchases makes it, and never once the order is settled.
+model JobWorkWastageChange {
+  id          String           @id @default(cuid())
+  orderLineId String
+  orderLine   JobWorkOrderLine @relation(fields: [orderLineId], references: [id], onDelete: Cascade)
+  oldPct      Decimal          @db.Decimal(5, 2)
+  newPct      Decimal          @db.Decimal(5, 2)
+  reason      String
+  changedById String
+  changedBy   User             @relation("JobWorkWastageChangedBy", fields: [changedById], references: [id])
+  changedAt   DateTime         @default(now())
+
+  @@index([orderLineId])
+  @@map("job_work_wastage_changes")
 }
 
 /// How a job worker's charge is counted.
@@ -6515,6 +6557,8 @@ model ProductionBundle {
   sizeChangeIn   SizeChange?        @relation("SizeChangeTo")
   /// The opening line that placed it on the floor, when it is an opening bundle.
   openingLine    OpeningStockLine?  @relation("OpeningLineBundle")
+  /// What must come back on a job work order that this bundle is (sent out, or cut by the job worker): job work Part A.
+  jobWorkOutputs JobWorkOutputBundle[]
 
   @@unique([moId, bundleNo])
   @@index([cuttingOrderId])
@@ -7011,6 +7055,7 @@ model JobWorkOrderLine {
   /// Wastage allowed on this material at settle, % of what the pieces used (owner, 2 Jan 2027). 0 when the BOM line
   /// already carries its waste.
   allowedWastagePct Decimal        @default(0) @db.Decimal(5, 2)
+  wastageChanges    JobWorkWastageChange[]
 
   /// What went out on this line, challan by challan.
   challanLines      JobWorkChallanLine[]
@@ -9660,6 +9705,8 @@ model StockPackage {
   countScans StockCountScan[] @relation("PackageCountScans")
   handovers  PackageHandover[] @relation("PackageHandovers")
   layRolls   CuttingLayRoll[]
+  /// A fabric process's roll sent: what must come back of it (job work Part A, 2 Jan 2027).
+  jobWorkOutputs JobWorkOrderOutput[] @relation("JobWorkOutputRoll")
 
   @@index([holderKind, holderId, status])
   @@index([heldForMoId])

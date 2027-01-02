@@ -1021,7 +1021,7 @@ router.post('/orders/:id/job-work-out/request', requireAnyPermission([[MODULE, '
   const body = requestJobWorkOutSchema.parse(req.body)
   const load = async (id: string) => {
     const o = await prisma.jobWorkOrder.findUniqueOrThrow({ where: { id }, select: { id: true, orderNumber: true, status: true } })
-    return { ...o, isNew: false }
+    return { ...o, isNew: false, warning: null as string | null }
   }
   const { doc, repeat } = await createOnce({
     requestId: requestIdOf(req.body),
@@ -1034,9 +1034,11 @@ router.post('/orders/:id/job-work-out/request', requireAnyPermission([[MODULE, '
   res.status(doc.isNew ? 201 : 200).json({
     success: true,
     message:
-      doc.status === 'DRAFT'
+      (doc.status === 'DRAFT'
         ? `${doc.orderNumber} ${doc.isNew ? 'requested' : 'brought up to date'}: it waits for approval in Inventory → Job Work Out.`
-        : `${doc.orderNumber} is approved already and brought up to date: send it from Inventory → Job Work Out.`,
+        : `${doc.orderNumber} is approved already and brought up to date: send it from Inventory → Job Work Out.`) +
+      // More pieces on the MO's orders for this work than it makes (Part A): said, not refused.
+      (doc.warning ? ` Note: ${doc.warning}` : ''),
     data: doc,
   })
 })
@@ -1069,7 +1071,7 @@ router.patch('/orders/:id/job-work-out/request/:orderId', requireAnyPermission([
     { timeout: 60_000 },
   )
   await writeAuditLog(req, { module: 'inventory', action: 'UPDATE', entityType: 'JobWorkOrder', entityId: order.id, after: { orderNumber: order.orderNumber, moId: req.params.id, lines: body.lines, expectedBy: body.expectedBy, rate: body.rate, rateReason: body.rateReason } })
-  res.json({ success: true, message: `${order.orderNumber} saved.`, data: { id: order.id, orderNumber: order.orderNumber } })
+  res.json({ success: true, message: `${order.orderNumber} saved.${order.warning ? ` Note: ${order.warning}` : ''}`, data: { id: order.id, orderNumber: order.orderNumber } })
 })
 
 // Check challan: the send run and rolled back, to show what each challan will carry. Nothing is saved.

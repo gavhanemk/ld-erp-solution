@@ -14,6 +14,8 @@ import { getPrintHeader } from '../lib/printData'
 import { dryRun } from '../lib/dryRun'
 import {
   amendJobWorkOrderSchema,
+  changeWastage,
+  changeWastageSchema,
   amendOrder,
   cancelJobWorkOrderSchema,
   cancelOrder,
@@ -30,6 +32,7 @@ import {
   type LoadedOrder,
 } from '../services/jobWork/order.service'
 import { approveJobWorkOutRequest, staleRequestLines } from '../services/moJobWorkOut.service'
+import { ensureServicePo, sendServicePo } from '../services/jobWork/servicePo.service'
 import {
   acceptAsBGrade,
   closeOrder,
@@ -683,7 +686,15 @@ router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, r
     requestId: requestIdOf(req.body),
     kind: 'JOB_WORK_ORDER',
     userId,
-    make: (tx) => createOrder(tx, data, userId),
+    make: async (tx) => {
+      const made = await createOrder(tx, data, userId)
+      // Confirmed as it is made: its Service Purchase Order goes out with it (Part A, 2 Jan 2027).
+      if (made.status === 'RELEASED') {
+        await ensureServicePo(tx, made.id, userId)
+        await sendServicePo(tx, made.id)
+      }
+      return loadOrder(tx, made.id)
+    },
     load: (orderId) => loadOrder(prisma, orderId),
     timeout: 60_000,
     maxWait: 20_000,
@@ -763,6 +774,17 @@ router.post('/:id/amend', requirePermission(MODULE, 'edit'), async (req: AuthReq
     rerated.kept ? `${rerated.kept} unbilled ${rerated.kept === 1 ? 'charge' : 'charges'} from before ${fromWords} ${rerated.kept === 1 ? 'keeps' : 'keep'} the old rate` : '',
   ].filter(Boolean)
   res.json({ success: true, message: `${after.orderNumber} amended.${said.length ? ` ${said.join('; ')}.` : ''}`, data: await shaped(after, req) })
+})
+
+/**
+ * PATCH /:id/lines/:lineId/wastage — a material's wastage allowed (owner, 2 Jan 2027): purchase approvers only, with
+ * why; kept with the old figure, who and when; refused once the order is settled.
+ */
+router.patch('/:id/lines/:lineId/wastage', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const data = changeWastageSchema.parse(req.body)
+  const done = await run((tx) => changeWastage(tx, req.params.id, req.params.lineId, data, { id: req.user!.id, mayApprove: userCan(req.user, 'purchase', 'approve') }))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkOrder', entityId: req.params.id, after: { lineId: req.params.lineId, wastage: { from: done.oldPct, to: done.newPct }, reason: data.reason } })
+  res.json({ success: true, message: `${done.orderNumber}: ${done.item} now allows ${done.newPct}% wastage (was ${done.oldPct}%).` })
 })
 
 /** POST /:id/cancel — with a reason. */

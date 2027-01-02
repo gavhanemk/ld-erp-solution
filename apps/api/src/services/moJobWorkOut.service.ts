@@ -9,7 +9,7 @@ import { lockRowNoKey } from '../lib/lockRow'
 import { createJobWorkChallan, rollsOnChallans } from '../routes/inventory.routes'
 import { createJobWorkChallanSchema } from '../schemas/inventory.schemas'
 import { cleanEWayNo, eWayFor } from './jobWork/eway'
-import { createOrder, releaseOrder } from './jobWork/order.service'
+import { createOrder, loadOrder, releaseOrder } from './jobWork/order.service'
 import { ensureServicePo, sendServicePo } from './jobWork/servicePo.service'
 import { materialPlan } from './manufacturing.service'
 import { plannedRoute, type MoRouteStage } from './moJobWork.service'
@@ -18,6 +18,7 @@ import { checkFifo, lockPackage, packageRules, positionOf, round3, scanWhere } f
 import { guessProcess, processesForMo } from './processGuess.service'
 import { assertShare, assertStickerGoes, listRef, usableShares, type StickerCheck } from './requisitionIssue.service'
 import { printedQr } from './sticker/resolve'
+import { bomWasteItems, wastageFor } from './jobWork/wastage'
 
 /**
  * An order's Job Work Out (job work design Part 3, 31 Dec 2026, the owner: "no internal requisition for outsourced
@@ -598,7 +599,7 @@ const openRequest = (tx: Db, moId: string, target: JobWorkOutTarget, jobWorkerId
  * A request's lines brought up to what is asked now: a material it lacks added, one asking more raised — to what has
  * gone on it plus what is asked now, never lowered. `askOf` is what is asked of a material now (picked, or all owed).
  */
-async function topUp(tx: Prisma.TransactionClient, order: NonNullable<Awaited<ReturnType<typeof openRequest>>>, lines: OutLine[], askOf: (l: OutLine) => number) {
+async function topUp(tx: Prisma.TransactionClient, order: NonNullable<Awaited<ReturnType<typeof openRequest>>>, lines: OutLine[], askOf: (l: OutLine) => number, w: { moId: string; workType: JobWorkKind | null }) {
   let no = Math.max(0, ...order.lines.map((l) => l.lineNo))
   const gone = new Map<string, number>()
   for (const l of await tx.jobWorkChallanLine.findMany({ where: { challan: { orderId: order.id, status: { not: 'CANCELLED' } } }, select: { itemId: true, ownership: true, ownerCustomerId: true, qty: true } })) {
@@ -617,7 +618,18 @@ async function topUp(tx: Prisma.TransactionClient, order: NonNullable<Awaited<Re
       continue
     }
     await tx.jobWorkOrderLine.create({
-      data: { orderId: order.id, lineNo: ++no, inputItemId: l.itemId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, plannedQty: need, outputItemId: l.itemId, yieldPerInput: 1, expectedOutputQty: need },
+      data: {
+        orderId: order.id,
+        lineNo: ++no,
+        inputItemId: l.itemId,
+        ownership: l.ownership,
+        ownerCustomerId: l.ownerCustomerId,
+        plannedQty: need,
+        outputItemId: l.itemId,
+        yieldPerInput: 1,
+        expectedOutputQty: need,
+        allowedWastagePct: await wastageFor(tx, { moId: w.moId, itemId: l.itemId, workType: w.workType }),
+      },
     })
   }
 }
@@ -643,6 +655,8 @@ export const requestJobWorkOutSchema = z.object({
     .array(z.object({ key: z.string().min(1), qty: z.number().positive('A quantity is more than nothing') }))
     .max(200)
     .optional(),
+  /** What must come back, by colour and size (Part A, 2 Jan 2027): left out on a new request, what no other job worker's order has. */
+  outputs: z.lazy(() => piecesIn).optional(),
 })
 
 /**
@@ -694,8 +708,11 @@ export async function requestJobWorkOut(tx: Prisma.TransactionClient, moId: stri
   await dropStaleLines(tx, mo.id, target, lines)
   const open = await openRequest(tx, mo.id, target, body.jobWorkerId)
   if (open) {
-    await topUp(tx, open, lines, askOf)
-    return { id: open.id, orderNumber: open.orderNumber, status: open.status, isNew: false }
+    const kind = (await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: open.id }, select: { workType: true } })).workType
+    await topUp(tx, open, lines, askOf, { moId: mo.id, workType: kind })
+    // What must come back, changed with it when asked (Part A).
+    if (body.outputs && kind !== 'FABRIC_PROCESS') await setPieceOutputs(tx, open.id, mo.id, body.outputs)
+    return { id: open.id, orderNumber: open.orderNumber, status: open.status, isNew: false, warning: await splitWarning(tx, mo.id, target) }
   }
   const asked = lines.filter((l) => askOf(l) > 0.0005 && needOf(l) > 0)
   if (!asked.length) throw new AppError(`Everything for ${target.process} of ${mo.moNumber} has gone out already, or is on a requisition.`, 409, 'NOTHING_OWED')
@@ -726,11 +743,114 @@ export async function requestJobWorkOut(tx: Prisma.TransactionClient, moId: stri
       ...(rate != null ? { rate, rateBasis: 'PER_PIECE', rateCardId: null, rateSource: `${mo.moNumber}'s job work rate, ₹${rate} a piece` } : {}),
     },
   })
+  // Part A (owner, 2 Jan 2027): its type, the wastage each material is allowed (copied now from the BOM and Settings),
+  // and what must come back — the pieces asked of this job worker, by colour and size (by default, what no other job
+  // worker's order for this work has), or for a fabric process, the processed fabric.
+  const workType = await workTypeFor(tx, target)
+  await tx.jobWorkOrder.update({ where: { id: made.id }, data: { workType } })
+  const madeLines = await tx.jobWorkOrderLine.findMany({ where: { orderId: made.id }, select: { id: true, inputItemId: true, outputItemId: true, expectedOutputQty: true } })
+  for (const l of madeLines) {
+    await tx.jobWorkOrderLine.update({ where: { id: l.id }, data: { allowedWastagePct: await wastageFor(tx, { moId: mo.id, itemId: l.inputItemId, workType }) } })
+  }
+  if (workType === 'FABRIC_PROCESS') {
+    let no = 0
+    for (const l of madeLines) await tx.jobWorkOrderOutput.create({ data: { orderId: made.id, lineNo: ++no, itemId: l.outputItemId, qty: l.expectedOutputQty } })
+  } else {
+    await setPieceOutputs(tx, made.id, mo.id, body.outputs ?? (await remainingPieces(tx, mo.id, target, made.id)))
+  }
   // Its Service Purchase Order, made with it (Part 5): the process as the service, the order's pieces at its rate.
   await ensureServicePo(tx, made.id, user.id)
   const order = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: made.id }, select: { id: true, orderNumber: true, status: true } })
-  return { ...order, isNew: true }
+  return { ...order, isNew: true, warning: await splitWarning(tx, mo.id, target) }
 }
+
+// ─── Part A (owner, 2 Jan 2027): the job work type, what must come back, the wastage allowed ───
+
+export type JobWorkKind = 'COMPLETE_GARMENT' | 'CUTTING' | 'STITCHING' | 'PIECE_PROCESS' | 'FABRIC_PROCESS'
+
+/** An MO's job work's type: the complete outsource a complete garment; an outside process by its kind. */
+export async function workTypeFor(db: Db, target: JobWorkOutTarget): Promise<JobWorkKind> {
+  if (target.complete) return 'COMPLETE_GARMENT'
+  const op = await db.operation.findUnique({ where: { id: target.operationId }, select: { kind: true, jobWorkMode: true } })
+  if (op?.kind === 'CUTTING') return 'CUTTING'
+  if (op?.kind === 'STITCHING') return 'STITCHING'
+  if (op?.jobWorkMode === 'CONVERTS') return 'FABRIC_PROCESS'
+  return 'PIECE_PROCESS'
+}
+
+/** Pieces of what must come back, as a request or an edit gives them: an MO line (its colour) and a size. */
+export const piecesIn = z
+  .array(z.object({ moLineId: z.string().min(1), sizeId: z.string().min(1).nullable().optional(), qty: z.number().int('Pieces are whole').min(0).max(9_999_999) }))
+  .max(500)
+
+const pieceKey = (moLineId: string | null, sizeId: string | null | undefined) => `${moLineId ?? ''}|${sizeId ?? ''}`
+
+/** An MO's pieces, by colour and size: what its job work brings back. A line without sizes is one row. */
+export async function moPieces(db: Db, moId: string) {
+  const lines = await db.mOLine.findMany({
+    where: { moId },
+    orderBy: [{ color: 'asc' }, { id: 'asc' }],
+    select: { id: true, color: true, totalQty: true, style: { select: { code: true } }, sizes: { select: { sizeId: true, qty: true, size: { select: { code: true, sequence: true } } } } },
+  })
+  return lines.flatMap((l) =>
+    l.sizes.length
+      ? [...l.sizes]
+          .sort((a, b) => a.size.sequence - b.size.sequence)
+          .map((z) => ({ moLineId: l.id, style: l.style.code, color: l.color, sizeId: z.sizeId as string | null, size: z.size.code as string | null, qty: z.qty }))
+      : [{ moLineId: l.id, style: l.style.code, color: l.color, sizeId: null as string | null, size: null as string | null, qty: l.totalQty }],
+  )
+}
+
+/** The pieces of an MO that its other job work orders for this work ask for, by colour and size. */
+async function piecesAsked(db: Db, moId: string, target: JobWorkOutTarget, exceptOrderId?: string) {
+  const rows = await db.jobWorkOrderOutput.findMany({
+    where: { moLineId: { not: null }, order: { ...ordersOf(moId, target), ...(exceptOrderId ? { id: { not: exceptOrderId } } : {}) } },
+    select: { moLineId: true, sizeId: true, qty: true },
+  })
+  const by = new Map<string, number>()
+  for (const r of rows) by.set(pieceKey(r.moLineId, r.sizeId), round3((by.get(pieceKey(r.moLineId, r.sizeId)) ?? 0) + Number(r.qty)))
+  return by
+}
+
+/** What a new order for this work takes by default: the MO's pieces no other order for it asks for. */
+async function remainingPieces(db: Db, moId: string, target: JobWorkOutTarget, exceptOrderId?: string) {
+  const [all, asked] = await Promise.all([moPieces(db, moId), piecesAsked(db, moId, target, exceptOrderId)])
+  return all.map((p) => ({ moLineId: p.moLineId, sizeId: p.sizeId, qty: Math.max(0, p.qty - (asked.get(pieceKey(p.moLineId, p.sizeId)) ?? 0)) }))
+}
+
+/** An order's "What must come back" set to these pieces, each an MO line and size of its MO. */
+export async function setPieceOutputs(tx: Prisma.TransactionClient, orderId: string, moId: string, rows: z.infer<typeof piecesIn>) {
+  const valid = await moPieces(tx, moId)
+  const sum = new Map<string, number>()
+  for (const r of rows) {
+    const v = valid.find((x) => x.moLineId === r.moLineId && (x.sizeId ?? null) === (r.sizeId ?? null))
+    if (!v) throw new AppError('A colour or size asked for is not on this MO. Close the window and open it again.', 400, 'NOT_ON_MO')
+    sum.set(pieceKey(r.moLineId, r.sizeId), (sum.get(pieceKey(r.moLineId, r.sizeId)) ?? 0) + r.qty)
+  }
+  await tx.jobWorkOrderOutput.deleteMany({ where: { orderId } })
+  let no = 0
+  for (const v of valid) {
+    const qty = sum.get(pieceKey(v.moLineId, v.sizeId)) ?? 0
+    if (qty > 0) await tx.jobWorkOrderOutput.create({ data: { orderId, lineNo: ++no, moLineId: v.moLineId, color: v.color, sizeId: v.sizeId, qty } })
+  }
+}
+
+/**
+ * All of an MO's job work orders for one work together asking more pieces than it makes (owner, 2 Jan 2027: "must not
+ * exceed the MO quantity without a warning"): said in words, colour and size by colour and size; nothing refused.
+ */
+export async function splitWarning(db: Db, moId: string, target: JobWorkOutTarget): Promise<string | null> {
+  const [all, asked, mo] = await Promise.all([moPieces(db, moId), piecesAsked(db, moId, target), moFor(db, moId)])
+  const over = all.filter((p) => (asked.get(pieceKey(p.moLineId, p.sizeId)) ?? 0) > p.qty)
+  if (!over.length) return null
+  const onOrders = [...asked.values()].reduce((t, q) => t + q, 0)
+  const makes = all.reduce((t, p) => t + p.qty, 0)
+  const slots = over.slice(0, 4).map((p) => `${p.color}${p.size ? ` ${p.size}` : ''} ${asked.get(pieceKey(p.moLineId, p.sizeId))} of ${p.qty}`).join(', ')
+  return `${mo.moNumber}'s job work orders for ${target.process} ask ${onOrders.toLocaleString('en-IN')} pieces against the ${makes.toLocaleString('en-IN')} it makes (${slots}${over.length > 4 ? ', …' : ''}).`
+}
+
+// The wastage a material starts at: services/jobWork/wastage.ts (shared with the hub's own orders).
+export { bomWasteItems, wastageFor }
 
 /**
  * Lines of the open requests the order no longer needs — its material changed from ours to the customer's, say — with
@@ -780,6 +900,8 @@ async function requestOf(db: Db, moId: string, orderId: string) {
       rate: true,
       rateBasis: true,
       createdById: true,
+      workType: true,
+      outputs: { orderBy: { lineNo: 'asc' }, select: { moLineId: true, sizeId: true, itemId: true, qty: true } },
       lines: { orderBy: { lineNo: 'asc' }, select: { id: true, lineNo: true, inputItemId: true, ownership: true, ownerCustomerId: true, plannedQty: true } },
     },
   })
@@ -865,8 +987,24 @@ export async function readJobWorkOutRequest(db: Db, moId: string, orderId: strin
       rate: order.rate == null ? null : Number(order.rate),
       rateBasis: order.rateBasis,
       createdById: order.createdById,
+      workType: order.workType,
     },
     target: { key: target.key, process: target.process },
+    /**
+     * What must come back (Part A): the MO's pieces by colour and size, what this order asks of each, and what its
+     * other job work orders for this work ask (so the MO's pieces are not asked twice). None on a fabric process.
+     */
+    pieces:
+      order.workType === 'FABRIC_PROCESS'
+        ? []
+        : await (async () => {
+            const [all, others] = await Promise.all([moPieces(db, moId), piecesAsked(db, moId, target, order.id)])
+            return all.map((p) => ({
+              ...p,
+              asked: Number(order.outputs.find((o) => o.moLineId === p.moLineId && (o.sizeId ?? null) === (p.sizeId ?? null))?.qty ?? 0),
+              others: others.get(pieceKey(p.moLineId, p.sizeId)) ?? 0,
+            }))
+          })(),
     lines: order.lines.filter((l) => !takenOff(l, gone.get(keyOf(l.inputItemId, l.ownership, l.ownerCustomerId)) ?? 0)).map((l) => {
       const key = keyOf(l.inputItemId, l.ownership, l.ownerCustomerId)
       const plan = lines.find((x) => x.key === key)
@@ -923,6 +1061,8 @@ export async function jobWorkOutRequestState(db: Db, moId: string) {
 export const editJobWorkOutRequestSchema = z.object({
   /** Each line kept, at what it now asks; a line left out is taken off (only one nothing has gone on). */
   lines: z.array(z.object({ key: z.string().min(1), qty: z.number().min(0, 'A quantity cannot be less than nothing') })).max(200),
+  /** What must come back, by colour and size (Part A): left out, as it is. */
+  outputs: z.lazy(() => piecesIn).optional(),
   /** Its due back and rate, as Amend changes them (Amend's own rules for the rate): left out, kept. */
   expectedBy: z.coerce.date().optional().nullable(),
   rate: z.number({ invalid_type_error: 'The rate has to be a number' }).positive('A rate is more than zero').max(999_999, 'That rate looks like a typo').optional(),
@@ -959,7 +1099,8 @@ export async function editJobWorkOutRequest(tx: Prisma.TransactionClient, moId: 
     else if (Math.abs(qty - l.planned) > 0.0005) await tx.jobWorkOrderLine.update({ where: { id: row.id }, data: { plannedQty: qty, expectedOutputQty: qty } })
   }
   await dropStaleLines(tx, moId, target, (await jobWorkOutPlan(tx, moId, target.key)).lines, order.id)
-  return order
+  if (body.outputs && order.workType !== 'FABRIC_PROCESS') await setPieceOutputs(tx, order.id, moId, body.outputs)
+  return { ...order, warning: await splitWarning(tx, moId, target) }
 }
 
 /**
@@ -976,12 +1117,11 @@ export async function approveJobWorkOutRequest(tx: Prisma.TransactionClient, ord
     throw new AppError(`Releasing ${o.orderNumber} needs Inventory's edit right.`, 403, 'FORBIDDEN')
   }
   const released = await releaseOrder(tx, orderId, user.id)
-  // The job worker is given the work: its Service Purchase Order goes out with it (Part 5).
-  if (o.moScope) {
-    await ensureServicePo(tx, orderId, user.id)
-    await sendServicePo(tx, orderId)
-  }
-  return released
+  // The job worker is given the work: its Service Purchase Order goes out with it (Part 5) — the hub's own order's
+  // too, now that every order is confirmed before its challan (Part A, 2 Jan 2027).
+  await ensureServicePo(tx, orderId, user.id)
+  await sendServicePo(tx, orderId)
+  return loadOrder(tx, released.id)
 }
 
 /**

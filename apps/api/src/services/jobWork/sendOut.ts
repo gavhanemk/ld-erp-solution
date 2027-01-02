@@ -49,8 +49,8 @@ const keyOf = (itemId: string, w: Whose) => [itemId, w.sizeId ?? '', w.ownership
 
 /**
  * The order a challan goes out on: the one named — released, a store order,
- * the same job worker and MO or sales order — or a Quick order made now from
- * its lines, for the process named.
+ * the same job worker and MO or sales order. Never one made with the challan
+ * any more (owner, 2 Jan 2027): the order is made and confirmed first.
  */
 export async function orderForChallan(
   tx: Tx,
@@ -71,86 +71,8 @@ export async function orderForChallan(
   userId: string | null,
 ): Promise<ChallanOrder> {
   if (data.orderId) return onOrder(tx, data.orderId, data, whose)
-  if (!data.jobWorkerId) throw new AppError('Pick the job worker, or the job work order.', 400, 'NO_ORDER')
-  if (!userId) throw new AppError('Sign in again: the order is made in your name.', 401, 'NO_USER')
-
-  // The process: picked, or typed as it is named in Masters → Processes.
-  const typed = (data.process ?? '').trim()
-  const operation = data.operationId
-    ? await tx.operation.findUnique({ where: { id: data.operationId }, select: { id: true, name: true, jobWorkMode: true } })
-    : typed
-      ? await tx.operation.findFirst({
-          where: { isActive: true, OR: [{ name: { equals: typed, mode: 'insensitive' } }, { code: { equals: typed, mode: 'insensitive' } }] },
-          select: { id: true, name: true, jobWorkMode: true },
-        })
-      : null
-  if (!operation) {
-    throw new AppError(
-      typed ? `"${typed}" is not a process in Masters → Processes. Pick the process, or the job work order.` : 'Pick the process, or the job work order.',
-      400,
-      'PICK_A_PROCESS',
-    )
-  }
-  if (operation.jobWorkMode === 'CONVERTS') {
-    throw new AppError(
-      `${operation.name} makes something else from what is sent (fabric into cut sets, say), which Send out does not handle yet. Ask your ERP administrator.`,
-      400,
-      'QUICK_NEEDS_ORDER',
-    )
-  }
-
-  // One order line per item, size and owner, planned at what goes now.
-  const planned = new Map<string, { itemId: string; w: Whose; qty: number }>()
-  data.lines.forEach((l, i) => {
-    const k = keyOf(l.itemId, whose[i])
-    const got = planned.get(k)
-    if (got) got.qty = round3(got.qty + l.qty)
-    else planned.set(k, { itemId: l.itemId, w: whose[i], qty: l.qty })
-  })
-  const order = await createOrder(
-    tx,
-    {
-      jobWorkerId: data.jobWorkerId,
-      operationId: operation.id,
-      moId: data.moId ?? null,
-      soId: data.soId ?? null,
-      orderDate: data.challanDate ?? undefined,
-      // Left empty: the rate card's turnaround days set it.
-      expectedBy: data.expectedBackOn ?? undefined,
-      notes: 'Made with its challan on Send out',
-      release: true,
-      lines: [...planned.values()].map((p) => ({
-        inputItemId: p.itemId,
-        inputSizeId: p.w.sizeId,
-        ownership: p.w.ownership,
-        ownerCustomerId: p.w.ownerCustomerId,
-        plannedQty: p.qty,
-      })),
-    },
-    userId,
-  )
-  // Priced per 1,000 stitches: the count goes on the order, or no charge could be worked out.
-  const { rateBasis } = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: order.id }, select: { rateBasis: true } })
-  if (rateBasis === 'PER_1000_STITCHES') {
-    const stitches = data.stitchesPerPiece ?? 0
-    if (!(Number.isInteger(stitches) && stitches > 0)) {
-      throw new AppError(`${operation.name} for this job worker is priced per 1,000 stitches: type the stitches in one piece.`, 400, 'STITCHES_NEEDED')
-    }
-    await tx.jobWorkOrder.update({ where: { id: order.id }, data: { stitchesPerPiece: stitches } })
-  }
-  const lineOf = new Map(order.lines.map((l) => [keyOf(l.inputItemId, { ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, sizeId: l.inputSizeId }), l.id]))
-  return {
-    orderId: order.id,
-    orderNumber: order.orderNumber,
-    processName: operation.name,
-    jobWorkerId: order.vendorId,
-    moId: order.moId,
-    soId: order.soId,
-    expectedBy: order.expectedBy,
-    quick: true,
-    lineIds: data.lines.map((l, i) => lineOf.get(keyOf(l.itemId, whose[i]))!),
-    overSend: order.moId ? await overMoPieces(tx, { moId: order.moId, operationId: operation.id, processName: operation.name, orderId: order.id, lines: data.lines }) : [],
-  }
+  // No challan without a confirmed order (owner, 2 Jan 2027): its type and what must come back first, then the send.
+  throw new AppError('Make and confirm the job work order first (its type and what must come back), then send on it.', 409, 'ORDER_FIRST')
 }
 
 /**

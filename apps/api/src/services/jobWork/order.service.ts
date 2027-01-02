@@ -10,6 +10,7 @@ import { isFabricCategory } from '../../lib/fabric'
 import { assertQtyFitsUnits, placesOfItems } from '../unitQuantity.service'
 import { assertOwnersFitOrder } from '../ownership.service'
 import { rateWords, resolveRate, type RateCardLine } from './rates'
+import { wastageFor } from './wastage'
 
 /**
  * The job work order made from a store (docs/15, Phase 1): the agreement the
@@ -62,8 +63,24 @@ const orderLineSchema = z
   })
   .refine((l) => l.ownership !== 'CUSTOMER_OWNED' || !!l.ownerCustomerId, { message: "Say whose material it is", path: ['ownerCustomerId'] })
 
+/** One row of what must come back (Part A, 2 Jan 2027): an item (a piece, a garment, processed fabric), its colour and size, how many; a fabric process's rolls. */
+const outputIn = z.object({
+  itemId: z.string().min(1).optional().nullable(),
+  moLineId: z.string().min(1).optional().nullable(),
+  color: z.string().trim().max(60).optional().nullable(),
+  sizeId: z.string().min(1).optional().nullable(),
+  qty,
+  rolls: z.number().int('Rolls are whole').positive('Rolls are more than none').max(9999).optional().nullable(),
+  notes: z.string().trim().max(300).optional().nullable(),
+})
+
+export const JOB_WORK_TYPES = ['COMPLETE_GARMENT', 'CUTTING', 'STITCHING', 'PIECE_PROCESS', 'FABRIC_PROCESS'] as const
+
 const orderFields = z.object({
   jobWorkerId: id('the job worker'),
+  /** What kind of job work it is (Part A): picked, and with what must come back, before the order is confirmed. */
+  workType: z.enum(JOB_WORK_TYPES).optional().nullable(),
+  outputs: z.array(outputIn).max(200).optional(),
   operationId: id('the process'),
   /** What it is for: an MO, a sales order, or neither (stock). */
   moId: z.string().min(1).optional().nullable(),
@@ -125,7 +142,32 @@ export const orderInclude = {
   transfers: { where: { status: { not: 'CANCELLED' } }, orderBy: { createdAt: 'asc' }, take: 1, select: { jobCardId: true } },
   lines: {
     orderBy: { lineNo: 'asc' },
-    include: { inputItem: item, inputSize: size, outputItem: item, outputSize: size, ownerCustomer: { select: { id: true, name: true } } },
+    include: {
+      inputItem: item,
+      inputSize: size,
+      outputItem: item,
+      outputSize: size,
+      ownerCustomer: { select: { id: true, name: true } },
+      // The last change to its wastage allowed (Part A, 2 Jan 2027): who, when, from what, and why.
+      wastageChanges: { orderBy: { changedAt: 'desc' }, take: 1, select: { oldPct: true, newPct: true, reason: true, changedAt: true, changedBy: { select: { name: true } } } },
+    },
+  },
+  // What must come back (Part A): by MO line colour and size, or an item; a roll sent; the bundles it is.
+  outputs: {
+    orderBy: { lineNo: 'asc' },
+    select: {
+      id: true,
+      lineNo: true,
+      qty: true,
+      color: true,
+      rolls: true,
+      notes: true,
+      item,
+      size,
+      moLine: { select: { id: true, color: true, style: { select: { code: true, name: true } } } },
+      package: { select: { id: true, code: true } },
+      bundles: { select: { pieces: true, bundle: { select: { id: true, code: true, bundleNo: true } } } },
+    },
   },
 } satisfies Prisma.JobWorkOrderInclude
 
@@ -147,6 +189,23 @@ export function shapeOrder(o: LoadedOrder, seesMoney: boolean, sent: Map<string,
     mo: o.mo,
     /** Made from an MO's Job Work Out request (Part 3): one outside process, or the complete outsource. */
     moScope: o.moScope,
+    /** What kind of job work it is (Part A); null on an order from before, until someone fills it in. */
+    workType: o.workType,
+    /** What must come back (Part A). */
+    outputs: o.outputs.map((x) => ({
+      id: x.id,
+      lineNo: x.lineNo,
+      qty: Number(x.qty),
+      color: x.color ?? x.moLine?.color ?? null,
+      style: x.moLine?.style ?? null,
+      item: x.item,
+      size: x.size,
+      moLineId: x.moLine?.id ?? null,
+      roll: x.package,
+      rolls: x.rolls,
+      bundles: x.bundles.map((b) => ({ id: b.bundle.id, code: b.bundle.code, pieces: b.pieces })),
+      notes: x.notes,
+    })),
     step: o.step,
     /** The floor's own (R58): its actions are on the MO stage's sheet, on the Production Floor. */
     floorLink:
@@ -190,8 +249,42 @@ export function shapeOrder(o: LoadedOrder, seesMoney: boolean, sent: Map<string,
       yieldPerInput: Number(l.yieldPerInput),
       expectedOutputQty: Number(l.expectedOutputQty),
       notes: l.notes,
+      /** Wastage allowed at settle, % of what the pieces used (Part A), and its last change. */
+      allowedWastagePct: Number(l.allowedWastagePct),
+      lastWastageChange: l.wastageChanges[0]
+        ? { oldPct: Number(l.wastageChanges[0].oldPct), newPct: Number(l.wastageChanges[0].newPct), reason: l.wastageChanges[0].reason, at: l.wastageChanges[0].changedAt, by: l.wastageChanges[0].changedBy.name }
+        : null,
     })),
   }
+}
+
+/** Settled: closed or cancelled. A material's wastage allowed no longer changes then (owner, 2 Jan 2027). */
+const SETTLED: JobWorkOrderStatus[] = ['CLOSED', 'SHORT_CLOSED', 'CANCELLED']
+
+export const changeWastageSchema = z.object({
+  pct: z.number({ invalid_type_error: 'The wastage has to be a number' }).min(0, 'Wastage cannot be below 0').max(100, 'Wastage is at most 100%'),
+  reason: z.string().trim().min(5, 'Say why the wastage changes — one line is enough').max(300),
+})
+
+/**
+ * A material's wastage allowed changed (owner, 2 Jan 2027): only by someone who may approve purchases, never once the
+ * order is settled, with the old and new figures, who, when and why kept.
+ */
+export async function changeWastage(tx: Tx, orderId: string, lineId: string, data: z.infer<typeof changeWastageSchema>, user: { id: string; mayApprove: boolean }) {
+  if (!user.mayApprove) throw new AppError('Only someone who may approve purchases changes the wastage allowed.', 403, 'WASTAGE_NEEDS_APPROVER')
+  await lockRow(tx, 'jobWorkOrder', orderId)
+  const line = await tx.jobWorkOrderLine.findFirst({
+    where: { id: lineId, orderId },
+    select: { id: true, allowedWastagePct: true, inputItem: { select: { name: true } }, order: { select: { orderNumber: true, status: true } } },
+  })
+  if (!line) throw new AppError('That line is not on this order.', 404, 'NOT_FOUND')
+  if (SETTLED.includes(line.order.status)) throw new AppError(`${line.order.orderNumber} is ${STATUS_WORDS[line.order.status]}: its wastage can no longer change.`, 409, 'SETTLED')
+  const oldPct = Number(line.allowedWastagePct)
+  const newPct = Math.round(data.pct * 100) / 100
+  if (Math.abs(oldPct - newPct) < 0.005) throw new AppError(`${line.inputItem.name.trim()} already allows ${newPct}%.`, 400, 'NO_CHANGE')
+  await tx.jobWorkOrderLine.update({ where: { id: line.id }, data: { allowedWastagePct: newPct } })
+  await tx.jobWorkWastageChange.create({ data: { orderLineId: line.id, oldPct, newPct, reason: data.reason, changedById: user.id } })
+  return { orderNumber: line.order.orderNumber, item: line.inputItem.name.trim(), oldPct, newPct }
 }
 
 export const loadOrder = (db: Tx, orderId: string) => db.jobWorkOrder.findUniqueOrThrow({ where: { id: orderId }, include: orderInclude })
@@ -486,7 +579,46 @@ export async function createOrder(tx: Tx, data: z.infer<typeof createJobWorkOrde
       lines: { create: lines },
     },
   })
+  // Part A (owner, 2 Jan 2027): an order the hub makes says its type, what must come back, and each material's
+  // wastage allowed (from Settings, copied now). An MO's request sets its own (moJobWorkOut.service).
+  if (!opts.fromMoPlan) {
+    await saveTypeAndOutputs(tx, order.id, data)
+    await defaultWastage(tx, order.id, data.moId ?? null, data.workType ?? null)
+    if (release) await assertReadyToConfirm(tx, order.id)
+  }
   return loadOrder(tx, order.id)
+}
+
+/** What kind of job work it is and what must come back, as the form sends them (left out: as it is). */
+async function saveTypeAndOutputs(tx: Tx, orderId: string, data: { workType?: string | null; outputs?: Array<z.infer<typeof outputIn>> }) {
+  if (data.workType !== undefined) await tx.jobWorkOrder.update({ where: { id: orderId }, data: { workType: (data.workType as (typeof JOB_WORK_TYPES)[number] | null) ?? null } })
+  if (!data.outputs) return
+  await tx.jobWorkOrderOutput.deleteMany({ where: { orderId } })
+  let no = 0
+  for (const r of data.outputs) {
+    if (!r.itemId && !r.moLineId) throw new AppError('Each row of What must come back names the item (or the MO line) it is.', 400, 'OUTPUT_NEEDS_ITEM')
+    await tx.jobWorkOrderOutput.create({
+      data: { orderId, lineNo: ++no, itemId: r.itemId ?? null, moLineId: r.moLineId ?? null, color: r.color?.trim() || null, sizeId: r.sizeId ?? null, qty: r.qty, rolls: r.rolls ?? null, notes: r.notes ?? null },
+    })
+  }
+}
+
+/** Each material's wastage allowed, as a new order's lines start (Settings, copied now; 0 where the BOM line has waste). */
+async function defaultWastage(tx: Tx, orderId: string, moId: string | null, workType: string | null) {
+  for (const l of await tx.jobWorkOrderLine.findMany({ where: { orderId }, select: { id: true, inputItemId: true } })) {
+    await tx.jobWorkOrderLine.update({ where: { id: l.id }, data: { allowedWastagePct: await wastageFor(tx, { moId, itemId: l.inputItemId, workType: workType as (typeof JOB_WORK_TYPES)[number] | null }) } })
+  }
+}
+
+/**
+ * No challan without a confirmed order, and no order confirmed without its type and what must come back (owner,
+ * 2 Jan 2027). The Production Floor's own orders are not asked.
+ */
+export async function assertReadyToConfirm(tx: Tx, orderId: string) {
+  const o = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: orderId }, select: { orderNumber: true, source: true, workType: true, _count: { select: { outputs: true } } } })
+  if (o.source !== 'STORE') return
+  if (!o.workType) throw new AppError(`${o.orderNumber}: pick its job work type before it is confirmed.`, 400, 'NEEDS_WORK_TYPE')
+  if (!o._count.outputs) throw new AppError(`${o.orderNumber}: fill in What must come back before it is confirmed.`, 400, 'NEEDS_OUTPUTS')
 }
 
 /** A draft changed: header and lines as sent. Its rate is looked up again when what it was looked up by changes. */
@@ -532,6 +664,8 @@ export async function editDraft(tx: Tx, orderId: string, data: z.infer<typeof ed
       lines: { create: lines },
     },
   })
+  await saveTypeAndOutputs(tx, orderId, data)
+  await defaultWastage(tx, orderId, data.moId ?? null, data.workType ?? null)
   return loadOrder(tx, orderId)
 }
 
@@ -545,6 +679,7 @@ export async function releaseOrder(tx: Tx, orderId: string, userId: string) {
   await jobWorkerOf(tx, full.vendorId)
   if (full.operationId) await processOf(tx, full.operationId)
   if (!full._count.lines) throw new AppError(`${o.orderNumber} has nothing on it. Add what goes out first.`, 400, 'NO_LINES')
+  await assertReadyToConfirm(tx, orderId)
   await tx.jobWorkOrder.update({ where: { id: orderId }, data: { status: 'RELEASED', releasedAt: new Date(), releasedById: userId } })
   return loadOrder(tx, orderId)
 }

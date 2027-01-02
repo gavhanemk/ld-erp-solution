@@ -39,6 +39,7 @@ async function orderOf(tx: Tx, orderId: string) {
       step: { select: { operationId: true } },
       operation: { select: { id: true, name: true, jobWorkSac: true, jobWorkExpenseItemId: true } },
       mo: { select: { id: true, moNumber: true, totalPlannedQty: true, so: { select: { soNumber: true } } } },
+      outputs: { select: { qty: true } },
     },
   })
 }
@@ -72,10 +73,12 @@ const isOrdersJobWork = (o: OrderRead) => !!o.moId && (!!o.moScope || o.source =
  */
 export async function ensureServicePo(tx: Tx, orderId: string, userId: string) {
   const o = await orderOf(tx, orderId)
-  if (!o || !isOrdersJobWork(o) || !o.mo) return null
+  // The hub's own store order (no MO request behind it) has one too, now that it is confirmed first (Part A).
+  const hub = !!o && o.source === 'STORE' && !o.moScope
+  if (!o || (!hub && (!isOrdersJobWork(o) || !o.mo))) return null
   if (o.servicePoId) return o.servicePoId
   // One at a time per MO: two first sends of one order at once would each make their own.
-  await lockRow(tx, 'manufacturingOrder', o.mo.id)
+  await lockRow(tx, o.mo ? 'manufacturingOrder' : 'jobWorkOrder', o.mo ? o.mo.id : o.id)
   const again = await tx.jobWorkOrder.findUnique({ where: { id: orderId }, select: { servicePoId: true } })
   if (again?.servicePoId) return again.servicePoId
   const shared = (await siblingsOf(tx, o)).find((s) => s.servicePoId)?.servicePoId ?? null
@@ -93,8 +96,12 @@ export async function ensureServicePo(tx: Tx, orderId: string, userId: string) {
   if (!code) return null
 
   const tax = await purchaseTaxContext(tx, o.vendorId)
-  const pieces = o.mo.totalPlannedQty || o.plannedQty || 1
-  const rate = o.rate != null && o.rateBasis === 'PER_PIECE' ? Number(o.rate) : 0
+  // What comes back: the MO's pieces, else what must come back (pieces, or a fabric process's metres).
+  const back = Math.round(o.outputs.reduce((t, x) => t + Number(x.qty), 0) * 1000) / 1000
+  const pieces = hub ? back || o.plannedQty || 1 : o.mo!.totalPlannedQty || o.plannedQty || 1
+  const unit = hub && o.rateBasis === 'PER_METRE' ? 'metres' : 'pieces'
+  const rate = o.rate != null && (o.rateBasis === 'PER_PIECE' || (hub && o.rateBasis === 'PER_METRE')) ? Number(o.rate) : 0
+  const forWhat = o.mo ? o.mo.moNumber : o.orderNumber
   const gstRate = tax.supplierIsUnregistered ? 0 : Number(code.gstRate)
   const work = o.moScope === 'COMPLETE' ? 'Complete outsource' : (process?.name ?? 'Job work')
   const lines = [{ itemId: headId, qty: pieces, unitRate: rate, discount: 0, gstRate }]
@@ -108,7 +115,7 @@ export async function ensureServicePo(tx: Tx, orderId: string, userId: string) {
       isService: true,
       poDate: new Date(),
       supplierAddress: await supplierBillingAddress(tx, o.vendorId, null),
-      reference: `${o.mo.moNumber}${o.mo.so ? ` · ${o.mo.so.soNumber}` : ''} · ${o.orderNumber}`,
+      reference: o.mo ? `${o.mo.moNumber}${o.mo.so ? ` · ${o.mo.so.soNumber}` : ''} · ${o.orderNumber}` : o.orderNumber,
       remark: `Made with job work order ${o.orderNumber}. Book the job worker's bill from Inventory → Job Work Out → Settle & bills.`,
       placeOfSupplyCode: tax.placeOfSupply,
       subtotal: priced.subtotal,
@@ -120,13 +127,13 @@ export async function ensureServicePo(tx: Tx, orderId: string, userId: string) {
       roundOff: priced.roundOff,
       otherCharges: priced.otherCharges,
       totalAmount: priced.total,
-      notes: `${work} for ${o.mo.moNumber}: ${pieces.toLocaleString('en-IN')} pieces${rate > 0 ? ` at ₹${rate} a piece` : ' (rate to be set on the job work order)'}.`,
+      notes: `${work} for ${forWhat}: ${pieces.toLocaleString('en-IN')} ${unit}${rate > 0 ? ` at ₹${rate} a ${unit === 'metres' ? 'metre' : 'piece'}` : ' (rate to be set on the job work order)'}.`,
       createdById: userId,
       lines: {
         create: [
           {
             itemId: headId,
-            description: `${work} — ${o.mo.moNumber} (${o.orderNumber})`.slice(0, 300),
+            description: (o.mo ? `${work} — ${o.mo.moNumber} (${o.orderNumber})` : `${work} — ${o.orderNumber}`).slice(0, 300),
             hsnCode: sac,
             qty: pieces,
             unitRate: rate,
