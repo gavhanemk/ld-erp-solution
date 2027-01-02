@@ -35,6 +35,8 @@ import {
   jobWorkOutPlan,
   jobWorkOutSent,
   jobWorkOutRequestState,
+  moSendNeed,
+  type JobWorkOutTarget,
   readJobWorkOutRequest,
   editJobWorkOutRequest,
   editJobWorkOutRequestSchema,
@@ -982,6 +984,21 @@ router.get('/orders/:id/job-work-out', requireAnyPermission([[MODULE, 'view'], [
       maySend: userCan(req.user, 'inventory', 'create'),
     },
   })
+})
+
+/*
+ * Inventory's Send out for an MO (owner, 2 Jan 2027, option C): its outside processes, and per material what can go to
+ * the job worker picked — approved on their request, not asked for by anyone yet — and whether this user may approve.
+ */
+router.get('/orders/:id/job-work-out/for-send', requireAnyPermission([[MODULE, 'view'], ['inventory', 'view']]), async (req: AuthRequest, res) => {
+  const pick = (v: unknown) => (typeof v === 'string' && v ? v : null)
+  await attachLateBoms(prisma, req.params.id)
+  const [need, mo] = await Promise.all([
+    moSendNeed(prisma, req.params.id, pick(req.query.target), pick(req.query.jobWorkerId)),
+    prisma.manufacturingOrder.findUnique({ where: { id: req.params.id }, select: { id: true, moNumber: true } }),
+  ])
+  const shown = (t: JobWorkOutTarget) => ({ key: t.key, process: t.process, operationId: t.operationId, stages: t.stages, jobWorker: t.jobWorker })
+  res.json({ success: true, data: { mo, target: shown(need.target), targets: need.targets.map(shown), request: need.request, lines: need.lines, mayApprove: userCan(req.user, 'inventory', 'approve') } })
 })
 
 router.post('/orders/:id/job-work-out/check-sticker', requirePermission('inventory', 'create'), async (req: AuthRequest, res) => {

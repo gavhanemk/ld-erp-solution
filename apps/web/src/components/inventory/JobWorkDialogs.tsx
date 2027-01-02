@@ -35,6 +35,7 @@ import { JobWorkChallanDocument, type JobWorkChallanPrint } from '@/components/p
 import { JobWorkReceiveDocument, type JobWorkReceivePrint } from '@/components/print/docs/JobWorkReceiveDocument'
 import { MoMaterialWarning, useMoMaterialOut } from './MoMaterialWarning'
 import { NoScanWhy, noWhy, whyOf, whyProblem, type Why } from './NoScanWhy'
+import { ReasonDialog } from '@/components/ui/ReasonDialog'
 
 /**
  * Sending material out to a job worker, and receiving it back.
@@ -118,6 +119,31 @@ interface MoOption {
   soNumber: string | null
   customerId: string | null
   customer: string | null
+}
+
+/**
+ * What an MO can send to the job worker picked (owner, 2 Jan 2027, option C): its outside processes, and per material
+ * what is left on this job worker's request (approved or waiting), what nobody has asked for, and what can go.
+ */
+interface MoSendNeed {
+  mo: { id: string; moNumber: string } | null
+  target: { key: string; process: string; operationId: string; stages: string[]; jobWorker: { id: string; name: string } | null }
+  targets: Array<{ key: string; process: string; operationId: string; stages: string[]; jobWorker: { id: string; name: string } | null }>
+  request: { id: string; orderNumber: string; status: string } | null
+  lines: Array<{
+    key: string
+    itemId: string
+    ownership: 'OWNED' | 'CUSTOMER_OWNED'
+    ownerCustomerId: string | null
+    item: { code: string; name: string; unit: string; places: number }
+    owner: string | null
+    owed: number
+    onRequest: number
+    approved: number
+    toRequest: number
+    canGo: number
+  }>
+  mayApprove: boolean
 }
 
 /** A process from Masters → Processes: one that makes something else needs its order made first. */
@@ -490,6 +516,13 @@ export function SendJobWorkDialog({
   const [forKind, setForKind] = useState<'STOCK' | 'MO' | 'SO'>('STOCK')
   const [moId, setMoId] = useState('')
   const [soId, setSoId] = useState('')
+  // Sent for an MO (owner, 2 Jan 2027, option C): the sales order's MO, the outside process picked, what the MO can
+  // send to this job worker, and a job worker other than the MO's (from its BOM), confirmed.
+  const [soMoId, setSoMoId] = useState('')
+  const [pickedTarget, setPickedTarget] = useState({ mo: '', key: '' })
+  const [moNeed, setMoNeed] = useState<MoSendNeed | null>(null)
+  const [moNeedState, setMoNeedState] = useState<'idle' | 'loading' | 'none'>('idle')
+  const [workerOk, setWorkerOk] = useState('')
   const [fromWarehouseId, setFromWarehouseId] = useState('')
   const [expectedBackOn, setExpectedBackOn] = useState('')
   // How the new order will be priced (the rate card's basis), and the stitches in one piece when it is per 1,000 stitches.
@@ -719,9 +752,76 @@ export function SendJobWorkDialog({
   const converts = quick && operation?.jobWorkMode === 'CONVERTS'
   const mo = mos.find((m) => m.id === moId)
   const so = sos.find((s) => s.id === soId)
+  // The MO it goes for: picked, or the sales order's own (the only one, else picked). Its materials then fill from it.
+  const soMos = forKind === 'SO' && soId ? mos.filter((m) => m.soId === soId) : []
+  const sendMoId = quick ? (forKind === 'MO' ? moId : forKind === 'SO' ? soMoId : '') : ''
+  const targetKey = pickedTarget.mo === sendMoId ? pickedTarget.key : ''
+  const moMode = Boolean(sendMoId && moNeed && moNeed.mo?.id === sendMoId)
+  const mayApproveSend = !!moNeed?.mayApprove
+  // The job worker the MO names for the process (from its BOM), and another one picked: asked about, once.
+  const bomWorker = moMode ? (moNeed!.target.jobWorker ?? null) : null
+  const workerKey = `${sendMoId}|${moNeed?.target.key ?? ''}|${jobWorkerId}`
+  const otherWorker = Boolean(bomWorker && jobWorkerId && bomWorker.id !== jobWorkerId)
+  const overridden = otherWorker && workerOk === workerKey
+  const moLineOf = (l: OutLine) =>
+    moMode ? moNeed!.lines.find((n) => n.itemId === l.itemId && heldKey({ ownership: n.ownership, ownerCustomerId: n.ownerCustomerId, sizeId: null }) === l.whose) : undefined
+
+  useEffect(() => {
+    setSoMoId(soMos.length === 1 ? soMos[0].id : '')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [soId, forKind, mos])
+
+  // What the MO can send to this job worker: read again when the MO, its process or the job worker changes.
+  useEffect(() => {
+    if (!sendMoId) {
+      setMoNeed(null)
+      setMoNeedState('idle')
+      return
+    }
+    let cancelled = false
+    setMoNeedState('loading')
+    const qs = new URLSearchParams({ ...(targetKey ? { target: targetKey } : {}), ...(jobWorkerId ? { jobWorkerId } : {}) })
+    api
+      .get<{ data: MoSendNeed }>(`/production/orders/${sendMoId}/job-work-out/for-send?${qs}`, { fresh: true })
+      .then((res) => {
+        if (cancelled) return
+        setMoNeed(res.data)
+        setMoNeedState('idle')
+        setOperationId(res.data.target.operationId)
+        if (res.data.target.key !== targetKey) setPickedTarget({ mo: sendMoId, key: res.data.target.key })
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setMoNeed(null)
+        // Nothing of it goes outside: the window stays as it was, its items picked by hand.
+        const none = err instanceof ApiError && err.code === 'NOT_OUTSIDE'
+        setMoNeedState(none ? 'none' : 'idle')
+        if (!none) setError(err instanceof ApiError ? err.message : 'Could not read what the MO still has to send.')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [sendMoId, targetKey, jobWorkerId])
+
+  // Its materials, filled (owner, 2 Jan 2027: "prefill all materials linked to that order as per its BOM"): each at
+  // what may go now — for an approver all that can go, for anyone else what is approved (else what can be asked) —
+  // and no more than the store holds. Filled again when the MO, process, job worker or store changes.
+  useEffect(() => {
+    if (!moMode) return
+    setLines(
+      moNeed!.lines.map((n) => {
+        const whose = heldKey({ ownership: n.ownership, ownerCustomerId: n.ownerCustomerId, sizeId: null })
+        const start = mayApproveSend || n.approved <= 0 ? n.canGo : n.approved
+        const have = held.find((h) => h.itemId === n.itemId && heldKey(h) === whose)?.qty ?? 0
+        const fill = round3(Math.max(0, fromWarehouseId ? Math.min(start, have) : start))
+        return { ...emptyOut(), itemId: n.itemId, whose, qty: fill > 0 ? String(fill) : '' }
+      }),
+    )
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [moNeed, held])
   // The MO this send is for, and what of its material already went out on a requisition:
   // the same fabric issued to the floor and sent to a job worker is sent twice (owner, 15 Dec 2026).
-  const forMo = order ? order.mo : quick && forKind === 'MO' && mo ? { id: mo.id, moNumber: mo.moNumber } : null
+  const forMo = order ? order.mo : quick && forKind === 'MO' && mo && !moMode ? { id: mo.id, moNumber: mo.moNumber } : null
   const moOut = useMoMaterialOut(forMo?.id, (order ? orderRows : lines).map((l) => l.itemId))
   // Whose material a Quick order may carry: a customer's only for one of their own orders.
   const forCustomer =
@@ -827,6 +927,10 @@ export function SendJobWorkDialog({
   // Lines with nothing going now are left off the challan.
   const filled = active.filter((l) => l.itemId && qtyOf(l) > 0)
   const forApproval = filled.some(typedValue)
+  // More than this job worker's approved request still has to send: an approver approves it with the send, anyone
+  // else asks for approval and sends nothing (owner, 2 Jan 2027, option C).
+  const unapproved = moMode ? filled.filter((l) => qtyOf(l) > (moLineOf(l)?.approved ?? 0) + 1e-9) : []
+  const askOnly = unapproved.length > 0 && !mayApproveSend
   // The consignment's value, every line: what the e-way bill check and the footer read.
   const consignment = Math.round(filled.reduce((t, l) => t + qtyOf(l) * unitValueOf(l), 0) * 100) / 100
   const eWayItems = [...new Set(filled.map((l) => l.itemId))].sort().join(',')
@@ -931,12 +1035,25 @@ export function SendJobWorkDialog({
   const eWayNo = eWayBillNo.replace(/\s+/g, '')
   const eWayNoBad = eWayNo !== '' && !/^\d{12}$/.test(eWayNo)
 
+  /** For an MO: the job worker confirmed, and no line above what can go to them. */
+  const moProblem = (): string | null => {
+    if (!moMode) return null
+    const moNo = moNeed!.mo?.moNumber ?? 'The MO'
+    if (otherWorker && !overridden) return `${moNo} gives ${moNeed!.target.process} to ${bomWorker!.name} (from its BOM). Pick them, or confirm ${workerName}.`
+    if (!filled.length) return 'Type how much goes on at least one line.'
+    const over = filled.find((l) => qtyOf(l) > (moLineOf(l)?.canGo ?? 0) + 1e-9)
+    if (over) return `${nameOf(over)}: only ${fmt(moLineOf(over)?.canGo ?? 0)} ${uomOf(over)} can go to ${workerName} for ${moNo}.`
+    return null
+  }
+
   /** What stops the send, said in words; null when it can go. */
   const problem = (): string | null => {
     if (!jobWorkerId) return 'Pick the job worker.'
     if (!sending) return `Still loading ${workerName}'s orders and store. Try again in a moment.`
     if (!order && !quick) return 'Pick the job work order, or leave it as a new order made with this challan.'
     if (quick) {
+      if (sendMoId && moNeedState === 'loading') return 'Reading what the MO still has to send. Try again in a moment.'
+      if (forKind === 'SO' && soId && soMos.length > 1 && !soMoId) return 'Pick which of its MOs it is for.'
       if (!operation) return 'Pick the process.'
       if (converts) return `${operation.name} makes something else from what is sent (fabric into cut sets, say), which Send out does not handle yet. Ask your ERP administrator.`
       if (forKind === 'MO' && !moId) return 'Pick the manufacturing order it is for.'
@@ -948,6 +1065,8 @@ export function SendJobWorkDialog({
     if (atStore.length && !fromJobWorkerId) return `${fromName} is a job worker's floor. Say which job worker it is being sent on from.`
     if (fromJobWorkerId && fromJobWorkerId === jobWorkerId) return 'It is already with that job worker. Pick the one it goes on to.'
     if (filled.length === 0) return (order ? 'Type how much goes now on at least one line.' : 'Add at least one item with a quantity.')
+    const moWrong = moProblem()
+    if (moWrong) return moWrong
     const over = filled.find((l) => qtyOf(l) > onHand(l) + 1e-9)
     if (over) return `${fromName} has only ${fmt(onHand(over))} ${uomOf(over)} of ${nameOf(over)} for that owner.`
     // A customer's material goes out only for one of their own orders; an order's lines already say whose.
@@ -988,8 +1107,10 @@ export function SendJobWorkDialog({
     // On an order, or a Quick order made with the challan: its process and what it is for.
     orderId: order ? order.id : null,
     operationId: quick ? operationId : null,
-    moId: quick && forKind === 'MO' ? moId : null,
-    soId: quick && forKind === 'SO' ? soId : null,
+    // For an MO (picked, or the sales order's): it goes on the MO's request, the server decides which.
+    moId: quick ? (moMode ? sendMoId : forKind === 'MO' ? moId : null) : null,
+    soId: quick && forKind === 'SO' && !moMode ? soId : null,
+    ...(moMode && overridden ? { jobWorkerOverride: true } : {}),
     fromWarehouseId,
     toWarehouseId: toWarehouseId || null,
     fromJobWorkerId: atStore.length ? fromJobWorkerId || null : null,
@@ -1076,10 +1197,49 @@ export function SendJobWorkDialog({
     }
   }
 
-  const sendButton = (
-    <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={saving || previewing || loadingLists}>
+  /** Request approval (no Inventory approve right): the MO's request raised or topped up for it; nothing is sent. */
+  const requestApproval = async () => {
+    if (saving || !moNeed) return
+    setError(null)
+    const wrong = !jobWorkerId ? 'Pick the job worker.' : moProblem()
+    if (wrong) return setError(wrong)
+    const asks = filled
+      .map((l) => ({ key: moLineOf(l)?.key ?? '', qty: round3(qtyOf(l) - (moLineOf(l)?.onRequest ?? 0)) }))
+      .filter((a) => a.key && a.qty > 0.0005)
+    if (!asks.length) return setError(`${moNeed.request?.orderNumber ?? 'Its request'} already asks for this and waits for approval. Once it is approved, send it.`)
+    setSaving(true)
+    try {
+      const res = await api.post<{ message?: string }>(`/production/orders/${sendMoId}/job-work-out/request`, {
+        target: moNeed.target.key,
+        jobWorkerId,
+        notes: overridden && bomWorker ? `Job worker changed from ${bomWorker.name} (the MO's, from its BOM) to ${workerName}.` : notes.trim() || null,
+        lines: asks,
+        requestId: requestId.current,
+      })
+      requestId.current = newRequestId()
+      onSaved(res.message ?? 'Sent for approval.')
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not raise the request.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const sendButton = askOnly ? (
+    <button
+      type="button"
+      className="btn-primary"
+      onClick={() => void requestApproval()}
+      disabled={saving || loadingLists}
+      title="More than is approved for this job worker: the approver signs it off, then it can be sent"
+      data-jw-request-approval
+    >
+      {saving ? <Loader2 size={15} className="animate-spin" /> : <ClipboardCheck size={15} />} Request approval
+    </button>
+  ) : (
+    <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={saving || previewing || loadingLists} data-jw-send>
       {saving || previewing ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
-      {forApproval ? 'Save for approval' : 'Send out'}
+      {forApproval ? 'Save for approval' : unapproved.length ? 'Approve & send out' : 'Send out'}
     </button>
   )
 
@@ -1281,6 +1441,30 @@ export function SendJobWorkDialog({
       onClose={onClose}
       busy={saving}
     >
+      {otherWorker && !overridden && bomWorker && (
+        // Not the MO's job worker for this process (owner, 2 Jan 2027): which one, said once, before anything goes.
+        <ReasonDialog
+          title="Not the BOM's job worker"
+          description={
+            <span className="block space-y-1.5" data-jw-worker-check>
+              <span className="block">
+                {moNeed!.mo?.moNumber}&apos;s BOM gives {moNeed!.target.process} to <b className="text-foreground">{bomWorker.name}</b>.
+              </span>
+              <span className="block">
+                You picked <b className="text-foreground">{workerName}</b>. Continuing is written on the challan, with your name.
+              </span>
+            </span>
+          }
+          requireReason={false}
+          confirmLabel={`Continue with ${workerName}`}
+          cancelLabel={`Use ${bomWorker.name}`}
+          onConfirm={() => setWorkerOk(workerKey)}
+          onCancel={() => {
+            setJobWorkerId(bomWorker.id)
+            setSending(null)
+          }}
+        />
+      )}
       <Section icon={Factory} title="Order and job worker">
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-5">
           <label className="block min-w-0">
@@ -1327,10 +1511,29 @@ export function SendJobWorkDialog({
                 open (owner, 17 Dec 2026). The one exception, opening this dialog already pointed at
                 a specific order from its own row on the Orders tab, is a separate, unambiguous
                 entry point (`openedOn`/`order`) and is shown read-only here, not a picker. */}
-            <span className={shownCls}>{order ? order.orderNumber : !sending ? (jobWorkerId ? 'Loading...' : 'Pick the job worker first') : 'New order, made with this challan'}</span>
-            <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
-              {order ? `Opened from the Orders tab, for ${workerName}.` : 'A new one is made automatically every time you send.'}
-            </span>
+            {moMode ? (
+              <>
+                <span className={shownCls} data-jw-mo-request>
+                  {moNeed!.request ? moNeed!.request.orderNumber : `A request for ${moNeed!.mo?.moNumber ?? 'the MO'}`}
+                </span>
+                <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
+                  {moNeed!.request
+                    ? moNeed!.request.status === 'DRAFT'
+                      ? "The MO's request to this job worker, waiting for approval."
+                      : "The MO's approved request: the challan goes on it."
+                    : mayApproveSend
+                      ? 'Made and approved as you send, in your name.'
+                      : 'Made when you press Request approval.'}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className={shownCls}>{order ? order.orderNumber : !sending ? (jobWorkerId ? 'Loading...' : 'Pick the job worker first') : 'New order, made with this challan'}</span>
+                <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
+                  {order ? `Opened from the Orders tab, for ${workerName}.` : 'A new one is made automatically every time you send.'}
+                </span>
+              </>
+            )}
           </div>
           <label className="block min-w-0">
             <Req>Leaves from</Req>
@@ -1400,6 +1603,21 @@ export function SendJobWorkDialog({
         {quick && (
           <>
             <div className="mt-3 grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+              {moMode ? (
+                <label className="block min-w-0">
+                  <Req>Process</Req>
+                  <SmartSelect className="form-input" value={moNeed!.target.key} onChange={(e) => setPickedTarget({ mo: sendMoId, key: e.target.value })} aria-label="Process" data-jw-mo-target>
+                    {moNeed!.targets.map((t) => (
+                      <option key={t.key} value={t.key} data-sub={[t.stages.join(' → '), t.jobWorker ? `${t.jobWorker.name} on its BOM` : null].filter(Boolean).join(' · ')}>
+                        {t.process}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                  <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
+                    {moNeed!.mo?.moNumber}&apos;s work done outside{bomWorker ? `, given to ${bomWorker.name} on its BOM` : ''}
+                  </span>
+                </label>
+              ) : (
               <label className="block min-w-0">
                 <Req>Process</Req>
                 <SmartSelect className="form-input" value={operationId} onChange={(e) => setOperationId(e.target.value)} disabled={loadingLists} aria-label="Process">
@@ -1417,6 +1635,7 @@ export function SendJobWorkDialog({
                   {workerCards.size ? `${workerName}'s processes first, from Masters → Job Work Rates` : 'From Masters → Processes'}
                 </span>
               </label>
+              )}
               <label className="block min-w-0">
                 <span className="form-label">Purpose</span>
                 <SmartSelect
@@ -1426,6 +1645,7 @@ export function SendJobWorkDialog({
                     setForKind(e.target.value as typeof forKind)
                     setMoId('')
                     setSoId('')
+                    setLines([emptyOut()])
                   }}
                   aria-label="Purpose"
                 >
@@ -1437,7 +1657,15 @@ export function SendJobWorkDialog({
               {forKind === 'MO' && (
                 <label className="block min-w-0">
                   <Req>Manufacturing order</Req>
-                  <SmartSelect className="form-input" value={moId} onChange={(e) => setMoId(e.target.value)} aria-label="Manufacturing order">
+                  <SmartSelect
+                    className="form-input"
+                    value={moId}
+                    onChange={(e) => {
+                      setMoId(e.target.value)
+                      setLines([emptyOut()])
+                    }}
+                    aria-label="Manufacturing order"
+                  >
                     <option value="">Pick the MO</option>
                     {mos.map((m) => (
                       <option key={m.id} value={m.id} data-sub={[m.soNumber, m.customer, m.isJobWork ? 'job work' : null].filter(Boolean).join(' · ')}>
@@ -1450,11 +1678,35 @@ export function SendJobWorkDialog({
               {forKind === 'SO' && (
                 <label className="block min-w-0">
                   <Req>Sales order</Req>
-                  <SmartSelect className="form-input" value={soId} onChange={(e) => setSoId(e.target.value)} aria-label="Sales order">
+                  <SmartSelect
+                    className="form-input"
+                    value={soId}
+                    onChange={(e) => {
+                      setSoId(e.target.value)
+                      setLines([emptyOut()])
+                    }}
+                    aria-label="Sales order"
+                  >
                     <option value="">Pick the sales order</option>
                     {sos.map((s) => (
                       <option key={s.id} value={s.id} data-sub={[s.customer?.name, s.isJobWork ? 'job work' : null].filter(Boolean).join(' · ')}>
                         {s.soNumber}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                  {soId && soMos.length === 0 && (
+                    <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">No MO yet: raise its MO and its materials fill in here. Until then, pick the items by hand.</span>
+                  )}
+                </label>
+              )}
+              {forKind === 'SO' && soMos.length > 1 && (
+                <label className="block min-w-0">
+                  <Req>Its MO</Req>
+                  <SmartSelect className="form-input" value={soMoId} onChange={(e) => setSoMoId(e.target.value)} aria-label="Its MO">
+                    <option value="">Pick which MO</option>
+                    {soMos.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.moNumber}
                       </option>
                     ))}
                   </SmartSelect>
@@ -1473,6 +1725,11 @@ export function SendJobWorkDialog({
                 </label>
               )}
             </div>
+            {moNeedState === 'none' && (
+              <p className="mt-2 text-xs text-muted-foreground" data-jw-mo-none>
+                Nothing of this order is set to go to a job worker, so its materials are not filled in: pick the items by hand.
+              </p>
+            )}
             {converts && operation && (
               <p className="mt-2 text-xs text-amber-600">
                 {operation.name} makes something else from what is sent (fabric into cut sets, say), which Send out does not handle yet. Ask your ERP administrator.
@@ -1488,7 +1745,7 @@ export function SendJobWorkDialog({
         icon={Boxes}
         title="Items"
         actions={
-          quick ? (
+          quick && !moMode ? (
             <button
               type="button"
               className="btn-secondary h-8 text-xs"
@@ -1568,6 +1825,97 @@ export function SendJobWorkDialog({
                     </Fragment>
                   )
                 })}
+              </tbody>
+            </table>
+          </div>
+        ) : quick && moMode ? (
+          // The MO's materials for the process, as its BOM gives them (owner, 2 Jan 2027): lowered or taken off, never more.
+          <div className="-mx-4 -mb-3.5 -mt-3 overflow-x-auto">
+            <table className="data-table w-full [&>tbody>tr>td]:px-3 [&>thead>tr>th]:px-3" data-jw-mo-lines>
+              <thead>
+                <tr>
+                  <th style={{ width: 36 }}>#</th>
+                  <th>Item</th>
+                  <th>Whose stock</th>
+                  <th style={{ textAlign: 'right' }}>{fromName ? `In ${fromName}` : 'In the store'}</th>
+                  <th style={{ textAlign: 'right' }} title="What the MO still needs sent, less what another job worker's request asks">
+                    Can go
+                  </th>
+                  <th style={{ textAlign: 'right' }}>Send now</th>
+                  <th style={{ textAlign: 'right' }}>Material unit value</th>
+                  <th style={{ width: 44 }} />
+                </tr>
+              </thead>
+              <tbody data-grid data-grid-end="next">
+                {lines.map((line, i) => {
+                  const n = moLineOf(line)
+                  if (!n) return null
+                  const uom = n.item.unit
+                  const have = fromWarehouseId ? onHand(line) : null
+                  const q = qtyOf(line)
+                  const over = q > n.canGo + 1e-9
+                  const beyond = !over && q > n.approved + 1e-9
+                  return (
+                    <Fragment key={n.key}>
+                      <tr data-grid-row className="align-top" data-jw-mo-line={n.item.code}>
+                        <td className="text-muted-foreground pt-2.5 text-xs tabular-nums">{i + 1}</td>
+                        <td className="min-w-[220px] pt-2">
+                          <div className="text-sm font-medium text-foreground">
+                            {n.item.code} · {n.item.name}
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap pt-2.5 text-sm">{n.ownership === 'CUSTOMER_OWNED' ? `${n.owner ?? 'Customer'}'s` : 'Ours'}</td>
+                        <td className="whitespace-nowrap pt-2.5 text-right text-sm tabular-nums">
+                          {have === null ? (
+                            <span className="text-muted-foreground">pick the store</span>
+                          ) : (
+                            <span className={have > 0 ? 'text-foreground' : 'text-red-500'}>
+                              {fmt(have)} {uom}
+                            </span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap pt-2 text-right text-sm tabular-nums" data-jw-mo-cango={n.item.code}>
+                          <span className="font-medium text-foreground">
+                            {fmt(n.canGo)} {uom}
+                          </span>
+                          <div className="text-muted-foreground text-[11px]">
+                            {n.approved > 0 ? `${fmt(n.approved)} approved` : 'none approved'}
+                            {n.canGo - n.approved > 0.0005 ? ` · ${fmt(round3(n.canGo - n.approved))} needs approval` : ''}
+                          </div>
+                        </td>
+                        <td className="min-w-[130px]">
+                          {qtyCell(line, i, uom, `Send now on line ${i + 1}`, Math.min(n.canGo, have ?? n.canGo))}
+                          {over ? (
+                            <p className="mt-1 text-right text-[11px] text-red-500">More than can go</p>
+                          ) : beyond ? (
+                            <p className="mt-1 text-right text-[11px] text-amber-600">{mayApproveSend ? 'Approved with the send' : 'Needs approval'}</p>
+                          ) : null}
+                        </td>
+                        <td className="min-w-[150px]">{valueCell(line, i)}</td>
+                        <td className="pt-1.5 text-right">
+                          <button
+                            type="button"
+                            className="btn-ghost text-muted-foreground p-1.5 hover:text-red-400"
+                            onClick={() => setLines((prev) => prev.filter((_, x) => x !== i))}
+                            aria-label={`Take ${n.item.name} off`}
+                            title="Not this time"
+                            data-grid-remove
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </td>
+                      </tr>
+                      {rollRow(line, i, uom, 7)}
+                    </Fragment>
+                  )
+                })}
+                {!lines.some((l) => moLineOf(l)) && (
+                  <tr>
+                    <td colSpan={8} className="text-muted-foreground py-4 text-center text-sm">
+                      {moNeed!.lines.length ? 'Every line taken off.' : `Nothing of ${moNeed!.mo?.moNumber} is left to send for ${moNeed!.target.process}.`}
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>

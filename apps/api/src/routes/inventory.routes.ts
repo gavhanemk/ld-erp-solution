@@ -6458,14 +6458,24 @@ router.post('/job-work', requirePermission(MODULE, 'create'), async (req: AuthRe
   await assertQtyFitsUnits(prisma, data.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, what: 'Sent' })))
   await assertWhyNotScanned(prisma, data)
   const userId = req.user?.id ?? null
+  // For an MO (owner, 2 Jan 2027): on its Job Work Out request, approved first (loaded here: it reads this file too).
+  const { orderForMoSend } = await import('../services/moJobWorkOut.service')
+  let approvedOnSend: string | null = null
   // A double click or a retry sends it once: the form sends one request id until it saves.
   const { doc: challan, repeat } = await createOnce({
     requestId: requestIdOf(req.body),
     kind: 'JOB_WORK_CHALLAN',
     userId,
-    make: (tx) => createJobWorkChallan(tx, data, userId, req.user),
+    make: async (tx) => {
+      const mo = await orderForMoSend(tx, data, req.user)
+      approvedOnSend = mo.approved
+      return createJobWorkChallan(tx, mo.data, userId, req.user)
+    },
     load: (id) => prisma.jobWorkChallan.findUniqueOrThrow({ where: { id }, include: jobWorkInclude }),
   })
+  if (approvedOnSend && !repeat && challan.orderId) {
+    await writeAuditLog(req, { module: MODULE, action: 'APPROVE', entityType: 'JobWorkOrder', entityId: challan.orderId, after: { orderNumber: approvedOnSend, approvedOnSend: true, challan: challan.challanNumber } })
+  }
 
   if (!repeat) {
     await writeAuditLog(req, {
@@ -6487,6 +6497,7 @@ router.post('/job-work', requirePermission(MODULE, 'create'), async (req: AuthRe
         ? `${challan.challanNumber} saved and waiting for a manager to approve ${overOrder ? 'sending more than the order plans' : 'its value'}. Nothing has left yet — the goods go when it is approved.`
         : `${challan.challanNumber} saved. ${challan.lines.length} ${challan.lines.length === 1 ? 'item is' : 'items are'} now at ${challan.jobWorker.name}, still ${challan.lines.some((l) => l.ownership === 'CUSTOMER_OWNED') ? "the customer's" : 'ours'}.`) +
       onOrder +
+      (approvedOnSend ? ` ${approvedOnSend} approved with it, in your name.` : '') +
       eWayMissing +
       (repeat ? ' (That was the same request again: nothing more was saved.)' : ''),
     data: challan,
@@ -7004,9 +7015,16 @@ router.post('/job-work/preview', requirePermission(MODULE, 'create'), async (req
   await assertNotSavedAlready(req.body, 'JOB_WORK_CHALLAN')
   await assertQtyFitsUnits(prisma, data.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, what: 'Sent' })))
   await assertWhyNotScanned(prisma, data)
-  const sheet = await dryRun(async (tx) => jobWorkChallanPrintData(tx, (await createJobWorkChallan(tx, data, req.user?.id ?? null, req.user)).id))
+  // For an MO: its request, as the save resolves it (owner, 2 Jan 2027).
+  const { orderForMoSend } = await import('../services/moJobWorkOut.service')
+  let onRequest = !!data.orderId
+  const sheet = await dryRun(async (tx) => {
+    const mo = await orderForMoSend(tx, data, req.user)
+    onRequest = !!mo.data.orderId
+    return jobWorkChallanPrintData(tx, (await createJobWorkChallan(tx, mo.data, req.user?.id ?? null, req.user)).id)
+  })
   if (!sheet) throw new AppError('The preview could not be prepared.', 500, 'NO_PREVIEW')
-  const order = sheet.challan.order && !data.orderId ? { ...sheet.challan.order, orderNumber: PREVIEW_NUMBER } : sheet.challan.order
+  const order = sheet.challan.order && !onRequest ? { ...sheet.challan.order, orderNumber: PREVIEW_NUMBER } : sheet.challan.order
   res.json({ success: true, data: { ...sheet, challan: { ...sheet.challan, challanNumber: PREVIEW_NUMBER, order } } })
 })
 

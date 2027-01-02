@@ -807,6 +807,8 @@ export const createJobWorkChallanSchema = z
     /** The order this outside work is for, when there is one. */
     soId: z.string().optional().nullable(),
     moId: z.string().optional().nullable(),
+    /** For an MO: sent to another job worker than the one it names (from its BOM), confirmed (owner, 2 Jan 2027). */
+    jobWorkerOverride: z.boolean().optional(),
     lines: z
       .array(
         z

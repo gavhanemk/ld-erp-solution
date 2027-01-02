@@ -587,7 +587,7 @@ const APPROVED = ['RELEASED', 'IN_PROGRESS', 'OPEN'] as const
 const needOf = (l: OutLine) => round3(Math.max(0, l.required - l.onRequisitions))
 
 /** The open request for a target and job worker — approved first, else one waiting — with its lines. */
-const openRequest = (tx: Prisma.TransactionClient, moId: string, target: JobWorkOutTarget, jobWorkerId: string) =>
+const openRequest = (tx: Db, moId: string, target: JobWorkOutTarget, jobWorkerId: string) =>
   tx.jobWorkOrder.findMany({
     where: { ...ordersOf(moId, target), vendorId: jobWorkerId, status: { in: [...APPROVED, 'DRAFT'] } },
     orderBy: { createdAt: 'desc' },
@@ -910,6 +910,129 @@ export async function approveJobWorkOutRequest(tx: Prisma.TransactionClient, ord
     await sendServicePo(tx, orderId)
   }
   return released
+}
+
+/**
+ * What an MO's outside process (or its complete outsource) can send to one job worker now (owner, 2 Jan 2027: Send
+ * out from Inventory fills from the MO, option C). Per material: what is left on this job worker's open request
+ * (`onRequest`, approved or waiting), of that what is approved, what nobody has asked for yet, and so what can go —
+ * never what another job worker's request asks. Reads only.
+ */
+export async function moSendNeed(db: Db, moId: string, targetKey: string | null, jobWorkerId: string | null) {
+  const { target, targets, lines, view } = await jobWorkOutPlan(db, moId, targetKey)
+  if (!target) throw new AppError('Nothing of that order is done outside.', 409, 'NOT_OUTSIDE')
+  const req = jobWorkerId ? await openRequest(db, moId, target, jobWorkerId) : null
+  const left = new Map<string, number>()
+  if (req) {
+    const gone = await goneOn(db, req.id)
+    for (const l of req.lines) {
+      const k = keyOf(l.inputItemId, l.ownership, l.ownerCustomerId)
+      left.set(k, round3((left.get(k) ?? 0) + Math.max(0, Number(l.plannedQty) - (gone.get(k) ?? 0))))
+    }
+  }
+  const approved = !!req && (APPROVED as readonly string[]).includes(req.status)
+  const shown = new Map((view?.lines ?? []).map((v) => [v.id, v]))
+  return {
+    target,
+    targets,
+    request: req ? { id: req.id, orderNumber: req.orderNumber, status: req.status } : null,
+    lines: lines
+      .filter((l) => l.owed > 0.0005)
+      .map((l) => {
+        const mine = round3(Math.min(l.owed, left.get(l.key) ?? 0))
+        const v = shown.get(l.key)
+        return {
+          key: l.key,
+          itemId: l.itemId,
+          ownership: l.ownership,
+          ownerCustomerId: l.ownerCustomerId,
+          item: { code: v?.item.code ?? '', name: v?.item.name.trim() ?? '', unit: v?.item.uom.symbol ?? '', places: v?.item.decimalPlaces ?? v?.item.uom.decimalPlaces ?? 3 },
+          owner: v?.ownerCustomer?.name ?? null,
+          owed: l.owed,
+          onRequest: mine,
+          approved: approved ? mine : 0,
+          toRequest: l.toRequest,
+          canGo: round3(Math.min(l.owed, mine + l.toRequest)),
+        }
+      }),
+  }
+}
+
+type ChallanIn = z.infer<typeof createJobWorkChallanSchema>
+
+/**
+ * A send from Inventory's Send out for an MO's outside process or complete outsource (owner, 2 Jan 2027, option C:
+ * "No material can be dispatched without the required approval. All dispatches must update the same MO-wise material
+ * balance"). It goes on the MO's request for that job worker, never a Quick order of its own: within what the
+ * approved request still has to send, as it is; beyond it, only an Inventory approver — the request topped up and
+ * approved with the challan, in their name, said on the order. A job worker other than the one the MO names (from its
+ * BOM) needs confirming, and is written on the challan. Any other send is left as it is.
+ */
+export async function orderForMoSend(tx: Prisma.TransactionClient, data: ChallanIn, user: User) {
+  const asIs = { data, approved: null as string | null }
+  if (data.orderId || !data.moId) return asIs
+  const { targets } = await jobWorkOutTargets(tx, data.moId)
+  const target = targets.find((t) => t.complete || t.operationId === data.operationId)
+  if (!target) return asIs
+  if (!user) throw new AppError('Sign in again: the send is made in your name.', 401, 'NO_USER')
+  await lockRowNoKey(tx, 'manufacturingOrder', data.moId)
+  const mo = await moFor(tx, data.moId)
+  const workerName = (await tx.supplier.findUnique({ where: { id: data.jobWorkerId }, select: { name: true } }))?.name ?? 'That job worker'
+  let notes = data.notes ?? null
+  if (target.jobWorker && target.jobWorker.id !== data.jobWorkerId) {
+    if (!data.jobWorkerOverride) {
+      throw new AppError(`${mo.moNumber} gives ${target.process} to ${target.jobWorker.name} (from its BOM). Send it to them, or confirm ${workerName}.`, 409, 'NOT_BOM_JOB_WORKER')
+    }
+    const said = `Job worker changed from ${target.jobWorker.name} (the MO's, from its BOM) to ${workerName} by ${user.name}.`
+    notes = notes ? `${notes} · ${said}` : said
+  }
+
+  // Every line checked first: a refusal changes nothing.
+  const need = await moSendNeed(tx, mo.id, target.key, data.jobWorkerId)
+  const wanted = new Map<string, { itemId: string; qty: number }>()
+  for (const l of data.lines) {
+    const k = keyOf(l.itemId, l.ownership ?? 'OWNED', l.ownerCustomerId ?? null)
+    wanted.set(k, { itemId: l.itemId, qty: round3((wanted.get(k)?.qty ?? 0) + l.qty) })
+  }
+  const asks: Array<{ key: string; qty: number }> = []
+  const unapproved: string[] = []
+  for (const [k, w] of wanted) {
+    const row = need.lines.find((x) => x.key === k)
+    if (!row) {
+      const it = await tx.item.findUnique({ where: { id: w.itemId }, select: { name: true } })
+      throw new AppError(`${it?.name.trim() ?? 'That item'} (for that owner) is not one of ${mo.moNumber}'s materials for ${target.process}, or has all gone. Take it off, or send it for another order.`, 400, 'NOT_MO_MATERIAL')
+    }
+    if (w.qty > row.canGo + 1e-6) {
+      throw new AppError(
+        `${row.item.name}: only ${row.canGo} ${row.item.unit} can go to ${workerName} for ${mo.moNumber}${row.owed > row.canGo + 1e-6 ? ` (the rest, ${round3(row.owed - row.canGo)}, is on another job worker's request)` : ''}, and ${w.qty} is sent.`,
+        400,
+        'MORE_THAN_LEFT',
+      )
+    }
+    if (w.qty > row.approved + 1e-6) unapproved.push(`${row.item.name} ${round3(w.qty - row.approved)} ${row.item.unit}`)
+    const ask = round3(w.qty - row.onRequest)
+    if (ask > 0.0005) asks.push({ key: k, qty: ask })
+  }
+  if (unapproved.length && !userCan(user, 'inventory', 'approve')) {
+    throw new AppError(`Not approved yet for ${workerName}: ${unapproved.join(', ')}. Press Request approval: the approver signs it off, then it can be sent.`, 403, 'NEEDS_APPROVAL')
+  }
+  let orderId = need.request?.id ?? null
+  let approved: string | null = null
+  if (unapproved.length) {
+    if (asks.length) orderId = (await requestJobWorkOut(tx, mo.id, { target: target.key, jobWorkerId: data.jobWorkerId, lines: asks, notes }, user)).id
+    const o = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: orderId! }, select: { id: true, orderNumber: true, status: true, notes: true } })
+    // The approver's own send (owner, 2 Jan 2027: "Users with Inventory approval rights can approve and send directly").
+    if (o.status === 'DRAFT') {
+      await releaseOrder(tx, o.id, user.id)
+      await ensureServicePo(tx, o.id, user.id)
+      await sendServicePo(tx, o.id)
+    }
+    const said = `Approved on Send out by ${user.name} (${new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}): ${unapproved.join(', ')}.`
+    await tx.jobWorkOrder.update({ where: { id: o.id }, data: { notes: o.notes ? `${o.notes}\n${said}` : said } })
+    approved = o.orderNumber
+  }
+  if (!orderId) throw new AppError(`Nothing is approved to send for ${target.process} of ${mo.moNumber} to ${workerName}.`, 409, 'NOT_REQUESTED')
+  return { data: { ...data, orderId, operationId: null, soId: null, notes }, approved }
 }
 
 /**
