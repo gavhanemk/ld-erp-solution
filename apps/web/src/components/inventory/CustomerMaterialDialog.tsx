@@ -24,6 +24,7 @@ import { HandOverQcPrompt } from './HandOverQcPrompt'
 import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
 import { CustomerGrnDocument, type CustomerGrnPrint } from '@/components/print/docs/CustomerGrnDocument'
 import { LotLineCard, emptyLot, lotFromSaved, lotProblem, packWord, packsOf, resizeRolls, unkeyed, type LotDraft } from './CustomerLotConfig'
+import { lotsPreview } from './jobWorkInLots'
 
 /**
  * Booking in a customer's own material.
@@ -241,6 +242,8 @@ interface Saved {
   transporterId?: string | null
   /** The receipt's own lot, given on its first save; its materials' lots are under it. */
   lotNo?: string | null
+  /** How many materials have a lot under it: the next new one takes the number after. */
+  lotSeq?: number
   notes: string | null
   inspectionNotes: string | null
   receivedById?: string | null
@@ -253,8 +256,8 @@ interface Saved {
     declaredUnitValue?: string | number | null
     packUomId?: string | null
     batchNumber?: string | null
-    /** Its lot, given on the first save. */
-    lot?: { lotNumber: string } | null
+    /** Its lot, given on the first save; nextRollNo is the number a package added to it takes. */
+    lot?: { lotNumber: string; nextRollNo?: number } | null
     rolls?: Array<{
       barcode: string | null
       meters: string | number | null
@@ -297,6 +300,9 @@ const num = (v: string) => Number(v) || 0
 /** The help on "Rate on challan", on its heading and its box. */
 const RATE_HELP =
   "The value per unit written on the customer's challan. Used on job-work papers (ITC-04); it is not our cost and is never added to our stock value."
+/** The help on "Lot No.": a lot shown before saving is what saving will give. */
+const LOT_HELP =
+  'Each material gets its own lot under the receipt’s lot. Grey numbers are given on save: if another Job Work In is saved first, this one takes the next number.'
 /**
  * The fields of Customer Details and Inward Details: columns of at least
  * 150px, as many as the window holds, so each section is one row on a laptop.
@@ -390,6 +396,8 @@ export function CustomerMaterialDialog({
   const [entries, setEntries] = useState<Entry[]>([emptyEntry()])
   /** The receipt being changed, when it is one already saved. */
   const [saved, setSaved] = useState<Saved | null>(null)
+  /** The lot a receipt with none yet would be given, shown with its materials' lots before saving (owner, 2 Jan 2027). */
+  const [nextLot, setNextLot] = useState<string | null>(null)
 
   const [saving, setSaving] = useState<null | 'DRAFT' | 'SUBMIT'>(null)
   const [error, setError] = useState<string | null>(null)
@@ -419,6 +427,20 @@ export function CustomerMaterialDialog({
   useEffect(() => {
     return lockBodyScroll()
   }, [])
+  // The lot it would be given, read again when the receipt date changes (a date's own year's series).
+  // Read only: the lot is still given on save.
+  const hasLot = Boolean(saved?.lotNo)
+  useEffect(() => {
+    if (hasLot) return
+    let live = true
+    api
+      .get<{ data: { lotNo: string | null } }>(`/inventory/customer-grn/next-lot${receiptDate ? `?date=${receiptDate}` : ''}`, { fresh: true })
+      .then((res) => live && setNextLot(res.data.lotNo))
+      .catch(() => live && setNextLot(null))
+    return () => {
+      live = false
+    }
+  }, [receiptDate, hasLot])
   const dialogRef = useRef<HTMLFormElement>(null)
   useDialogFocus(dialogRef)
 
@@ -747,6 +769,28 @@ export function CustomerMaterialDialog({
     }),
   )
   const filled = numbered.filter((n) => n.itemId && num(n.line.receivedQty) > 0)
+
+  /*
+   * The lots and keys saving will give, shown before it (owner, 2 Jan 2027):
+   * only the lines that are saved, in their order. Saving keeps a material's
+   * lot by its item, so a line taken off and added again shows its old lot.
+   */
+  const keptLots = new Map((saved?.lines ?? []).flatMap((l) => (l.lot ? [[l.itemId, l.lot] as const] : [])))
+  const lotView = lotsPreview(
+    filled.map(({ line: l, itemId }) => {
+      const kept = keptLots.get(itemId)
+      return {
+        key: l.key,
+        lotNumber: l.lot.lotNumber || kept?.lotNumber || '',
+        nextRollNo: kept?.nextRollNo,
+        rolls: l.lot.rolls.map((r) => ({ rollNo: r.rollNo, rollKey: r.rollKey })),
+      }
+    }),
+    { lotNo: saved?.lotNo ?? null, lotSeq: saved?.lotSeq ?? 0 },
+    nextLot,
+  )
+  /** A line's lot is its own once a save gave it; until then it is what saving would give. */
+  const lotGiven = (l: Line, itemId: string) => Boolean(l.lot.lotNumber || keptLots.has(itemId))
 
   /**
    * The receipt's totals, one per unit — never metres and pieces added
@@ -1252,22 +1296,8 @@ export function CustomerMaterialDialog({
             </div>
           </Section>
 
-          <Section
-            icon={Boxes}
-            title="3 · Item Details"
-            actions={
-              <button
-                type="button"
-                className="btn-secondary h-8 text-xs"
-                onClick={() => setEntries((prev) => [...prev, emptyEntry()])}
-                data-grid-add
-                aria-keyshortcuts="Alt+A"
-                title="Add item (Alt+A)"
-              >
-                <Plus size={14} /> Add item
-              </button>
-            }
-          >
+          {/* Add item is under the last item (owner, 2 Jan 2027), not up here: no scrolling back up for it. */}
+          <Section icon={Boxes} title="3 · Item Details">
             {/* What the rate column means, for the boxes under it to point at. */}
             <span id="cgrn-rate-help" className="sr-only">
               {RATE_HELP}
@@ -1279,10 +1309,11 @@ export function CustomerMaterialDialog({
              * right inline, which no table rule can override.
              */}
             <div className="-mx-4 -mt-3 overflow-x-auto">
-              <table className="line-table w-full min-w-[1190px] table-fixed text-sm [&>tbody>tr>td]:px-2 [&>tbody>tr>td]:py-2 [&>thead>tr>th]:px-2 [&_tr>*:first-child]:pl-4 [&_tr>*:last-child]:pr-4">
+              <table className="line-table w-full min-w-[1390px] table-fixed text-sm [&>tbody>tr>td]:px-2 [&>tbody>tr>td]:py-2 [&>thead>tr>th]:px-2 [&_tr>*:first-child]:pl-4 [&_tr>*:last-child]:pr-4">
                 <colgroup>
                   <col style={{ width: 48 }} />
                   <col />
+                  <col style={{ width: 200 }} />
                   <col style={{ width: 112 }} />
                   <col style={{ width: 112 }} />
                   <col style={{ width: 96 }} />
@@ -1295,6 +1326,12 @@ export function CustomerMaterialDialog({
                   <tr>
                     <th>#</th>
                     <th>Item</th>
+                    <th title={LOT_HELP}>
+                      <span className="inline-flex cursor-help items-center gap-1">
+                        Lot No.
+                        <Info size={12} aria-hidden className="shrink-0 opacity-60" />
+                      </span>
+                    </th>
                     <th style={RIGHT}>Challan qty</th>
                     <th style={RIGHT}>Received qty</th>
                     <th title="The item's own unit, from the Item master: every quantity on the line is in it">UOM</th>
@@ -1338,7 +1375,7 @@ export function CustomerMaterialDialog({
                       <td>
                         <div className="flex flex-wrap gap-1.5">
                           <SmartSelect
-                            className="form-input h-9 w-36 text-[13px]"
+                            className="form-input h-9 w-32 text-[13px]"
                             value={x.categoryId}
                             onChange={(ev) => {
                               const categoryId = ev.target.value
@@ -1357,7 +1394,7 @@ export function CustomerMaterialDialog({
                             ))}
                           </SmartSelect>
                           <SmartSelect
-                            className="form-input h-9 w-36 text-[13px]"
+                            className="form-input h-9 w-32 text-[13px]"
                             value={x.subCategoryId}
                             onChange={(ev) => {
                               const subCategoryId = ev.target.value
@@ -1419,6 +1456,27 @@ export function CustomerMaterialDialog({
                         <div className="text-muted-foreground flex h-9 items-center text-xs tabular-nums">{no}</div>
                       </td>
                     )
+
+                    /** A line's lot: its own once a save gave it, else (grey) what saving will give; none until it has a received quantity. */
+                    const lotCell = (l: Line, itemId: string) => {
+                      const lot = lotView.lotOf[l.key]
+                      const given = lotGiven(l, itemId)
+                      return (
+                        <td>
+                          <div className="flex h-9 min-w-0 items-center" data-lot-cell={lot ?? ''}>
+                            {lot ? (
+                              <span className={`truncate font-mono text-xs ${given ? 'text-foreground' : 'text-muted-foreground'}`} title={given ? `Lot ${lot}` : `Lot ${lot}: given on save`}>
+                                {lot}
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground text-xs" title="A lot is given once its received quantity is typed">
+                                —
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                      )
+                    }
 
                     /**
                      * The last cell of a row: a copy (a plain item only — a
@@ -1562,7 +1620,7 @@ export function CustomerMaterialDialog({
                       return (
                         <tr className="bg-primary/5">
                           <td />
-                          <td colSpan={8} className="!py-1.5">
+                          <td colSpan={9} className="!py-1.5">
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">{say}</div>
                           </td>
                         </tr>
@@ -1673,6 +1731,7 @@ export function CustomerMaterialDialog({
                           <tr data-grid-row className="align-bottom">
                             {numberCell(String(n))}
                             {picker}
+                            {lotCell(l, x.itemId)}
                             {qtyCells(l, 0, String(n), uom, unitPicker, rateCell(String(n), uom, !!l.itemId))}
                             {actions(String(n), () => removeEntry(e), { onCopy: () => copyEntry(e) })}
                           </tr>
@@ -1716,6 +1775,15 @@ export function CustomerMaterialDialog({
                         <tr data-grid-row className="align-bottom" style={joined}>
                           {numberCell(String(n))}
                           {picker}
+                          <td>
+                            {/* Its colours' lots are on their rows: here only how many. */}
+                            <div className="text-muted-foreground flex h-9 items-center text-xs" title="Each colour or size is its own lot, on its row below">
+                              {(() => {
+                                const lots = x.lines.filter((l) => lotView.lotOf[l.key]).length
+                                return lots ? `${lots} ${lots === 1 ? 'lot' : 'lots'}` : '—'
+                              })()}
+                            </div>
+                          </td>
                           {totalCell(total('challanQty'))}
                           {totalCell(total('receivedQty'))}
                           {unitPicker}
@@ -1737,7 +1805,7 @@ export function CustomerMaterialDialog({
                         {/* Which colours came: a row each, below. */}
                         <tr className="bg-secondary/40" style={x.lines.length ? joined : undefined}>
                           <td />
-                          <td colSpan={8} className="relative !py-2">
+                          <td colSpan={9} className="relative !py-2">
                             {guide}
                             <div className="max-w-xl pl-5">
                               <ValuePicker
@@ -1794,6 +1862,7 @@ export function CustomerMaterialDialog({
                                     )}
                                   </div>
                                 </td>
+                                {lotCell(l, l.itemId)}
                                 {qtyCells(l, j, no, uom, uomCell(uom), <td />)}
                                 {actions(no, () => removeRow(e, j))}
                               </tr>
@@ -1803,6 +1872,23 @@ export function CustomerMaterialDialog({
                       </Fragment>
                     )
                   })}
+                  {/* Add item right under the last item (owner, 2 Jan 2027); Alt+A does the same from anywhere in the window. */}
+                  <tr>
+                    <td />
+                    <td colSpan={9} className="!py-2.5">
+                      <button
+                        type="button"
+                        className="border-border text-muted-foreground hover:border-primary/60 hover:text-primary flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-dashed text-sm font-medium transition-colors"
+                        onClick={() => setEntries((prev) => [...prev, emptyEntry()])}
+                        data-grid-add
+                        aria-keyshortcuts="Alt+A"
+                        title="Add item (Alt+A)"
+                      >
+                        <Plus size={15} /> Add item
+                        <span className="text-muted-foreground/70 ml-1 text-[11px] font-normal">Alt+A</span>
+                      </button>
+                    </td>
+                  </tr>
                 </tbody>
                 {/* The receipt's totals under the table: one figure per unit, never mixed. */}
                 {(() => {
@@ -1824,6 +1910,12 @@ export function CustomerMaterialDialog({
                         <td className="text-foreground">
                           <div className="flex h-6 items-center">
                             Total · {filled.length} {filled.length === 1 ? 'line' : 'lines'}
+                          </div>
+                        </td>
+                        {/* The lots under the receipt's lot: one per material. */}
+                        <td className="text-muted-foreground text-xs font-normal">
+                          <div className="flex h-6 items-center">
+                            {Object.keys(lotView.lotOf).length ? `${Object.keys(lotView.lotOf).length} ${Object.keys(lotView.lotOf).length === 1 ? 'lot' : 'lots'}` : ''}
                           </div>
                         </td>
                         <td className="pr-4">{stack((t) => fmt(t.challan))}</td>
