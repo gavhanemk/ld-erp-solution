@@ -124,3 +124,29 @@ Each part: its check first (rolled back on the test copy), then the build, then 
   wastage % (0 when the BOM line carries waste).
 - **A3**: the order page shows the type and both lists; wastage % changed from Edit request.
 - **A4**: a send from Inventory with no MO: the order is made and confirmed first (with its Service PO), then the challan.
+
+## Owner, 2 Jan 2027 (mock-up approved): A2–A4 now, Part B later with these changes
+
+Answers: (1) a fifth type **Cutting** — fabric out, cut bundles back by colour and size; reuse the receive cut form and
+bundle stickers; fabric used = pieces cut × BOM quantity; leftovers and Settle as on Complete garment. (2) Only people
+who may approve purchases change wastage %; old value, new value, who, when and why are kept; locked once settled.
+(3) Settings defaults, starting at 0, separate for fabric, trims and fabric process loss; copied onto the order when it
+is made; a warning when the BOM's waste and the order's wastage are both 0.
+
+Part A checks: an MO split between job workers — each order lists only its own quantity; all orders of one process
+together over the MO quantity warn (test: 1,000 as 600 + 400). What must come back links to bundles (Cutting,
+Stitching, Piece process) and to metres and rolls (Fabric process). A send with no MO: type and What must come back
+are filled before the order can be confirmed. A2–A4 shown on localhost before Part B; Part F ready before Part B goes
+live.
+
+Part B, built later with: rework pieces not back by close charged once in Settle part c, all types; fabric process loss
+= fabric sent on returned rolls − processed back − unprocessed back, chargeable = loss − allowed (≥ 0), rolls not back
+at close charged in full separately, a part-returned roll's rest is "still out" or "process loss" by the user's choice;
+one bundle may come back in several sizes (40 XL = 35 XL + 5 L), sizes add up to Back now, never more than sent, only
+changed pieces move, history on both stickers; piece process received bundle by bundle with the size grid as a total
+and the bundles the missing pieces are from (the grid alone only without bundles); a lost or spoiled piece's value is
+only the material already in it at that stage plus earlier processes' cost (washing before Kaj Button: no buttons);
+the settle bill shows billed, paid, balance, GST and TDS apart, never a debit note twice; returned rolls joined or cut
+get new stickers linked to the originals. Extra tests: 20 to rework, 18 back, closed → 2 charged once, fabric used
+stays 3,294.4 m; dyeing 300 m sent, 290 m back, 2% → chargeable 4 m; 40 XL back as 35 XL + 5 L → both stickers right;
+washing closed with 20 lost, no buttons yet → 20 × ₹197.40 = ₹3,948; wastage changed by a non-approver → refused.
