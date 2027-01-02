@@ -293,6 +293,19 @@ export function HowMadeField({
   const bomPlan = plan ? (moId ? (plan.bom ?? null) : bomId ? plan : null) : null
   const bomRows = useMemo(() => bomPlan?.rows ?? [], [bomPlan])
 
+  // A saved complete outsource with its job worker or charge still empty shows the BOM's, as saving fills them too
+  // (owner, 2 Jan 2027: BOM job work charges carried forward without typing them again). Once; never over what is typed.
+  const filledFromBom = useRef(false)
+  useEffect(() => {
+    if (!moId || filledFromBom.current || touched.current || !bomPlan || value.mode !== 'COMPLETE_OUTSOURCE') return
+    if (value.jobWorkerId && value.rate !== '') return
+    const from = bomPlan.mode === 'COMPLETE_OUTSOURCE' ? bomPlan : (bomPlan.pair ?? null)
+    if (!from) return
+    filledFromBom.current = true
+    const next = { ...value, jobWorkerId: value.jobWorkerId || from.jobWorkerId || '', rate: value.rate !== '' ? value.rate : str(from.rate) }
+    if (next.jobWorkerId !== value.jobWorkerId || next.rate !== value.rate) onChange(next)
+  }, [moId, bomPlan, value, onChange])
+
   /** The outside processes shown: as ticked here, else the saved order's own, else as the BOM and route plan them. */
   const rows: OutsideRow[] = useMemo(() => {
     if (value.rows) return value.rows

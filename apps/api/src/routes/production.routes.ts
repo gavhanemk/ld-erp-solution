@@ -188,12 +188,25 @@ async function howMadeData(
   return { makeMode: data.makeMode, outsourceJobWorkerId, ...(had?.makeMode === 'COMPLETE_OUTSOURCE' && had.outsourceRate != null ? { outsourceRate: Number(had.outsourceRate) } : {}) }
 }
 
-/** A complete outsource saved without a rate by someone who may not see it: the BOM's, when the BOM has one. */
-async function bomRateIfLeftOut(tx: Prisma.TransactionClient, moId: string, howMade: Awaited<ReturnType<typeof howMadeData>>) {
-  if (howMade.makeMode !== 'COMPLETE_OUTSOURCE' || 'outsourceRate' in howMade) return
+/**
+ * A complete outsource whose job worker or ₹ per piece is still empty takes the BOM's (owner, 2 Jan 2027: "If Job
+ * Work Charges are entered in the BOM, they should automatically be prefilled ... without requiring manual
+ * re-entry"; live's LDCM-2627-MO0005 was saved with neither though its BOM names both). Whatever the form sent or
+ * left out: a value on the order is never replaced. The BOM's Complete outsource row first, else its job work
+ * rows as one pair (one job worker, their charges together). Says whether it filled anything.
+ */
+async function bomJobWorkIfEmpty(tx: Prisma.TransactionClient, moId: string): Promise<boolean> {
+  const mo = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: moId }, select: { makeMode: true, outsourceRate: true, outsourceJobWorkerId: true } })
+  if (mo.makeMode !== 'COMPLETE_OUTSOURCE' || (mo.outsourceRate != null && mo.outsourceJobWorkerId)) return false
   const plan = await moJobWorkPlan(tx, moId)
-  const rate = plan.bom?.mode === 'COMPLETE_OUTSOURCE' ? plan.bom.rate : null
-  if (rate != null) await tx.manufacturingOrder.update({ where: { id: moId }, data: { outsourceRate: rate } })
+  const from = plan.bom?.mode === 'COMPLETE_OUTSOURCE' ? plan.bom : (plan.bom?.pair ?? null)
+  if (!from) return false
+  const data: { outsourceRate?: number; outsourceJobWorkerId?: string } = {}
+  if (mo.outsourceRate == null && from.rate != null) data.outsourceRate = from.rate
+  if (!mo.outsourceJobWorkerId && from.jobWorkerId) data.outsourceJobWorkerId = from.jobWorkerId
+  if (!Object.keys(data).length) return false
+  await tx.manufacturingOrder.update({ where: { id: moId }, data })
+  return true
 }
 
 /** Job work rates are costs: shown only to those who may see costs, as a BOM's costing is (masters.costing). */
@@ -1300,7 +1313,7 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
       lines: { create },
     },
   })
-  await bomRateIfLeftOut(tx, mo.id, howMade)
+  await bomJobWorkIfEmpty(tx, mo.id)
   await setOutsideProcesses(tx, mo.id, howMade.makeMode, data.outsideProcesses)
   // Its own copy of the routing's steps, checked against the styles it makes.
   if (data.routingId) await applyRouting(tx, mo.id, data.routingId)
@@ -1548,7 +1561,8 @@ export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.i
       lines: { create },
     },
   })
-  await bomRateIfLeftOut(tx, before.id, howMade)
+  // Filled from the BOM counts as a change: the stages take the job worker below.
+  const filledFromBom = await bomJobWorkIfEmpty(tx, before.id)
   const outsideChanged = await setOutsideProcesses(tx, before.id, howMade.makeMode, data.outsideProcesses)
   // Our tags follow: off for an order now under a customer's brand or job work (refused once its pieces carry them),
   // on for one that has become ours.
@@ -1567,7 +1581,7 @@ export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.i
     const problem = routingProblem(routing, await stylesOfMo(tx, before.id))
     if (problem) throw new AppError(`${routing.code} no longer suits these lines. ${problem}`, 400, 'ROUTING_DOES_NOT_FIT')
     // Its stages follow a new choice (or a new job worker for the complete outsource).
-    if (howMadeChanged || outsideChanged) await applyMakePlan(tx, before.id)
+    if (howMadeChanged || outsideChanged || filledFromBom) await applyMakePlan(tx, before.id)
   }
   const after = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: before.id }, include: moInclude })
   return { before, after }
