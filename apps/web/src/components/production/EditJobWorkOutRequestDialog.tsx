@@ -7,6 +7,7 @@ import { BASIS_WORDS, rateText, type RateBasis } from '@/components/inventory/jo
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { StepInput } from '@/components/ui/StepInput'
+import { BomMismatchNotice } from './BomMismatch'
 
 /*
  * Edit a Job Work Out request until it is sent (owner, 2 Jan 2027: "the request is editable until sent"). Each line
@@ -26,6 +27,8 @@ interface EditLine {
   owner: string | null
   planned: number
   sent: number
+  /** What the BOM needs of it for the MO's pieces of this work. */
+  required: number | null
   max: number
   locked: boolean
   stale: boolean
@@ -86,6 +89,12 @@ export function EditJobWorkOutRequestDialog({ moId, orderId, onClose, onSaved }:
   })
   const kept = rows.filter((r) => r.on)
   const bad = kept.find((r) => r.below || r.over || r.empty)
+  // The pieces changed here (Part A point 10): materials that no longer match the BOM for them are said, with Reset.
+  const pieceTotal = (data?.pieces ?? []).reduce((t, x) => t + Number(pieceQty[pk(x)] || 0), 0)
+  const moTotal = (data?.pieces ?? []).reduce((t, x) => t + x.qty, 0)
+  const bomOf = (l: EditLine) => (l.required == null || moTotal <= 0 ? null : Math.min(l.max, Math.max(l.sent, Math.round(((l.required * pieceTotal) / moTotal) * 1000) / 1000)))
+  const offBom = piecesTouched && data?.order.workType !== 'FABRIC_PROCESS' ? kept.filter((r) => bomOf(r.l) != null && Math.abs(r.n - bomOf(r.l)!) > 0.0005) : []
+  const resetToBom = () => setQty((p) => ({ ...p, ...Object.fromEntries(kept.map((r) => [r.l.key, String(bomOf(r.l) ?? r.n)])) }))
   // Only an order that already had a rate asks from when: one without takes it on everything.
   const asksFrom = rate !== '' && data?.order.rate != null
   const rateWhy =
@@ -252,6 +261,7 @@ export function EditJobWorkOutRequestDialog({ moId, orderId, onClose, onSaved }:
           )}
           <Section icon={Package} title="Materials on the request">
             <p className="text-muted-foreground mb-3 text-sm">Change what a line asks, or take it off. A line something has gone on cannot ask less than what went.</p>
+            <BomMismatchNotice pieces={pieceTotal} rows={offBom.map((r) => ({ key: r.l.key, name: r.l.item.name.trim(), unit: r.l.item.unit, typed: r.n, bom: bomOf(r.l)! }))} onReset={resetToBom} />
             <div className="-mx-4 -mb-3.5 overflow-x-auto">
               <table className="data-table w-full table-fixed" data-jwo-edit-lines>
                 <colgroup>

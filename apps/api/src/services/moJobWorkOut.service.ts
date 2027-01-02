@@ -1024,6 +1024,8 @@ export async function readJobWorkOutRequest(db: Db, moId: string, orderId: strin
         owner: l.ownerCustomerId ? (owners.find((c) => c.id === l.ownerCustomerId)?.name ?? 'Customer') : null,
         planned,
         sent,
+        /** What the BOM needs of it for the MO's pieces of this work (Part A point 10: compared with what is asked). */
+        required: plan ? plan.required : null,
         max: round3(planned + (plan?.toRequest ?? 0)),
         locked: sent > 0.0005,
         stale: !plan || needOf(plan) <= 0,

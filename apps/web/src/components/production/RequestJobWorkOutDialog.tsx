@@ -9,6 +9,7 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { StepInput } from '@/components/ui/StepInput'
 import type { ProcessLine } from '@/components/inventory/processPlan'
+import { BomMismatchNotice } from './BomMismatch'
 
 /*
  * An order's Job Work Out request (31 Dec 2026, the owner: "From the MO, generate a Job Work Out request for the
@@ -80,7 +81,10 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
   // worker's order for this work has. The materials follow the pieces until they are changed by hand.
   const [pieceQty, setPieceQty] = useState<Record<string, string>>({})
   const [piecesTouched, setPiecesTouched] = useState(false)
-  const [materialsTouched, setMaterialsTouched] = useState(false)
+  // The materials whose quantity was typed by hand: they stay as typed when the pieces change; the rest follow the BOM.
+  const [handSet, setHandSet] = useState<Set<string>>(new Set())
+  // The pieces changed after the materials were changed by hand (Part A point 10): say they no longer match the BOM.
+  const [piecesAfterHand, setPiecesAfterHand] = useState(false)
   const requestId = useRef(newRequestId())
 
   const read = useCallback(
@@ -97,7 +101,8 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
         setPicked(start)
         setPieceQty(Object.fromEntries((res.data.pieces ?? []).map((p) => [pk(p), String(Math.max(0, p.qty - p.onOrders))])))
         setPiecesTouched(false)
-        setMaterialsTouched(false)
+        setHandSet(new Set())
+        setPiecesAfterHand(false)
         setTried(false)
       } catch (err) {
         setError(err instanceof ApiError ? err.message : 'Could not read what goes out for this order.')
@@ -139,15 +144,30 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
   const onOthers = piecesNow.reduce((t, x) => t + x.p.onOrders, 0)
   // More than the MO makes across its orders: said, not refused (owner, 2 Jan 2027).
   const overPieces = piecesNow.filter((x) => x.n + x.p.onOrders > x.p.qty)
-  /** Pieces typed: the materials not changed by hand follow, in the same share of what is left to request. */
+  /** What the BOM needs of a material for these pieces: its share of the MO's need, never more than is left to request. */
+  const bomOf = (r: (typeof rows)[number], total: number) => (moTotal > 0 ? Math.min(r.ask, r3((r.required * total) / moTotal)) : r.ask)
+  /** Pieces typed: each ticked material not changed by hand follows the BOM; one changed by hand stays, and is said. */
   const setPiece = (key: string, v: string) => {
     const next = { ...pieceQty, [key]: v }
     setPieceQty(next)
     setPiecesTouched(true)
-    if (materialsTouched || leftTotal <= 0) return
+    if (moTotal <= 0) return
     const total = pieces.reduce((t, p) => t + Number(next[pk(p)] || 0), 0)
-    const share = Math.min(1, total / leftTotal)
-    setPicked(Object.fromEntries(open.map((r) => [r.l.id, String(Math.round(r.ask * share * 1000) / 1000)]).filter(([, q]) => Number(q) > 0)))
+    setPicked((cur) =>
+      Object.fromEntries(
+        Object.entries(cur).map(([id, q]) => {
+          const r = open.find((x) => x.l.id === id)
+          return [id, r && !handSet.has(id) ? String(bomOf(r, total)) : q]
+        }),
+      ),
+    )
+    if (handSet.size) setPiecesAfterHand(true)
+  }
+  const offBom = showPieces && piecesAfterHand ? chosen.filter((r) => handSet.has(r.l.id) && Math.abs(r.qty - bomOf(r, piecesTotal)) > 0.0005) : []
+  const resetToBom = () => {
+    setPicked((cur) => ({ ...cur, ...Object.fromEntries(chosen.map((r) => [r.l.id, String(bomOf(r, piecesTotal))])) }))
+    setHandSet(new Set())
+    setPiecesAfterHand(false)
   }
   const blockedWhy =
     showPieces && piecesTotal <= 0
@@ -169,7 +189,6 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
                 : ''
 
   const toggle = (id: string, ask: number) => {
-    setMaterialsTouched(true)
     setPicked((p) => {
       const next = { ...p }
       if (next[id] !== undefined) delete next[id]
@@ -178,7 +197,6 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
     })
   }
   const toggleAll = () => {
-    setMaterialsTouched(true)
     setPicked(allOn ? {} : Object.fromEntries(open.map((r) => [r.l.id, picked[r.l.id] ?? String(r.ask)])))
   }
 
@@ -388,6 +406,11 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
                   <p className="text-muted-foreground mb-3 text-sm">
                     Tick what goes now and how much. Leave out what is not ready: it can be asked for later, on the same request. What an open request asks already is not asked again.
                   </p>
+                  <BomMismatchNotice
+                    pieces={piecesTotal}
+                    rows={offBom.map((r) => ({ key: r.l.id, name: r.l.item.name.trim(), unit: r.unit, typed: r.qty, bom: bomOf(r, piecesTotal) }))}
+                    onReset={resetToBom}
+                  />
                   <div className="-mx-4 -mb-3.5 overflow-x-auto">
                     <table className="data-table w-full table-fixed" data-jwo-request-lines>
                       <colgroup>
@@ -482,7 +505,7 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
                                       max={r.ask}
                                       placeholder="0"
                                       onValueChange={(v) => {
-                                        setMaterialsTouched(true)
+                                        setHandSet((h) => new Set(h).add(r.l.id))
                                         setPicked((p) => ({ ...p, [r.l.id]: v }))
                                       }}
                                       aria-label={`${r.l.item.name.trim()} to send now`}

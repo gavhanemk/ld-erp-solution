@@ -11,6 +11,7 @@ import {
 import { api, ApiError, apiErrorMessage, can } from '@/lib/api'
 import { SendJobWorkDialog, ReceiveJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
 import { JobWorkOrdersTab } from '@/components/inventory/jobWorkOrders/JobWorkOrdersTab'
+import { JobWorkOrderDialog } from '@/components/inventory/jobWorkOrders/JobWorkOrderDialog'
 import { ToInspectTab } from '@/components/inventory/jobWorkOrders/ToInspectTab'
 import { CloseByHandDialog } from '@/components/inventory/jobWorkOrders/CloseByHandDialog'
 import { TransportDialog } from '@/components/inventory/jobWorkOrders/TransportDialog'
@@ -233,6 +234,9 @@ function JobWorkScreen() {
   const [busy, setBusy] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
   const [sending, setSending] = useState(false)
+  // New order on the Orders tab (owner, 2 Jan 2027): the same form as Send out's New order; the tab reads again after.
+  const [makingOrder, setMakingOrder] = useState(false)
+  const [ordersTick, setOrdersTick] = useState(0)
   // A new job work order (the Orders tab's window).
   // Receive back: from a challan's row (its job worker picked, its lines first), or for any job worker.
   const [receiving, setReceiving] = useState<{ challanId: string | null } | null>(null)
@@ -1072,8 +1076,12 @@ function JobWorkScreen() {
                     <PackageCheck size={15} /> Receive back
                   </button>
                 )}
-                {/* Job work starts with Send out: its order is made with the challan. No planning an
-                    order first (owner, 15 Dec 2026: "remove plan order option, it's making it complicated"). */}
+                {/* No challan without a confirmed order (owner, 2 Jan 2027): made here, or from Send out. */}
+                {can('inventory', 'create') && (
+                  <button className="btn-secondary" onClick={() => setMakingOrder(true)} data-jwo-new-order>
+                    <Plus size={15} /> New order
+                  </button>
+                )}
                 <button className="btn-primary" onClick={() => setSending(true)} data-hotkey="new" aria-keyshortcuts="Alt+N">
                   <Send size={15} /> Send out
                 </button>
@@ -1176,7 +1184,7 @@ function JobWorkScreen() {
         </div>
       )}
 
-      {view === 'orders' && <JobWorkOrdersTab moId={moFilter} />}
+      {view === 'orders' && <JobWorkOrdersTab key={ordersTick} moId={moFilter} />}
 
       {view === 'settle' && (
         <>
@@ -1904,6 +1912,16 @@ function JobWorkScreen() {
         />
       )}
 
+      {makingOrder && (
+        <JobWorkOrderDialog
+          onClose={() => setMakingOrder(false)}
+          onSaved={(_o, msg) => {
+            setMakingOrder(false)
+            setMessage(msg)
+            setOrdersTick((n) => n + 1)
+          }}
+        />
+      )}
       {sending && (
         <SendJobWorkDialog
           onClose={() => setSending(false)}
