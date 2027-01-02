@@ -1362,7 +1362,8 @@ export function CustomerMaterialDialog({
                     </th>
                   </tr>
                 </thead>
-                <tbody data-grid>
+                {/* Moves like a spreadsheet (owner, 2 Jan 2027): ↑ ↓ down a column, ← → along a line (KeyboardLayer). */}
+                <tbody data-grid data-grid-arrows>
                   {entries.map((x, e) => {
                     const n = e + 1
                     const item = items.find((it) => it.id === x.itemId)

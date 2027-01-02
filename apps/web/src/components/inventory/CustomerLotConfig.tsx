@@ -342,6 +342,9 @@ export function LotLineCard({
           <div
             className={columns?.length ? 'overflow-x-auto' : 'grid items-start gap-3'}
             style={columns?.length ? undefined : { gridTemplateColumns: `repeat(${Math.min(blocks.length, 3)}, minmax(0, 1fr))` }}
+            // Job Work In (owner, 2 Jan 2027): ↑ ↓ walk the boxes in order, the tenth on to the eleventh beside it;
+            // past the last, on to the next box (KeyboardLayer). Receive goods keeps its own keys.
+            {...(compactHead ? { 'data-grid': '', 'data-grid-arrows': '', 'data-grid-end': 'next' } : {})}
           >
             {blocks.map((block) => (
               <table
@@ -384,7 +387,7 @@ export function LotLineCard({
                       </td>
                     )
                     return (
-                      <tr key={r.key}>
+                      <tr key={r.key} {...(compactHead ? { 'data-grid-row': '' } : {})}>
                         <td
                           className="text-muted-foreground px-3 py-1.5 font-mono text-xs tabular-nums"
                           title={hideKey ? `Unique key ${shownKey || 'given on save'}` : undefined}
