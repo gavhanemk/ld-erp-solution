@@ -34,6 +34,7 @@ import {
 import { approveJobWorkOutRequest, staleRequestLines } from '../services/moJobWorkOut.service'
 import { ensureServicePo, sendServicePo } from '../services/jobWork/servicePo.service'
 import { bomWasteItems } from '../services/jobWork/wastage'
+import { closeOldOrder, closeOldSchema, fillInFigures, fillInOrder, fillInSchema, fillInView, oldOrdersList } from '../services/jobWork/oldOrders.service'
 import {
   acceptAsBGrade,
   closeOrder,
@@ -501,6 +502,43 @@ router.post('/bills/requests/:id/reject', requirePermission('purchase', 'approve
   const r = await run((tx) => rejectBillRequest(tx, req.params.id, reason, { id: req.user!.id }))
   await writeAuditLog(req, { module: 'purchase', action: 'REJECT', entityType: 'JobWorkBillRequest', entityId: r.id, after: { reason } })
   res.json({ success: true, message: `Turned down: their bill ${r.supplierInvoiceNo} is not booked, and the charges stay unbilled.` })
+})
+
+/**
+ * GET /old-orders — Part F (owner, 2 Jan 2027): the orders from before Part A still to fill in, with their job worker,
+ * MO, the day they went out and what went out and came back so far; `count` is Part B's gate (live only at none left).
+ */
+router.get('/old-orders', requirePermission(MODULE, 'view'), async (_req: AuthRequest, res) => {
+  res.json({ success: true, data: await oldOrdersList(prisma) })
+})
+
+/** GET /:id/fill-in — what the Fill in and Close windows show for an old order. */
+router.get('/:id/fill-in', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await fillInView(prisma, req.params.id, req.user) })
+})
+
+/** POST /:id/fill-in/figures — the material the earlier pieces used, to see and confirm before saving. Writes nothing. */
+router.post('/:id/fill-in/figures', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const { outputs } = fillInSchema.pick({ outputs: true }).parse(req.body ?? {})
+  res.json({ success: true, data: await fillInFigures(prisma, req.params.id, outputs, req.user) })
+})
+
+/** POST /:id/fill-in — an old order filled in; the material confirmed is taken off the job worker's stock, once. */
+router.post('/:id/fill-in', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const data = fillInSchema.parse(req.body ?? {})
+  const done = await run((tx) => fillInOrder(tx, req.params.id, data, req.user!))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkOrder', entityId: req.params.id, after: { filledIn: { workType: data.workType, outputs: data.outputs, wastage: data.wastage ?? null, taken: done.taken, receipts: done.written, note: data.note ?? null } } })
+  const taken = done.taken.length ? ` Taken off ${done.jobWorker}'s stock as used in the ${done.pieces.toLocaleString('en-IN')} pieces received before: ${done.taken.map((t) => `${t.name} ${t.qty} ${t.uom}`).join(', ')}.` : ''
+  res.json({ success: true, message: `${done.orderNumber} filled in.${taken}${done.wastageSet ? '' : ' Its wastage % is still to be set by someone who may approve purchases.'}`, data: done })
+})
+
+/** POST /:id/close-old — an old order that is really finished, closed with a reason. Nothing is written off. */
+router.post('/:id/close-old', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const { reason } = closeOldSchema.parse(req.body ?? {})
+  const done = await run((tx) => closeOldOrder(tx, req.params.id, reason, req.user!))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkOrder', entityId: req.params.id, after: { status: done.status, closeReason: reason, stillOut: done.stillOut } })
+  const still = done.stillOut.length ? ` Still with ${done.jobWorker}, not written off: ${done.stillOut.map((s) => `${s.name} ${s.qty} ${s.uom}`).join(', ')}.` : ''
+  res.json({ success: true, message: `${done.orderNumber} ${done.status === 'SHORT_CLOSED' ? 'short-closed' : 'closed'}.${still}`, data: done })
 })
 
 /** GET /:id/settle — one order's charges and proposals. */

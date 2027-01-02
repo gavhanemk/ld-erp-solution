@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient, WipBucket } from '@prisma/client'
 import { z } from 'zod'
 import { AppError } from '../middleware/errorHandler'
+import { markReceivedOldWay } from './jobWork/oldWay'
 import { nextDocumentNumber } from '../lib/docNumber'
 import { getNumericPreference } from '../lib/preferences'
 import { runningPart } from '../lib/brandNumber'
@@ -377,6 +378,8 @@ export async function receiveGarments(tx: Tx, moId: string, data: z.infer<typeof
     },
     select: { id: true },
   })
+  // Pieces back the old way (Part F): an order already filled in is to be checked again.
+  await markReceivedOldWay(tx, challan.id)
   const total = lines.reduce((t, l) => t + l.receivedQty, 0)
   return { id: r.id, returnNumber, receiveNumber, challanNumber: challan.challanNumber, orderNumber: order.orderNumber, jobWorker: order.vendor.name, pieces: total, short }
 }

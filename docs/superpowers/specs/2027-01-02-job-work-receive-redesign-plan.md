@@ -71,6 +71,22 @@ today; they also show on the order and the MO's Job work tab.
 
 A list of open orders with no *What must come back*. Nothing is guessed; the owner fills each in.
 
+Built on the test copy (owner, 2 Jan 2027; migration `20270102190000_job_work_old_orders_fill_in`, not on live):
+
+1. The Orders tab lists them (job worker, MO, sent date, what went out and came back) with a count of orders left.
+   Part B does not go live until the count is zero.
+2. Fill in asks for the type, What must come back (the MO's colours and sizes, starting empty, or item rows) and each
+   material's wastage % — typed, never guessed, only by someone who may approve purchases, kept in its history.
+3. Pieces received before the old way, by colour and size: they lower Still due only and add no stock.
+4. The material those pieces used (BOM per piece, or the item and its yield), less what the old receipts and an earlier
+   fill-in already took off, is shown and confirmed before it is taken off the job worker's stock. Never twice.
+5. An old order really finished is closed with a reason, after seeing what is still with the job worker. Nothing is
+   written off by closing; it is short-closed when something is still out.
+6. Received the old way after it was filled in: back on the list as "Check pieces again".
+7. Only someone who may confirm orders (Inventory edit or approve) fills in or closes.
+
+Check: `tools/check-job-work-part-f.ts` (rolled back).
+
 ## Tests that must pass (test copy, rolled back)
 
 1. Send 3,600 m at 1.42 m a shirt. Receive 500, then 1,820 shirts: used 3,294.4 m. Return 200 m: short 105.6 m. At

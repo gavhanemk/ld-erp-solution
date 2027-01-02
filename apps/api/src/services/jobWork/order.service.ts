@@ -162,6 +162,7 @@ export const orderInclude = {
       color: true,
       rolls: true,
       notes: true,
+      receivedBefore: true,
       item,
       size,
       moLine: { select: { id: true, color: true, style: { select: { code: true, name: true } } } },
@@ -205,7 +206,13 @@ export function shapeOrder(o: LoadedOrder, seesMoney: boolean, sent: Map<string,
       rolls: x.rolls,
       bundles: x.bundles.map((b) => ({ id: b.bundle.id, code: b.bundle.code, pieces: b.pieces })),
       notes: x.notes,
+      /** Came back the old way before the order was filled in (Part F): lowers Still due only. */
+      receivedBefore: Number(x.receivedBefore),
+      stillDue: Math.max(0, round3(Number(x.qty) - Number(x.receivedBefore))),
     })),
+    /** An old order filled in (Part F): when and by whom; and when it came back the old way since. */
+    filledInAt: o.filledInAt,
+    piecesRecheckAt: o.piecesRecheckAt,
     step: o.step,
     /** The floor's own (R58): its actions are on the MO stage's sheet, on the Production Floor. */
     floorLink:

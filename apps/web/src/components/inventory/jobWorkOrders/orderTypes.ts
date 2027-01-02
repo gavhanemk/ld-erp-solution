@@ -55,6 +55,9 @@ export interface OrderOutput {
   rolls: number | null
   bundles: Array<{ id: string; code: string; pieces: number }>
   notes: string | null
+  /** Came back the old way before the order was filled in (Part F): lowers Still due only. */
+  receivedBefore?: number
+  stillDue?: number
 }
 
 /** What went out, came back, was lost in process or lost, and is still out — in the line's unit (R17). */
@@ -123,6 +126,9 @@ export interface JobWorkOrder {
   outputs?: OrderOutput[]
   /** On the order page: its materials whose BOM line carries its own waste. */
   bomWasteItemIds?: string[]
+  /** An old order filled in (Part F), and when it came back the old way since. */
+  filledInAt?: string | null
+  piecesRecheckAt?: string | null
 }
 
 export interface OrderChallan {

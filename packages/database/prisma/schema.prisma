@@ -979,6 +979,8 @@ model User {
   jobWorkScrapsCancelled JobWorkScrap[]       @relation("JobWorkScrapCancelledBy")
   jobWorkOrdersMade    JobWorkOrder[]         @relation("JobWorkOrderCreatedBy")
   jobWorkWastageChanges JobWorkWastageChange[] @relation("JobWorkWastageChangedBy")
+  jobWorkOrdersFilledIn JobWorkOrder[] @relation("JobWorkOrderFilledInBy")
+  jobWorkOrdersWastageSet JobWorkOrder[] @relation("JobWorkOrderWastageSetBy")
   jobCardsMade         JobCard[]              @relation("JobCardCreatedBy")
   packageMoves StockPackageMove[] @relation("PackageMovesBy")
   garmentEvents GarmentEvent[] @relation("GarmentEventBy")
@@ -6365,6 +6367,9 @@ model JobWorkOrderOutput {
   package   StockPackage? @relation("JobWorkOutputRoll", fields: [packageId], references: [id], onDelete: Restrict)
   rolls     Int?
   notes     String?
+  /// Finished pieces (or metres) that came back the old way before the order was filled in (Part F): they lower Still
+  /// due only, and never come into stock a second time.
+  receivedBefore Decimal  @default(0) @db.Decimal(12, 3)
   createdAt DateTime     @default(now())
   /// The bundles it is: sent out (Stitching, a Piece process) or cut by the job worker (Cutting).
   bundles   JobWorkOutputBundle[]
@@ -7002,6 +7007,17 @@ model JobWorkOrder {
   cancelledById      String?
   cancelledBy        User?         @relation("JobWorkOrderCancelledBy", fields: [cancelledById], references: [id])
   cancelReason       String?
+  /// An order from before Part A, filled in from the Orders tab (Part F, owner 2 Jan 2027): its type, what must come
+  /// back and the pieces received before. When and by whom.
+  filledInAt         DateTime?
+  filledInById       String?
+  filledInBy         User?         @relation("JobWorkOrderFilledInBy", fields: [filledInById], references: [id])
+  /// Its materials' wastage % set by someone who may approve purchases (Part F): never guessed.
+  wastageSetAt       DateTime?
+  wastageSetById     String?
+  wastageSetBy       User?         @relation("JobWorkOrderWastageSetBy", fields: [wastageSetById], references: [id])
+  /// Filled in, then something came back the old way before Part B is live: back on the list as "Check pieces again".
+  piecesRecheckAt    DateTime?
 
   transfers     ProcessTransfer[]
   wipEvents     WipEvent[]

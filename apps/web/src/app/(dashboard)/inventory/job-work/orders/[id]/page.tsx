@@ -39,6 +39,7 @@ import { Section } from '@/components/purchase/Section'
 import { JobWorkOrderDialog } from '@/components/inventory/jobWorkOrders/JobWorkOrderDialog'
 import { EditJobWorkOutRequestDialog } from '@/components/production/EditJobWorkOutRequestDialog'
 import { JOB_WORK_TYPE_WORDS, MustComeBackSection, WastageCell } from '@/components/inventory/jobWorkOrders/MustComeBack'
+import { FillInDialog } from '@/components/inventory/jobWorkOrders/OldOrders'
 import { AmendOrderDialog, CancelOrderDialog } from '@/components/inventory/jobWorkOrders/OrderDialogs'
 import { CancelInspectionDialog, InspectDialog } from '@/components/inventory/jobWorkOrders/InspectDialog'
 import { ReceiveJobWorkDialog, SendJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
@@ -120,6 +121,8 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [closing, setClosing] = useState(false)
+  // Part F: an old order filled in from its own page.
+  const [fillingIn, setFillingIn] = useState(false)
   // Bumped when the order changes elsewhere on the page, so the Settle section reads it again.
   const [settleKey, setSettleKey] = useState(0)
   const [dialog, setDialog] = useState<null | 'edit' | 'amend' | 'cancel' | 'send' | 'receive' | 'editRequest'>(null)
@@ -719,7 +722,18 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                 </div>
               </section>
 
-              <MustComeBackSection order={order} />
+              <MustComeBackSection order={order} onFillIn={() => setFillingIn(true)} />
+              {fillingIn && (
+                <FillInDialog
+                  orderId={order.id}
+                  onClose={() => setFillingIn(false)}
+                  onSaved={(msg) => {
+                    setFillingIn(false)
+                    setMessage(msg)
+                    void load()
+                  }}
+                />
+              )}
 
               <section className="border-border bg-card flex flex-wrap items-center gap-4 rounded-2xl border px-4 py-3.5">
                 <span className="bg-primary/10 text-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">

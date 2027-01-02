@@ -185,7 +185,7 @@ async function piecesBackOf(db: Db, s: Scope) {
 }
 
 /** Everything a settle reads: what went out, what is booked against it, the pieces back and what they used. */
-async function figuresOf(db: Db, orderId: string) {
+export async function figuresOf(db: Db, orderId: string) {
   const s = await scopeOf(db, orderId)
   const [challans, mo, back] = await Promise.all([
     s.storeIds.length

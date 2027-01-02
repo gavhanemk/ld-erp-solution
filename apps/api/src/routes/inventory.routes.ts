@@ -7257,6 +7257,11 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
     },
     include: { lines: true },
   })
+  // Goods came back the old way (Part F): an order already filled in is to be checked again. Settle's bookings are not.
+  if (!data.settlement && data.lines.some((l) => l.receivedQty > 0 || (l.rejectedQty ?? 0) > 0 || (l.damagedQty ?? 0) > 0)) {
+    const { markReceivedOldWay } = await import('../services/jobWork/oldWay')
+    await markReceivedOldWay(tx, challan.id)
+  }
 
   // Each order line's terms for charging (Phase 4), read once.
   const termsOf = new Map<string, ChargeTerms>()

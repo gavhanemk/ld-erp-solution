@@ -13,6 +13,7 @@ import {
   ClipboardList,
   ExternalLink,
   Factory,
+  History,
   Loader2,
   Pencil,
   Printer,
@@ -33,6 +34,7 @@ import { KpiTile, TONE } from '@/components/dashboard/DashKit'
 import { JobWorkOrderDialog } from './JobWorkOrderDialog'
 import { SendJobWorkDialog } from '../JobWorkDialogs'
 import { PERIODS, periodRange } from './periods'
+import { OldOrdersPanel, useOldOrders } from './OldOrders'
 import { ORDER_STATUS, itemLabel, qty, rateText, type JobWorkOrder, type OrderFigures, type OrdersList } from './orderTypes'
 
 /*
@@ -91,6 +93,9 @@ const dash = <span className="text-muted-foreground">—</span>
 
 /** `moId`: only that MO's orders (its Job work tab's Job Work Out button, owner 2 Jan 2027). */
 export function JobWorkOrdersTab({ moId }: { moId?: string | null } = {}) {
+  // Part F (owner, 2 Jan 2027): the orders from before Part A still to fill in, and how many are left.
+  const old = useOldOrders()
+  const [showOld, setShowOld] = useState(false)
   const [list, setList] = useState<OrdersList | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -347,7 +352,7 @@ export function JobWorkOrdersTab({ moId }: { moId?: string | null } = {}) {
       {/* The search, the period and the dropdowns. Raised so an open dropdown lies over the tiles. */}
       <div className="glass-card relative z-30 p-0">{filterBar}</div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <KpiTile
           compact
           icon={ClipboardList}
@@ -383,7 +388,38 @@ export function JobWorkOrdersTab({ moId }: { moId?: string | null } = {}) {
           }}
           active={due === 'past'}
         />
+        <KpiTile
+          compact
+          icon={History}
+          tone={TONE.amber}
+          label="Old orders to fill in"
+          value={String(old.data?.count ?? '—')}
+          valueClass={old.data?.count ? 'text-amber-600' : 'text-foreground'}
+          sub={showOld ? 'showing the list · click to hide' : old.data?.count ? 'before the new Receive screen goes live' : 'none left'}
+          onClick={() => setShowOld((v) => !v)}
+          active={showOld}
+          title="Orders made before What must come back: fill each in, or close it"
+        />
       </div>
+
+      {old.data && (showOld || old.data.count > 0) && (showOld ? (
+        <OldOrdersPanel
+          data={old.data}
+          onChanged={(msg) => {
+            setMessage(msg)
+            void old.reload()
+            void load()
+          }}
+        />
+      ) : (
+        <button type="button" onClick={() => setShowOld(true)} className="flex w-full items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-left text-sm" data-jwo-old-banner>
+          <History size={15} className="shrink-0 text-amber-600" />
+          <span className="flex-1">
+            {old.data.count} old {old.data.count === 1 ? 'order does' : 'orders do'} not say what must come back yet. Fill {old.data.count === 1 ? 'it' : 'each'} in, or close {old.data.count === 1 ? 'it' : 'those'} really finished.
+          </span>
+          <span className="text-primary font-semibold">Show</span>
+        </button>
+      ))}
 
       {error && (
         <div className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
