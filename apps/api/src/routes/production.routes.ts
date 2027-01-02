@@ -34,6 +34,10 @@ import {
   claimSendList,
   jobWorkOutPlan,
   jobWorkOutSent,
+  jobWorkOutRequestState,
+  readJobWorkOutRequest,
+  editJobWorkOutRequest,
+  editJobWorkOutRequestSchema,
   outsideKey,
   outsideMaterials,
   outsideSent,
@@ -942,12 +946,12 @@ router.get('/orders/:id/job-work-plan', requirePermission(MODULE, 'view'), async
  * (job work design Part 2, the MO's Job Work tab): its orders, challans and figures. Reads only.
  */
 router.get('/orders/:id/job-work', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
-  const data = await moJobWork(prisma, req.params.id)
+  const [data, requestState] = await Promise.all([moJobWork(prisma, req.params.id), jobWorkOutRequestState(prisma, req.params.id)])
   // Rates and costs only for those who may see costs.
   const shown = maySeeCosts(req.user)
     ? data
     : { ...data, labour: null, rows: data.rows.map((r) => ({ ...r, rate: null })), route: data.route.map((s) => ({ ...s, rate: null })) }
-  res.json({ success: true, data: { ...shown, seesCosts: maySeeCosts(req.user) } })
+  res.json({ success: true, data: { ...shown, requestState, seesCosts: maySeeCosts(req.user) } })
 })
 
 /*
@@ -1015,6 +1019,21 @@ router.post('/orders/:id/job-work-out/request', requireAnyPermission([[MODULE, '
         : `${doc.orderNumber} is approved already and brought up to date: send it from Inventory → Job Work Out.`,
     data: doc,
   })
+})
+
+/*
+ * A Job Work Out request, to change until it is sent (owner, 2 Jan 2027): its lines as the Edit window reads them,
+ * and saved on the same order number. Asked by production or the store, as the request is.
+ */
+router.get('/orders/:id/job-work-out/request/:orderId', requireAnyPermission([[MODULE, 'view'], ['inventory', 'view']]), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await readJobWorkOutRequest(prisma, req.params.id, req.params.orderId) })
+})
+
+router.patch('/orders/:id/job-work-out/request/:orderId', requireAnyPermission([[MODULE, 'create'], ['inventory', 'create']]), async (req: AuthRequest, res) => {
+  const body = editJobWorkOutRequestSchema.parse(req.body)
+  const order = await prisma.$transaction((tx) => editJobWorkOutRequest(tx, req.params.id, req.params.orderId, body), { timeout: 60_000 })
+  await writeAuditLog(req, { module: 'inventory', action: 'UPDATE', entityType: 'JobWorkOrder', entityId: order.id, after: { orderNumber: order.orderNumber, moId: req.params.id, lines: body.lines } })
+  res.json({ success: true, message: `${order.orderNumber} saved: what it asks is changed.`, data: { id: order.id, orderNumber: order.orderNumber } })
 })
 
 // Check challan: the send run and rolled back, to show what each challan will carry. Nothing is saved.
@@ -1286,6 +1305,9 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
   const customerId = purpose === 'CUSTOMER' ? (await directCustomer(tx, data.customerId!)).id : null
   // Whose material: the sales order's, or on a direct order for a customer, as picked (31 Dec 2026).
   const materialSource = so ? so.materialSource : purpose === 'CUSTOMER' ? (data.materialSource ?? null) : null
+  // Chosen, never assumed (owner, 2 Jan 2027): a direct order for a customer says whose material it is (isJobWork is
+  // the older way of saying it).
+  if (!so && purpose === 'CUSTOMER' && !materialSource && data.isJobWork === undefined) throw new AppError("Pick whose material it is: ours, the customer's, or mixed.", 400, 'NO_MATERIAL_SOURCE')
   // Job work: the sales order's, or on a direct order for a customer, as picked (the material source decides it).
   const isJobWork = so ? so.isJobWork : purpose === 'CUSTOMER' && (materialSource ? materialSource !== 'OURS' : data.isJobWork === true)
   // The customer's brand, a reference only: as picked, else (from a sales order) the order's.
@@ -1526,6 +1548,8 @@ export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.i
     }
     // Whose material: as picked, else kept; it decides isJobWork (31 Dec 2026). Not for a customer: none.
     const materialSource = purpose === 'CUSTOMER' ? (data.materialSource !== undefined ? data.materialSource : before.materialSource) : null
+    // Turned into an order for a customer: whose material is picked too. One from before keeps how it reads.
+    if (purpose === 'CUSTOMER' && before.purpose !== 'CUSTOMER' && !materialSource && data.isJobWork === undefined) throw new AppError("Pick whose material it is: ours, the customer's, or mixed.", 400, 'NO_MATERIAL_SOURCE')
     const isJobWork = purpose === 'CUSTOMER' && (materialSource ? materialSource !== 'OURS' : (data.isJobWork ?? before.isJobWork))
     // The customer's material already asked for on it stays theirs: it may not
     // be left on an order that is no longer their job work.

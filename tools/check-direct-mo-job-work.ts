@@ -179,7 +179,9 @@ async function main() {
   const jw = await directMo({ purpose: 'CUSTOMER', customerId: C.id, isJobWork: true, release: true })
   const jwId: string = jw.body?.data?.id
   check(`a direct MO for ${C.name}, from their material, is job work`, jw.status === 201 && jw.body?.data?.isJobWork === true && jw.body?.data?.customer?.id === C.id, [jw.status, jw.body?.message])
-  const notJw = await directMo({ purpose: 'CUSTOMER', customerId: C.id, release: true })
+  const noSource = await directMo({ purpose: 'CUSTOMER', customerId: C.id, release: true })
+  check(`a direct MO for ${C.name}, whose material not picked: refused`, noSource.status === 400 && noSource.body?.code === 'NO_MATERIAL_SOURCE', [noSource.status, noSource.body?.message])
+  const notJw = await directMo({ purpose: 'CUSTOMER', customerId: C.id, materialSource: 'OURS', release: true })
   check(`a direct MO for ${C.name} from our material is not`, notJw.status === 201 && notJw.body?.data?.isJobWork === false, [notJw.status, notJw.body?.data?.isJobWork])
 
   // ── 4. A customer's material, by MO ──

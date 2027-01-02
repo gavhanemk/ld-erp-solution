@@ -1507,7 +1507,7 @@ export function ManufacturingOrderDetailDialog({
                 </div>
               )}
               {tab === 'jobwork' && (
-                <MoJobWorkTab moId={mo.id} makeMode={mo.makeMode ?? null} fixed={!!mo.howMadeFixed} outsourceJobWorker={mo.outsourceJobWorker ?? null} />
+                <MoJobWorkTab moId={mo.id} moNumber={mo.moNumber} makeMode={mo.makeMode ?? null} fixed={!!mo.howMadeFixed} outsourceJobWorker={mo.outsourceJobWorker ?? null} />
               )}
               {tab === 'packed' && (
                 <div role="tabpanel" aria-label="Packed and dispatch" className="space-y-3">

@@ -6501,6 +6501,8 @@ router.get('/job-work', requirePermission(MODULE, 'view'), async (req, res) => {
   const where: Record<string, unknown> = {}
   if (str(req.query.jobWorkerId)) where.jobWorkerId = str(req.query.jobWorkerId)
   if (str(req.query.status)) where.status = str(req.query.status)
+  // One MO's (owner, 2 Jan 2027): on it, or on a job work order for it.
+  if (str(req.query.moId)) where.AND = [{ OR: [{ moId: str(req.query.moId) }, { order: { moId: str(req.query.moId) } }] }]
   if (str(req.query.q)) {
     where.OR = [
       { challanNumber: { contains: str(req.query.q), mode: 'insensitive' } },
@@ -6748,7 +6750,7 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
       fromJobWorker: { select: { id: true, name: true } },
       // What it went against: its job work order (and that order's MO or sales order), the
       // receipt a rework challan sent back, and the challans goods were sent on from.
-      order: { select: { id: true, orderNumber: true } },
+      order: { select: { id: true, orderNumber: true, moId: true } },
       mo: { select: { moNumber: true } },
       so: { select: { soNumber: true } },
       reworkOfReturn: { select: { returnNumber: true, challan: { select: { challanNumber: true } } } },
@@ -6819,6 +6821,8 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
         orderId: c.order?.id ?? null,
         orderNumber: c.order?.orderNumber ?? null,
         moNumber: c.mo?.moNumber ?? null,
+        // For the MO's own list (owner, 2 Jan 2027): on the challan, or on its job work order.
+        moId: c.moId ?? c.order?.moId ?? null,
         soNumber: c.so?.soNumber ?? null,
         purpose: c.purpose,
         reworkOf: c.reworkOfReturn ? { challanNumber: c.reworkOfReturn.challan.challanNumber, returnNumber: c.reworkOfReturn.returnNumber } : null,

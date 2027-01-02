@@ -156,7 +156,9 @@ async function main() {
     const noCust = await call('POST', '/production/orders', { brandId: ldBrand.id, purpose: 'CUSTOMER', lines: [line] })
     check('for a customer, none picked: refused', noCust.status === 400, noCust.body)
     const custName = (await prisma.customer.findUniqueOrThrow({ where: { id: customer.id }, select: { name: true } })).name
-    const forCust = await call('POST', '/production/orders', { brandId: ldBrand.id, purpose: 'CUSTOMER', customerId: customer.id, lines: [line] })
+    const noSource = await call('POST', '/production/orders', { brandId: ldBrand.id, purpose: 'CUSTOMER', customerId: customer.id, lines: [line] })
+    check("for a customer, whose material not picked: refused", noSource.status === 400 && noSource.body?.code === 'NO_MATERIAL_SOURCE', noSource.body)
+    const forCust = await call('POST', '/production/orders', { brandId: ldBrand.id, purpose: 'CUSTOMER', customerId: customer.id, materialSource: 'OURS', lines: [line] })
     const forCustId = forCust.body?.data?.id
     check(`for a customer: saved, said as for ${custName}`, forCust.status === 201 && forCust.body?.data?.customerId === customer.id && new RegExp(`pcs for ${custName}`).test(forCust.body?.message ?? ''), forCust.body?.message ?? forCust.body)
     const listed = ((await call('GET', `/production/orders?direct=1&limit=100`)).body?.data ?? []).find((m: any) => m.id === forCustId)

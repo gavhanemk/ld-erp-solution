@@ -62,6 +62,8 @@ interface LineRow extends ShadeFields {
   orderId: string | null
   orderNumber: string | null
   moNumber: string | null
+  /** The MO it is for, on the challan or its job work order: the MO's own list. */
+  moId?: string | null
   soNumber: string | null
   purpose: 'FRESH' | 'REWORK'
   /** A rework challan: the challan and receipt its pieces came back on. */
@@ -264,6 +266,16 @@ function JobWorkScreen() {
     }
   }, [])
   const GST_LABEL = useMemo(() => gstLabels(thr.gstWarnDays), [thr.gstWarnDays])
+  // One MO's orders and challans (?mo=…, the MO's Job work tab, owner 2 Jan 2027), cleared with its chip.
+  const moFilter = params.get('mo')
+  const moLabel = params.get('moNo')
+  const clearMo = () => {
+    const next = new URLSearchParams(params.toString())
+    next.delete('mo')
+    next.delete('moNo')
+    const qs = next.toString()
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false })
+  }
   // …or for one order: the Production Floor's "Settle & bills" link (?view=settle&order=…).
   const settleOrder = view === 'settle' ? params.get('order') : null
   const showAllSettle = () => {
@@ -422,12 +434,13 @@ function JobWorkScreen() {
   /** Whether a row passes every filter except `skip` (a filter never narrows its own counts). */
   const passes = useCallback(
     (r: LineRow, skip?: FilterKey) =>
+      (!moFilter || r.moId === moFilter) &&
       inPeriod(r) &&
       matchesSearch(r) &&
       (Object.entries(picked) as Array<[FilterKey, string[]]>).every(
         ([k, values]) => k === skip || !values?.length || values.includes(valueOf[k](r)),
       ),
-    [picked, matchesSearch, inPeriod, valueOf],
+    [picked, matchesSearch, inPeriod, valueOf, moFilter],
   )
 
   const shown = useMemo(() => rows.filter((r) => passes(r)), [rows, passes])
@@ -1151,7 +1164,19 @@ function JobWorkScreen() {
         </div>
       </div>
 
-      {view === 'orders' && <JobWorkOrdersTab />}
+      {moFilter && (view === 'orders' || view === 'challans') && (
+        <div className="flex flex-wrap items-center gap-2 text-sm" data-jwo-mo-chip>
+          <span className="text-muted-foreground">Showing only</span>
+          <span className="border-primary/40 bg-primary/10 text-foreground inline-flex items-center gap-1.5 rounded-full border py-0.5 pl-3 pr-1 text-xs font-semibold">
+            {moLabel ?? rows.find((r) => r.moId === moFilter)?.moNumber ?? 'one MO'}
+            <button type="button" className="hover:bg-secondary rounded-full p-0.5" onClick={clearMo} aria-label="Show every MO" title="Show every MO" data-jwo-mo-chip-clear>
+              <X size={12} />
+            </button>
+          </span>
+        </div>
+      )}
+
+      {view === 'orders' && <JobWorkOrdersTab moId={moFilter} />}
 
       {view === 'settle' && (
         <>

@@ -98,6 +98,11 @@ interface OutLine {
   onRequest: number
   /** What may go now: still owed, and no more than the approved request leaves (its materials, picked when asked). */
   sendable: number
+  /**
+   * What can still be requested (owner, 2 Jan 2027: "request button active until items and qty are remaining, but no
+   * duplicate"): still owed, less what the open requests already ask and have not sent.
+   */
+  toRequest: number
 }
 
 const keyOf = (itemId: string, ownership: string, ownerCustomerId: string | null | undefined) => `${itemId}|${ownership}|${ownerCustomerId ?? ''}`
@@ -207,7 +212,7 @@ export async function jobWorkOutPlan(db: Db, moId: string, targetKey?: string | 
   for (const r of rows) {
     const k = keyOf(r.item.id, r.ownership, r.ownerCustomerId)
     const g = grouped.get(k) ?? {
-      line: { key: k, itemId: r.item.id, ownership: r.ownership, ownerCustomerId: r.ownerCustomerId, required: 0, sent: sent.get(k) ?? 0, onRequisitions: 0, owed: 0, onRequest: 0, sendable: 0 },
+      line: { key: k, itemId: r.item.id, ownership: r.ownership, ownerCustomerId: r.ownerCustomerId, required: 0, sent: sent.get(k) ?? 0, onRequisitions: 0, owed: 0, onRequest: 0, sendable: 0, toRequest: 0 },
       stores: r.stores,
       defaultStoreId: r.defaultStoreId,
       styles: new Set<string>(),
@@ -252,6 +257,7 @@ export async function jobWorkOutPlan(db: Db, moId: string, targetKey?: string | 
   for (const l of lines) {
     l.onRequest = askedLeft.get(l.key) ?? 0
     l.sendable = anyApproved ? round3(Math.min(l.owed, approvedLeft.get(l.key) ?? 0)) : l.owed
+    l.toRequest = round3(Math.max(0, l.owed - l.onRequest))
   }
   // The send window reads "still to send" as asked − gone: for it, what is asked is what the approved request lets go.
   const askedShown = (l: OutLine) => (opts.forSend ? round3(l.sent + l.onRequisitions + l.sendable) : l.required)
@@ -309,7 +315,7 @@ export async function jobWorkOutPlan(db: Db, moId: string, targetKey?: string | 
         requestedQty: askedShown(g.line),
         issuedQty: round3(g.line.sent + g.line.onRequisitions),
         // The request window's figures for it (Request Job Work Out).
-        need: { required: g.line.required, sent: g.line.sent, onRequisitions: g.line.onRequisitions, owed: g.line.owed, onRequest: g.line.onRequest, sendable: g.line.sendable },
+        need: { required: g.line.required, sent: g.line.sent, onRequisitions: g.line.onRequisitions, owed: g.line.owed, onRequest: g.line.onRequest, sendable: g.line.sendable, toRequest: g.line.toRequest },
         purpose: null,
         styleNo: [...g.styles].join(', ') || null,
         ownership: g.line.ownership,
@@ -602,10 +608,12 @@ async function topUp(tx: Prisma.TransactionClient, order: NonNullable<Awaited<Re
   for (const l of lines) {
     const ask = askOf(l)
     if (ask <= 0.0005 || needOf(l) <= 0) continue
+    // What is asked now is only what no request asks yet (toRequest): it goes on top of what this line asks.
     const need = round3((gone.get(l.key) ?? 0) + ask)
     const have = order.lines.find((x) => keyOf(x.inputItemId, x.ownership, x.ownerCustomerId) === l.key)
     if (have) {
-      if (Number(have.plannedQty) + 1e-9 < need) await tx.jobWorkOrderLine.update({ where: { id: have.id }, data: { plannedQty: need, expectedOutputQty: need } })
+      const more = round3(Math.max(Number(have.plannedQty), gone.get(l.key) ?? 0) + ask)
+      await tx.jobWorkOrderLine.update({ where: { id: have.id }, data: { plannedQty: more, expectedOutputQty: more } })
       continue
     }
     await tx.jobWorkOrderLine.create({
@@ -656,15 +664,34 @@ export async function requestJobWorkOut(tx: Prisma.TransactionClient, moId: stri
   const picks = body.lines ? new Map<string, number>() : null
   for (const p of body.lines ?? []) {
     const l = lines.find((x) => x.key === p.key)
-    if (!l || l.owed <= 0.0005) throw new AppError(`${nameOf(p.key)} has nothing left to send for ${mo.moNumber}. Close the window and open it again.`, 409, 'NOTHING_OWED')
+    if (!l || l.toRequest <= 0.0005) {
+      throw new AppError(
+        l && l.owed > 0.0005
+          ? `${nameOf(p.key)} is requested already for ${mo.moNumber}: nothing more of it is left to request. Edit that request to change it.`
+          : `${nameOf(p.key)} has nothing left to send for ${mo.moNumber}. Close the window and open it again.`,
+        409,
+        l && l.owed > 0.0005 ? 'ALREADY_REQUESTED' : 'NOTHING_OWED',
+      )
+    }
     const qty = round3((picks!.get(p.key) ?? 0) + p.qty)
-    if (qty > l.owed + 1e-6) throw new AppError(`${nameOf(p.key)}: only ${l.owed} is still to send for ${mo.moNumber}, and ${qty} is asked.`, 400, 'MORE_THAN_OWED')
+    if (qty > l.toRequest + 1e-6) {
+      throw new AppError(
+        `${nameOf(p.key)}: only ${l.toRequest} is still to request for ${mo.moNumber}${l.onRequest > 0 ? ` (${l.onRequest} is on a request already)` : ''}, and ${qty} is asked.`,
+        400,
+        'MORE_THAN_OWED',
+      )
+    }
     picks!.set(p.key, qty)
   }
   if (picks && !picks.size) throw new AppError('Pick at least one material to send.', 400, 'NOTHING_PICKED')
-  const askOf = (l: OutLine) => (picks ? (picks.get(l.key) ?? 0) : l.owed)
+  const askOf = (l: OutLine) => (picks ? (picks.get(l.key) ?? 0) : l.toRequest)
+  if (!lines.some((l) => askOf(l) > 0.0005 && needOf(l) > 0)) {
+    throw new AppError(`Everything still to send for ${target.process} of ${mo.moNumber} is requested already. Edit the request to change it.`, 409, 'ALREADY_REQUESTED')
+  }
   const worker = await tx.supplier.findUnique({ where: { id: body.jobWorkerId }, select: { isActive: true, isJobWorker: true } })
   if (!worker?.isActive || !worker.isJobWorker) throw new AppError('Pick an active job worker.', 400, 'BAD_JOB_WORKER')
+  // A line the order no longer needs (its material changed, say), with nothing sent: removed before anything is added.
+  await dropStaleLines(tx, mo.id, target, lines)
   const open = await openRequest(tx, mo.id, target, body.jobWorkerId)
   if (open) {
     await topUp(tx, open, lines, askOf)
@@ -703,6 +730,163 @@ export async function requestJobWorkOut(tx: Prisma.TransactionClient, moId: stri
   await ensureServicePo(tx, made.id, user.id)
   const order = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: made.id }, select: { id: true, orderNumber: true, status: true } })
   return { ...order, isNew: true }
+}
+
+/**
+ * Lines of the open requests the order no longer needs — its material changed from ours to the customer's, say — with
+ * nothing sent on them: removed, so they are never sent and never asked twice (owner, 2 Jan 2027: LDCM-2627-MO0004's
+ * request held its three materials as ours and as the customer's). Says how many went.
+ */
+async function dropStaleLines(tx: Prisma.TransactionClient, moId: string, target: JobWorkOutTarget, lines: OutLine[], orderId?: string) {
+  const wanted = new Set(lines.filter((l) => needOf(l) > 0).map((l) => l.key))
+  const orders = await tx.jobWorkOrder.findMany({
+    where: { ...ordersOf(moId, target), ...(orderId ? { id: orderId } : {}), status: { in: [...APPROVED, 'DRAFT'] } },
+    select: { lines: { select: { id: true, inputItemId: true, ownership: true, ownerCustomerId: true, _count: { select: { challanLines: { where: { challan: { status: { not: 'CANCELLED' } } } } } } } } },
+  })
+  let gone = 0
+  for (const l of orders.flatMap((o) => o.lines)) {
+    if (wanted.has(keyOf(l.inputItemId, l.ownership, l.ownerCustomerId)) || l._count.challanLines > 0) continue
+    await tx.jobWorkOrderLine.delete({ where: { id: l.id } })
+    gone++
+  }
+  return gone
+}
+
+/** The Job Work Out request an MO's order is, with its target: refused when it is not this MO's or is closed. */
+async function requestOf(db: Db, moId: string, orderId: string) {
+  const order = await db.jobWorkOrder.findFirst({
+    where: { id: orderId, moId, source: 'STORE', moScope: { not: null } },
+    select: {
+      id: true,
+      orderNumber: true,
+      status: true,
+      moScope: true,
+      operationId: true,
+      lines: { orderBy: { lineNo: 'asc' }, select: { id: true, lineNo: true, inputItemId: true, ownership: true, ownerCustomerId: true, plannedQty: true } },
+    },
+  })
+  if (!order) throw new AppError('That Job Work Out request is not on this order.', 404, 'NOT_FOUND')
+  if (!['DRAFT', ...APPROVED].includes(order.status)) throw new AppError(`${order.orderNumber} is ${order.status.toLowerCase()}: it cannot be changed.`, 409, 'NOT_OPEN')
+  const { targets } = await jobWorkOutTargets(db, moId)
+  const target = targets.find((t) => (order.moScope === 'COMPLETE' ? t.complete : !t.complete && t.operationId === order.operationId)) ?? null
+  if (!target) throw new AppError(`Nothing of ${order.orderNumber}'s work is done outside on this order any more. Cancel it instead.`, 409, 'NOT_OUTSIDE')
+  return { order, target }
+}
+
+/** What has gone on one order, by material and owner (its challans, not cancelled). */
+async function goneOn(db: Db, orderId: string) {
+  const gone = new Map<string, number>()
+  for (const l of await db.jobWorkChallanLine.findMany({ where: { challan: { orderId, status: { not: 'CANCELLED' } } }, select: { itemId: true, ownership: true, ownerCustomerId: true, qty: true } })) {
+    const k = keyOf(l.itemId, l.ownership, l.ownerCustomerId)
+    gone.set(k, round3((gone.get(k) ?? 0) + Number(l.qty)))
+  }
+  return gone
+}
+
+/**
+ * A Job Work Out request as its Edit window reads it (owner, 2 Jan 2027: "allow users to edit the request until it is
+ * actually sent"): each line with what it asks, what has gone, the most it may ask (what it asks plus what is still to
+ * request), whether it can still change (nothing sent on it), and whether the order still needs it at all.
+ */
+export async function readJobWorkOutRequest(db: Db, moId: string, orderId: string) {
+  const { order, target } = await requestOf(db, moId, orderId)
+  const [{ lines }, gone, items] = await Promise.all([
+    jobWorkOutPlan(db, moId, target.key),
+    goneOn(db, order.id),
+    db.item.findMany({ where: { id: { in: order.lines.map((l) => l.inputItemId) } }, select: { id: true, code: true, name: true, decimalPlaces: true, uom: { select: { symbol: true, decimalPlaces: true } } } }),
+  ])
+  const owners = await db.customer.findMany({ where: { id: { in: order.lines.map((l) => l.ownerCustomerId).filter((x): x is string => !!x) } }, select: { id: true, name: true } })
+  return {
+    order: { id: order.id, orderNumber: order.orderNumber, status: order.status },
+    target: { key: target.key, process: target.process },
+    lines: order.lines.map((l) => {
+      const key = keyOf(l.inputItemId, l.ownership, l.ownerCustomerId)
+      const plan = lines.find((x) => x.key === key)
+      const sent = gone.get(key) ?? 0
+      const planned = Number(l.plannedQty)
+      const it = items.find((i) => i.id === l.inputItemId)
+      return {
+        key,
+        item: { id: l.inputItemId, code: it?.code ?? '', name: it?.name ?? '', unit: it?.uom?.symbol ?? '', places: it?.decimalPlaces ?? it?.uom?.decimalPlaces ?? 3 },
+        ownership: l.ownership,
+        owner: l.ownerCustomerId ? (owners.find((c) => c.id === l.ownerCustomerId)?.name ?? 'Customer') : null,
+        planned,
+        sent,
+        max: round3(planned + (plan?.toRequest ?? 0)),
+        locked: sent > 0.0005,
+        stale: !plan || needOf(plan) <= 0,
+      }
+    }),
+  }
+}
+
+/**
+ * For the MO's Job work tab (owner, 2 Jan 2027: "Request Job Work Out stays active while items and qty remain"): per
+ * outside process, how many materials still have something to request, and its open requests with whether each can
+ * still be edited (a line nothing has gone on, or one the order no longer needs).
+ */
+export async function jobWorkOutRequestState(db: Db, moId: string) {
+  const { targets } = await jobWorkOutTargets(db, moId)
+  const out: Array<{ target: string; process: string; toRequest: number; requests: Array<{ id: string; orderNumber: string; status: string; editable: boolean; sentAny: boolean }> }> = []
+  for (const t of new Map(targets.map((x) => [x.key, x])).values()) {
+    const { lines } = await jobWorkOutPlan(db, moId, t.key)
+    const wanted = new Set(lines.filter((l) => needOf(l) > 0).map((l) => l.key))
+    const orders = await db.jobWorkOrder.findMany({
+      where: { ...ordersOf(moId, t), status: { in: [...APPROVED, 'DRAFT'] } },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, orderNumber: true, status: true, lines: { select: { inputItemId: true, ownership: true, ownerCustomerId: true, _count: { select: { challanLines: { where: { challan: { status: { not: 'CANCELLED' } } } } } } } } },
+    })
+    out.push({
+      target: t.key,
+      process: t.process,
+      toRequest: lines.filter((l) => l.toRequest > 0.0005).length,
+      requests: orders.map((o) => ({
+        id: o.id,
+        orderNumber: o.orderNumber,
+        status: o.status,
+        editable: o.lines.some((l) => l._count.challanLines === 0 || !wanted.has(keyOf(l.inputItemId, l.ownership, l.ownerCustomerId))),
+        sentAny: o.lines.some((l) => l._count.challanLines > 0),
+      })),
+    })
+  }
+  return out
+}
+
+export const editJobWorkOutRequestSchema = z.object({
+  /** Each line kept, at what it now asks; a line left out is taken off (only one nothing has gone on). */
+  lines: z.array(z.object({ key: z.string().min(1), qty: z.number().min(0, 'A quantity cannot be less than nothing') })).max(200),
+})
+
+/**
+ * Edit a Job Work Out request until it is sent (owner, 2 Jan 2027): a line nothing has gone on is changed or taken off;
+ * one something has gone on cannot go below what went; none asks more than it asks now plus what is still to request.
+ * Lines the order no longer needs and nothing went on go. Saved on the same order number; adding a material is
+ * Request Job Work Out, which tops this request up.
+ */
+export async function editJobWorkOutRequest(tx: Prisma.TransactionClient, moId: string, orderId: string, body: z.infer<typeof editJobWorkOutRequestSchema>) {
+  await lockRowNoKey(tx, 'manufacturingOrder', moId)
+  const { order, target } = await requestOf(tx, moId, orderId)
+  const view = await readJobWorkOutRequest(tx, moId, orderId)
+  const wanted = new Map(body.lines.map((l) => [l.key, round3(l.qty)]))
+  // Every line checked first, then saved: a refusal changes nothing.
+  const plan = view.lines.map((l) => {
+    const row = order.lines.find((x) => keyOf(x.inputItemId, x.ownership, x.ownerCustomerId) === l.key)!
+    // A line no longer needed comes off; one something went on stays as it is (its challans are cancelled to redo it).
+    if (l.stale) return { row, l, qty: l.sent > 0.0005 ? l.planned : 0 }
+    const qty = wanted.get(l.key) ?? 0
+    if (qty < l.sent - 1e-6) {
+      throw new AppError(`${l.item.name.trim()}: ${l.sent} ${l.item.unit} has gone already, so it cannot ask less than that. To redo it, cancel its challans first.`, 400, 'BELOW_SENT')
+    }
+    if (qty > l.max + 1e-6) throw new AppError(`${l.item.name.trim()}: it can ask at most ${l.max} ${l.item.unit} (what the order still needs).`, 400, 'MORE_THAN_OWED')
+    return { row, l, qty }
+  })
+  if (!plan.some((p) => p.qty > 0.0005 || p.l.sent > 0.0005)) throw new AppError(`Nothing would be left on ${order.orderNumber}. Cancel it instead.`, 409, 'NOTHING_LEFT')
+  for (const { row, l, qty } of plan) {
+    if (qty <= 0.0005 && l.sent <= 0.0005) await tx.jobWorkOrderLine.delete({ where: { id: row.id } })
+    else if (Math.abs(qty - l.planned) > 0.0005) await tx.jobWorkOrderLine.update({ where: { id: row.id }, data: { plannedQty: qty, expectedOutputQty: qty } })
+  }
+  await dropStaleLines(tx, moId, target, (await jobWorkOutPlan(tx, moId, target.key)).lines, order.id)
+  return order
 }
 
 /**

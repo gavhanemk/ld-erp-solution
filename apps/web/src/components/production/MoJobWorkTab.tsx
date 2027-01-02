@@ -2,13 +2,14 @@
 
 import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
-import { AlertCircle, ArrowRight, ClipboardCheck, ClipboardList, FileText, Loader2, Lock, PackageOpen, RefreshCw, Route, Scale, Send, Shirt, Truck } from 'lucide-react'
+import { AlertCircle, ArrowRight, ClipboardCheck, ClipboardList, FileText, Loader2, Lock, PackageOpen, Pencil, RefreshCw, Route, Scale, Send, Shirt, Truck } from 'lucide-react'
 import { MAKE_MODE_LABEL, type MakeMode } from '@ld-erp/shared'
 import { api, ApiError, can } from '@/lib/api'
 import { formatDate, formatRupees } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
 import { RouteSummary, RouteTable, routeTotals, type RouteRow } from '@/components/production/JobWorkRoute'
 import { RequestJobWorkOutDialog } from '@/components/production/RequestJobWorkOutDialog'
+import { EditJobWorkOutRequestDialog } from '@/components/production/EditJobWorkOutRequestDialog'
 import { ReceiveJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
 import { InspectDialog } from '@/components/inventory/jobWorkOrders/InspectDialog'
 import { MoGarmentsBackDialog } from '@/components/production/MoGarmentsBackDialog'
@@ -72,6 +73,19 @@ interface MoJobWork {
   seesCosts: boolean
   /** A complete outsource: the garments back so far, in pieces (Part 4). */
   garments: { planned: number; received: number; atQc: number; passed: number; rework: number; rejected: number; due: number } | null
+  /**
+   * Per outside process (owner, 2 Jan 2027): how many materials still have something to request, and its open
+   * requests, each with whether it can still be edited (a line nothing has gone on) and whether anything went.
+   */
+  requestState?: Array<{ target: string; process: string; toRequest: number; requests: Array<{ id: string; orderNumber: string; status: string; editable: boolean; sentAny: boolean }> }>
+}
+
+/** A Job Work Out request's status, as the MO's Job work tab says it. */
+const REQUEST_STATUS: Record<string, { label: string; cls: string }> = {
+  DRAFT: { label: 'Waiting for approval', cls: 'badge-warning' },
+  RELEASED: { label: 'Approved', cls: 'badge-info' },
+  IN_PROGRESS: { label: 'At the job worker', cls: 'badge-purple' },
+  OPEN: { label: 'At the job worker', cls: 'badge-purple' },
 }
 
 const STATUS: Record<RowStatus, { label: string; cls: string }> = {
@@ -100,11 +114,14 @@ const FIGURES: Array<{ key: keyof Pick<JobWorkRow, 'sent' | 'received' | 'toInsp
 
 export function MoJobWorkTab({
   moId,
+  moNumber,
   makeMode,
   fixed,
   outsourceJobWorker,
 }: {
   moId: string
+  /** For the Job Work Out list opened on this order's own. */
+  moNumber?: string
   makeMode: MakeMode | null
   /** Work has gone out: how it's made can no longer change. */
   fixed: boolean
@@ -115,6 +132,8 @@ export function MoJobWorkTab({
   const [loading, setLoading] = useState(false)
   /** Request Job Work Out open: what goes out, asked of the store. */
   const [requesting, setRequesting] = useState(false)
+  /** A request open in Edit request: its job work order. */
+  const [editingRequest, setEditingRequest] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   /** Receive back, or QC, open for a row. */
   const [receiving, setReceiving] = useState<JobWorkRow | null>(null)
@@ -159,11 +178,22 @@ export function MoJobWorkTab({
   }))
   const totals = routeTotals(routeRows, mode, completeRow?.rate ?? null)
   const count = (st: RowStatus[]) => rows.filter((r) => st.includes(r.status)).length
+  // This order's own Job Work Out orders and challans (owner, 2 Jan 2027), with a chip there to show them all.
   const hub = (
-    <Link href="/inventory/job-work?view=orders" className="btn-secondary h-8 px-3 text-xs">
+    <Link
+      href={`/inventory/job-work?view=orders&mo=${encodeURIComponent(moId)}${moNumber ? `&moNo=${encodeURIComponent(moNumber)}` : ''}`}
+      className="btn-secondary h-8 px-3 text-xs"
+      title="This order's job work orders and challans"
+      data-jwo-hub-link
+    >
       Job Work Out <ArrowRight size={13} />
     </Link>
   )
+  // Request Job Work Out stays on while anything is left to request; each item is asked once (owner, 2 Jan 2027).
+  const state = data?.requestState ?? null
+  const leftToRequest = state ? state.reduce((t, s) => t + s.toRequest, 0) : null
+  const allRequested = leftToRequest === 0
+  const requests = (state ?? []).flatMap((s) => s.requests.map((r) => ({ ...r, process: s.process })))
 
   return (
     <div role="tabpanel" aria-label="Job work" className="space-y-3">
@@ -176,7 +206,20 @@ export function MoJobWorkTab({
               {loading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
             </button>
             {rows.length > 0 && mode !== 'IN_HOUSE' && mayRequest && (
-              <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => (setNotice(null), setRequesting(true))} data-request-jwo>
+              <button
+                type="button"
+                className="btn-primary h-8 px-3 text-xs"
+                onClick={() => (setNotice(null), setRequesting(true))}
+                disabled={allRequested}
+                title={
+                  allRequested
+                    ? 'Everything still to send is requested. Edit the request to change it.'
+                    : leftToRequest
+                      ? `${leftToRequest} ${leftToRequest === 1 ? 'material has' : 'materials have'} something left to request`
+                      : undefined
+                }
+                data-request-jwo
+              >
                 <Send size={13} /> Request Job Work Out
               </button>
             )}
@@ -213,6 +256,40 @@ export function MoJobWorkTab({
           </div>
         </div>
 
+        {requests.length > 0 && (
+          <div className="border-border mt-3 rounded-lg border" data-jwo-requests>
+            <div className="text-muted-foreground border-border flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-[11px] font-semibold uppercase tracking-wide">
+              <span>Job Work Out requests</span>
+              <span className="font-normal normal-case tracking-normal">
+                {allRequested ? 'Everything still to send is requested' : leftToRequest ? `${leftToRequest} ${leftToRequest === 1 ? 'material' : 'materials'} left to request` : ''}
+              </span>
+            </div>
+            <ul className="divide-border divide-y">
+              {requests.map((r) => {
+                const st = REQUEST_STATUS[r.status] ?? { label: r.status, cls: 'badge-neutral' }
+                return (
+                  <li key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm" data-jwo-request-row={r.orderNumber}>
+                    <Link href={`/inventory/job-work/orders/${r.id}`} className="text-primary font-mono text-xs hover:underline">
+                      {r.orderNumber}
+                    </Link>
+                    <span className="text-muted-foreground text-xs">{r.process}</span>
+                    <span className={`${st.cls} text-[10px]`}>{st.label}</span>
+                    {r.sentAny && !r.editable && (
+                      <span className="text-muted-foreground basis-full text-xs sm:basis-auto">
+                        All sent. To redo it: cancel its challans (the goods come back to the store), cancel the request, then request again.
+                      </span>
+                    )}
+                    {r.editable && mayRequest && (
+                      <button type="button" className="btn-secondary ml-auto h-7 px-2.5 text-xs" onClick={() => (setNotice(null), setEditingRequest(r.id))} data-jwo-edit-request={r.orderNumber}>
+                        <Pencil size={12} /> Edit request
+                      </button>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        )}
         {notice && (
           <p className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-foreground" role="status" data-send-notice>
             {notice}
@@ -449,6 +526,18 @@ export function MoJobWorkTab({
         />
       )}
       {requesting && <RequestJobWorkOutDialog moId={moId} onClose={() => setRequesting(false)} />}
+      {editingRequest && (
+        <EditJobWorkOutRequestDialog
+          moId={moId}
+          orderId={editingRequest}
+          onClose={() => setEditingRequest(null)}
+          onSaved={(message) => {
+            setEditingRequest(null)
+            setNotice(message)
+            void load()
+          }}
+        />
+      )}
     </div>
   )
 }

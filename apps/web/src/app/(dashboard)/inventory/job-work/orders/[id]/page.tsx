@@ -38,6 +38,7 @@ import { formatDate } from '@/lib/utils'
 import { downloadRows } from '@/lib/export'
 import { Section } from '@/components/purchase/Section'
 import { JobWorkOrderDialog } from '@/components/inventory/jobWorkOrders/JobWorkOrderDialog'
+import { EditJobWorkOutRequestDialog } from '@/components/production/EditJobWorkOutRequestDialog'
 import { AmendOrderDialog, CancelOrderDialog } from '@/components/inventory/jobWorkOrders/OrderDialogs'
 import { CancelInspectionDialog, InspectDialog } from '@/components/inventory/jobWorkOrders/InspectDialog'
 import { ReceiveJobWorkDialog, SendJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
@@ -121,7 +122,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
   const [closing, setClosing] = useState(false)
   // Bumped when the order changes elsewhere on the page, so the Settle section reads it again.
   const [settleKey, setSettleKey] = useState(0)
-  const [dialog, setDialog] = useState<null | 'edit' | 'amend' | 'cancel' | 'send' | 'receive'>(null)
+  const [dialog, setDialog] = useState<null | 'edit' | 'amend' | 'cancel' | 'send' | 'receive' | 'editRequest'>(null)
   // A receipt being inspected, an inspection being cancelled, and stickers for what just came back.
   const [inspecting, setInspecting] = useState<string | null>(null)
   const [cancelling, setCancelling] = useState<OrderInspection | null>(null)
@@ -195,6 +196,10 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
   // with nothing of this order's own to receive).
   const sentSomething = (order?.challans ?? []).some((c) => c.status !== 'CANCELLED')
   const floorOpen = floor && ['IN_PROGRESS', 'OPEN'].includes(order.status)
+  // An MO's request is edited until it is sent (owner, 2 Jan 2027): while a line has nothing gone on it.
+  const requestLive = moRequest && !!order && ['DRAFT', 'RELEASED', 'IN_PROGRESS', 'OPEN'].includes(order.status)
+  const mayEditRequest = requestLive && (can('production', 'create') || can('inventory', 'create')) && (order?.lines ?? []).some((l) => !(Number(l.sentQty) > 0))
+  const allSent = requestLive && sentSomething && !mayEditRequest
   const closeOrder = async () => {
     if (!order) return
     setClosing(true)
@@ -320,7 +325,12 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
               </button>
             </>
           )}
-          {/* The request's materials come from the MO: approved or cancelled here, never changed. */}
+          {/* The request's materials come from the MO: changed here until sent, approved or cancelled. */}
+          {mayEditRequest && (
+            <button className="btn-secondary" onClick={() => setDialog('editRequest')} title="Change what it asks, or take a line off, until it is sent" data-jwo-edit-request-page>
+              <Pencil size={15} /> Edit request
+            </button>
+          )}
           {order?.status === 'DRAFT' && moRequest && (
             <>
               {mayEdit && (
@@ -412,6 +422,11 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
         </div>
       </div>
 
+      {allSent && (
+        <p className="text-muted-foreground border-border bg-secondary/40 rounded-lg border px-3 py-2 text-sm" data-jwo-redo-note>
+          Everything on this request has gone out. To redo it: cancel its challans (the goods come back to the store), cancel this request, then request again from {order?.mo?.moNumber ?? 'the MO'}.
+        </p>
+      )}
       {error && (
         <div className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
           <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
@@ -779,6 +794,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
 
       {order && dialog === 'amend' && <AmendOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
       {order && dialog === 'cancel' && <CancelOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
+      {order && dialog === 'editRequest' && order.mo && <EditJobWorkOutRequestDialog moId={order.mo.id} orderId={order.id} onClose={() => setDialog(null)} onSaved={(msg) => saved(order, msg)} />}
       {order && dialog === 'send' && moRequest && order.mo && (
         <MoJobWorkOutDialog
           moId={order.mo.id}

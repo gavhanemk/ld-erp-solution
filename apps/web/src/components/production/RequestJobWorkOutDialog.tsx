@@ -29,7 +29,7 @@ interface Target {
 }
 /** A material as the plan gives it, with the request window's own figures. */
 type OutLine = ProcessLine & {
-  need?: { required: number; sent: number; onRequisitions: number; owed: number; onRequest: number; sendable: number }
+  need?: { required: number; sent: number; onRequisitions: number; owed: number; onRequest: number; sendable: number; toRequest?: number }
 }
 interface OutData {
   mo: { id: string; moNumber: string; status: string; totalPlannedQty: number } | null
@@ -45,6 +45,10 @@ const r3 = (v: number) => Math.round(v * 1000) / 1000
 /** What is still to send of a material: needed, less what went and what a requisition asks for. */
 function owedOf(l: OutLine) {
   return l.need ? l.need.owed : r3(Math.max(0, Number(l.requestedQty) - Number(l.issuedQty)))
+}
+/** What can still be requested (owner, 2 Jan 2027): still to send, less what an open request asks and has not sent. */
+function askOf(l: OutLine) {
+  return l.need ? (l.need.toRequest ?? r3(Math.max(0, l.need.owed - l.need.onRequest))) : owedOf(l)
 }
 
 export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: string; startTarget?: string | null; onClose: () => void }) {
@@ -68,9 +72,9 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
         const res = await api.get<{ data: OutData }>(`/production/orders/${moId}/job-work-out${key ? `?target=${encodeURIComponent(key)}` : ''}`, { fresh: true })
         setData(res.data)
         setJobWorkerId(res.data.target?.jobWorker?.id ?? '')
-        // Everything still to send starts picked, at what is still to send: untick or lower what is not going yet.
+        // Everything still to request starts picked, at what is left: untick or lower what is not going yet.
         const start: Record<string, string> = {}
-        for (const l of res.data.lines) if (owedOf(l) > 0) start[l.id] = String(owedOf(l))
+        for (const l of res.data.lines) if (askOf(l) > 0) start[l.id] = String(askOf(l))
         setPicked(start)
         setTried(false)
       } catch (err) {
@@ -93,11 +97,12 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
     // What has gone out already, with what a requisition for our own floor asks for.
     const gone = n ? r3(n.sent + n.onRequisitions) : Number(l.issuedQty)
     const owed = owedOf(l)
+    const ask = askOf(l)
     const on = picked[l.id] !== undefined
     const qty = Number(picked[l.id] || 0)
-    return { l, required, gone, owed, onRequest: n?.onRequest ?? 0, unit: l.item.uom.symbol, on, qty, over: on && qty > owed + 1e-9, empty: on && !(qty > 0) }
+    return { l, required, gone, owed, ask, onRequest: n?.onRequest ?? 0, unit: l.item.uom.symbol, on, qty, over: on && qty > ask + 1e-9, empty: on && !(qty > 0) }
   })
-  const open = rows.filter((r) => r.owed > 0)
+  const open = rows.filter((r) => r.ask > 0)
   const chosen = rows.filter((r) => r.on)
   const anyOnRequest = rows.some((r) => r.onRequest > 0)
   const allOn = open.length > 0 && open.every((r) => r.on)
@@ -109,23 +114,25 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
       : !jobWorkerId
         ? 'Pick the job worker it goes to.'
         : !open.length
-          ? 'Nothing is left to send for this process.'
+          ? rows.some((r) => r.owed > 0)
+            ? 'Everything still to send is on a request already. Edit that request to change it.'
+            : 'Nothing is left to send for this process.'
           : !chosen.length
             ? 'Tick at least one material to send.'
             : bad?.over
-              ? `${bad.l.item.name.trim()}: only ${fmt(bad.owed)} ${bad.unit} is still to send.`
+              ? `${bad.l.item.name.trim()}: only ${fmt(bad.ask)} ${bad.unit} is left to request.`
               : bad
                 ? `${bad.l.item.name.trim()}: type how much goes, or untick it.`
                 : ''
 
-  const toggle = (id: string, owed: number) =>
+  const toggle = (id: string, ask: number) =>
     setPicked((p) => {
       const next = { ...p }
       if (next[id] !== undefined) delete next[id]
-      else next[id] = String(owed)
+      else next[id] = String(ask)
       return next
     })
-  const toggleAll = () => setPicked(allOn ? {} : Object.fromEntries(open.map((r) => [r.l.id, picked[r.l.id] ?? String(r.owed)])))
+  const toggleAll = () => setPicked(allOn ? {} : Object.fromEntries(open.map((r) => [r.l.id, picked[r.l.id] ?? String(r.ask)])))
 
   const request = async () => {
     if (busy || !target) return
@@ -274,7 +281,7 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
               ) : (
                 <>
                   <p className="text-muted-foreground mb-3 text-sm">
-                    Tick what goes now and how much. Leave out what is not ready: it can be asked for later, on the same request.
+                    Tick what goes now and how much. Leave out what is not ready: it can be asked for later, on the same request. What an open request asks already is not asked again.
                   </p>
                   <div className="-mx-4 -mb-3.5 overflow-x-auto">
                     <table className="data-table w-full table-fixed" data-jwo-request-lines>
@@ -315,14 +322,16 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
                               On request
                             </th>
                           )}
-                          <th style={{ textAlign: 'right' }}>Still to send</th>
-                          <th style={{ textAlign: 'right' }}>Send now</th>
+                          <th style={{ textAlign: 'right' }} title="Still to send, less what an open request asks already">
+                            Still to request
+                          </th>
+                          <th style={{ textAlign: 'right' }}>Request now</th>
                         </tr>
                       </thead>
                       <tbody>
                         {rows.map((r) => {
                           const theirs = r.l.ownership === 'CUSTOMER_OWNED'
-                          const done = r.owed <= 0
+                          const done = r.ask <= 0
                           return (
                             <tr key={r.l.id} className={done ? 'opacity-60' : r.on ? 'bg-primary/5' : undefined} data-jwo-request-line={r.l.item.code}>
                               <td>
@@ -331,7 +340,7 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
                                   className="accent-primary h-4 w-4 align-middle"
                                   checked={r.on}
                                   disabled={done || busy}
-                                  onChange={() => toggle(r.l.id, r.owed)}
+                                  onChange={() => toggle(r.l.id, r.ask)}
                                   aria-label={`Send ${r.l.item.name.trim()}`}
                                   data-jwo-request-pick={r.l.item.code}
                                 />
@@ -355,7 +364,9 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
                               </td>
                               <td className={num}>{fmt(r.gone)}</td>
                               {anyOnRequest && <td className={num}>{r.onRequest > 0 ? fmt(r.onRequest) : <span className="text-muted-foreground">—</span>}</td>}
-                              <td className={`${num} ${done ? 'text-muted-foreground' : 'font-semibold'}`}>{done ? 'Sent in full' : fmt(r.owed)}</td>
+                              <td className={`${num} ${done ? 'text-muted-foreground' : 'font-semibold'}`} data-jwo-request-left={r.l.item.code}>
+                                {done ? (r.owed <= 0 ? 'Sent in full' : 'All on request') : fmt(r.ask)}
+                              </td>
                               <td>
                                 {done ? null : r.on ? (
                                   <div className="flex items-center justify-end gap-1.5">
@@ -363,7 +374,7 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
                                       decimals
                                       className={`form-input h-8 text-right text-sm tabular-nums ${r.over || (tried && r.empty) ? 'border-accent' : ''}`}
                                       value={picked[r.l.id] ?? ''}
-                                      max={r.owed}
+                                      max={r.ask}
                                       placeholder="0"
                                       onValueChange={(v) => setPicked((p) => ({ ...p, [r.l.id]: v }))}
                                       aria-label={`${r.l.item.name.trim()} to send now`}

@@ -89,7 +89,8 @@ function byUnit(o: JobWorkOrder) {
 
 const dash = <span className="text-muted-foreground">—</span>
 
-export function JobWorkOrdersTab() {
+/** `moId`: only that MO's orders (its Job work tab's Job Work Out button, owner 2 Jan 2027). */
+export function JobWorkOrdersTab({ moId }: { moId?: string | null } = {}) {
   const [list, setList] = useState<OrdersList | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -122,6 +123,7 @@ export function JobWorkOrdersTab() {
     if (csv('process')) params.set('operationId', csv('process'))
     if (csv('source')) params.set('source', csv('source'))
     if (due) params.set('due', due)
+    if (moId) params.set('moId', moId)
     try {
       setList(await api.get<OrdersList>(`/inventory/job-work/orders?${params.toString()}`, { fresh: true }))
     } catch (err) {
@@ -129,7 +131,7 @@ export function JobWorkOrdersTab() {
     } finally {
       setLoading(false)
     }
-  }, [page, search, from, to, picked, due])
+  }, [page, search, from, to, picked, due, moId])
 
   useEffect(() => {
     const t = setTimeout(() => void load(), search ? 250 : 0)

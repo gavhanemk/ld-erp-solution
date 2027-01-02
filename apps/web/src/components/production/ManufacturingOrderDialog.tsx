@@ -233,7 +233,8 @@ export function ManufacturingOrderDialog({
   const [isJobWork, setIsJobWork] = useState(false)
   /** A direct order for a customer: whose material it is made from; null on one saved before, until picked. */
   const [materialSource, setMaterialSource] = useState<'CUSTOMER' | 'OURS' | 'MIXED' | null>(null)
-  const sourceShown = materialSource ?? (isJobWork ? 'CUSTOMER' : 'OURS')
+  // Whose material (owner, 2 Jan 2027): picked on a new order, never assumed; one saved from before reads as it did.
+  const sourceShown: 'CUSTOMER' | 'OURS' | 'MIXED' | '' = materialSource ?? (saved && !saved.soId && saved.purpose === 'CUSTOMER' ? (isJobWork ? 'CUSTOMER' : 'OURS') : '')
   // How it's made (job work design Part 2): our factory, some processes outside, or a complete outsource.
   const [howMade, setHowMade] = useState<HowMade>(noHowMade)
   // The customer's brand it is made under (Masters → Outside Brands): follows the styles until picked.
@@ -311,7 +312,7 @@ export function ManufacturingOrderDialog({
     setPurpose('STOCK')
     setCustomerId('')
     setIsJobWork(false)
-    setMaterialSource('OURS')
+    setMaterialSource(null)
     setHowMade(noHowMade)
     setOutsideBrandId('')
     setOutsidePicked(false)
@@ -521,6 +522,8 @@ export function ManufacturingOrderDialog({
       ? 'Pick the brand it is made under.'
       : purpose === 'CUSTOMER' && !customerId
         ? 'Pick the customer it is made for.'
+      : purpose === 'CUSTOMER' && !sourceShown
+        ? "Pick whose material it is: ours, the customer's, or mixed."
       : directIssue
         ? directIssue
         : total <= 0
@@ -928,17 +931,18 @@ export function ManufacturingOrderDialog({
                             </Field>
                           )}
                           {purpose === 'CUSTOMER' && (
-                            <Field label="Material" htmlFor="mo-jobwork">
+                            <Field label="Material" htmlFor="mo-jobwork" required>
                               <SmartSelect
                                 id="mo-jobwork"
-                                className="form-input"
+                                className={`form-input ${tried && !sourceShown ? 'border-destructive' : ''}`}
                                 value={sourceShown}
                                 onChange={(e) => {
-                                  const s = e.target.value as 'CUSTOMER' | 'OURS' | 'MIXED'
-                                  setMaterialSource(s)
-                                  setIsJobWork(s !== 'OURS')
+                                  const s = e.target.value as 'CUSTOMER' | 'OURS' | 'MIXED' | ''
+                                  setMaterialSource(s || null)
+                                  setIsJobWork(s === 'CUSTOMER' || s === 'MIXED')
                                 }}
                               >
+                                <option value="">Choose whose material</option>
                                 <option value="OURS" data-sub="We buy the fabric and trims">Our material</option>
                                 <option value="CUSTOMER" data-sub="Made from the customer's own fabric and trims">Customer&apos;s material</option>
                                 <option value="MIXED" data-sub="The customer sends some, we give the rest">Mixed: theirs and ours</option>

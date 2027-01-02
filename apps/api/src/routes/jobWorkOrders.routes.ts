@@ -96,6 +96,9 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
   if (workers.length) base.push({ vendorId: { in: workers } })
   const processes = list(req.query.operationId)
   if (processes.length) base.push({ operationId: { in: processes } })
+  // One MO's (owner, 2 Jan 2027: the MO's Job Work Out button opens its own).
+  const moId = text(req.query.moId)
+  if (moId) base.push({ moId })
   const from = day(req.query.from)
   if (from) base.push({ createdAt: { gte: new Date(`${from}T00:00:00+05:30`) } })
   const to = day(req.query.to)
