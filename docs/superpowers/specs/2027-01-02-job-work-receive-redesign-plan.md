@@ -93,3 +93,34 @@ A list of open orders with no *What must come back*. Nothing is guessed; the own
 
 A (type, two lists, wastage, order first) → B and C together (the Receive screen and its stock) → D → F → E.
 Each part: its check first (rolled back on the test copy), then the build, then the owner tests on localhost.
+
+## Owner's answers and changes (2 Jan 2027) — plan approved with these
+
+- **Wastage** starts at 0 when the BOM line already carries waste. Tests: 0% → 105.6 m chargeable; 2% on a BOM line
+  without waste → 39.7 m.
+- **Payment**: keep today's rule for B-grade and for rejects that are not the job worker's fault; never pay for rejects
+  that are their fault.
+- **Settle** material shortage only at close. Bills per receipt are allowed; the final bill waits until the order is
+  settled. An order may close with pieces still due, with a reason.
+- **Settle has three parts, nothing charged twice**: (a) material short, the formula above; (b) pieces spoiled by the
+  job worker: pieces × material value; (c) pieces lost in Stitching or a Piece process: pieces × (material value + cost
+  of the work already done). The customer's declared value for their material. A debit raised at QC for (b) is reused,
+  and the screen says so.
+- **Short against their challan** stays in Still due until found or the order closes; never charged separately.
+- **Damaged on arrival** counts as received, goes to To inspect marked damaged, and counts in material used.
+- **Stitching may return another size** than sent, with a note, when the total matches; the pieces move to an existing
+  bundle of the new size. Never more pieces than were sent.
+- **Part F is finished before Part B goes live.** Part B is not built until the corrected mock-up is approved.
+- Extra tests: 20 shirts spoiled by the job worker → 28.4 m of fabric plus trims charged once; Washing closed with 20
+  pieces lost → 20 pieces charged once; a customer's fabric leftovers stay the customer's stock, at their value.
+
+## Part A, step by step
+
+- **A1 (done, test copy only)**: migration `20270102150000_job_work_type_and_outputs` — `JobWorkType` on the order,
+  `job_work_order_outputs` ("What must come back": item, or MO line colour and size, with quantity), and
+  `allowedWastagePct` on each material sent. Not on live.
+- **A2**: new MO requests fill the type (complete outsource → Complete garment; an outside Stitching process →
+  Stitching; other outside processes → Piece process), what must come back from the MO's lines, and each material's
+  wastage % (0 when the BOM line carries waste).
+- **A3**: the order page shows the type and both lists; wastage % changed from Edit request.
+- **A4**: a send from Inventory with no MO: the order is made and confirmed first (with its Service PO), then the challan.

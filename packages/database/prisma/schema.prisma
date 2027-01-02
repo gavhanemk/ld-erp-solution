@@ -1591,6 +1591,7 @@ model Item {
   reservations StockReservation[] @relation("ItemReservations")
   jobWorkOrderInputs  JobWorkOrderLine[] @relation("JobWorkOrderLineInput")
   jobWorkOrderOutputs JobWorkOrderLine[] @relation("JobWorkOrderLineOutput")
+  jobWorkMustComeBack JobWorkOrderOutput[] @relation("JobWorkOrderOutputItem")
   /// Processes whose job worker bills go to this expense head.
   jobWorkExpenseFor   Operation[]        @relation("ProcessJobWorkExpenseHead")
   @@map("items")
@@ -5988,6 +5989,8 @@ model MOLine {
   jobCard       JobCard?
   /// Pieces made as another size than planned (size jumps at stitching).
   sizeChanges   SizeChange[]
+  /// What job workers must bring back of it, by colour and size (job work Part A, 2 Jan 2027).
+  jobWorkMustComeBack JobWorkOrderOutput[] @relation("JobWorkOrderOutputMoLine")
 
   challanValues FloorChallanValue[]
   jobWorkPieces JobWorkPiecesLine[] @relation("JobWorkPiecesMoLine")
@@ -6325,6 +6328,41 @@ enum JobWorkMode {
 enum MoJobWorkScope {
   PROCESS
   COMPLETE
+}
+
+/// What kind of job work an order is (owner, 2 Jan 2027).
+enum JobWorkType {
+  /// Fabric and trims out, garments back.
+  COMPLETE_GARMENT
+  /// Cut bundles and trims out, stitched pieces back.
+  STITCHING
+  /// Pieces out, the same pieces back, processed (washing, embroidery, fusing).
+  PIECE_PROCESS
+  /// Fabric rolls out, processed fabric back (dyeing, printing).
+  FABRIC_PROCESS
+}
+
+/// What must come back on a job work order (owner, 2 Jan 2027, Part A): garments or pieces by colour and size — an MO
+/// line's colour, a size — or an item (the processed fabric), with the quantity.
+model JobWorkOrderOutput {
+  id        String       @id @default(cuid())
+  orderId   String
+  order     JobWorkOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  lineNo    Int
+  itemId    String?
+  item      Item?        @relation("JobWorkOrderOutputItem", fields: [itemId], references: [id], onDelete: Restrict)
+  moLineId  String?
+  moLine    MOLine?      @relation("JobWorkOrderOutputMoLine", fields: [moLineId], references: [id], onDelete: Restrict)
+  color     String?
+  sizeId    String?
+  size      Size?        @relation("JobWorkOrderOutputSize", fields: [sizeId], references: [id], onDelete: Restrict)
+  qty       Decimal      @db.Decimal(12, 3)
+  notes     String?
+  createdAt DateTime     @default(now())
+
+  @@unique([orderId, lineNo])
+  @@index([moLineId])
+  @@map("job_work_order_outputs")
 }
 
 /// How a job worker's charge is counted.
@@ -6901,6 +6939,9 @@ model JobWorkOrder {
   /// Made by the MO's Job Work Out (job work design Part 3): one outside process of the order, or its complete
   /// outsource. Its receipts are always held for QC (Part 4). Empty on the hub's own orders and the floor's.
   moScope            MoJobWorkScope?
+  /// What kind of job work it is (owner, 2 Jan 2027): what goes out and what must come back follow from it. Empty on
+  /// an order from before, until someone fills it in (Part F).
+  workType           JobWorkType?
   /// The Service Purchase Order this job work is backed by (job work Part 5, decision 15): made with an MO's job
   /// work order, the process as the service, the order's pieces at its rate. The job worker's bill is booked against
   /// it from Book bill; the Expenses screen does not bill it a second time. Empty on the hub's own orders.
@@ -6921,6 +6962,8 @@ model JobWorkOrder {
   transfers     ProcessTransfer[]
   wipEvents     WipEvent[]
   lines         JobWorkOrderLine[]
+  /// What must come back (Part A): the garments or pieces by colour and size, or the processed fabric.
+  outputs       JobWorkOrderOutput[]
   /// The challans that went out on it (docs/15, Phase 2).
   challans      JobWorkChallan[]
 
@@ -6965,6 +7008,9 @@ model JobWorkOrderLine {
   /// Stitches in one piece's design, when the order is priced per 1,000 stitches.
   stitchesPerPiece  Int?
   notes             String?
+  /// Wastage allowed on this material at settle, % of what the pieces used (owner, 2 Jan 2027). 0 when the BOM line
+  /// already carries its waste.
+  allowedWastagePct Decimal        @default(0) @db.Decimal(5, 2)
 
   /// What went out on this line, challan by challan.
   challanLines      JobWorkChallanLine[]
@@ -8045,6 +8091,7 @@ model Size {
   sizeChangesTo   SizeChange[]          @relation("SizeChangeToSize")
   jobWorkOrderInputs  JobWorkOrderLine[] @relation("JobWorkOrderLineInputSize")
   jobWorkOrderOutputs JobWorkOrderLine[] @relation("JobWorkOrderLineOutputSize")
+  jobWorkMustComeBack JobWorkOrderOutput[] @relation("JobWorkOrderOutputSize")
   @@unique([sizeGroupId, code])
   @@map("sizes")
   garments Garment[] @relation("GarmentSize")
