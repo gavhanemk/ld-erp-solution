@@ -3,7 +3,7 @@
 import { lockBodyScroll } from '@/lib/scrollLock'
 import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { X, Loader2, AlertCircle, Plus, Trash2, Copy, PackageOpen, FileText, Truck, Boxes, Save, Send, Info, Layers } from 'lucide-react'
+import { X, Loader2, AlertCircle, Plus, Trash2, Copy, PackageOpen, FileText, Truck, Boxes, Save, Send, Info, Layers, User, ClipboardList, Receipt, MapPin, DoorOpen, Car, MessageSquare, type LucideIcon } from 'lucide-react'
 import { api, ApiError, apiErrorMessage, can, currentUser, masterResource } from '@/lib/api'
 import { everyItem, isExpenseItem, itemShade, type ShadeFields } from '@/lib/items'
 import { useEscape } from '@/lib/useEscape'
@@ -303,17 +303,18 @@ const RATE_HELP =
 /** The help on "Lot No.": a lot shown before saving is what saving will give. */
 const LOT_HELP =
   'Each material gets its own lot under the receipt’s lot. Grey numbers are given on save: if another Job Work In is saved first, this one takes the next number.'
-/**
- * The fields of Customer Details and Inward Details: columns of at least
- * 150px, as many as the window holds, so each section is one row on a laptop.
- * Columns left over are folded away (auto-fit), so the seven fields share the
- * row rather than leaving a third of it empty — about 225px each on a wide
- * screen, never half of it. Labels stay on one line, so the boxes stay level.
- */
-const FIELD_GRID =
-  'grid grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))] gap-x-3 gap-y-2 [&_.form-label]:block [&_.form-label]:truncate'
 /** A heading over figures sits right, over them: set inline, which no table rule outranks. */
 const RIGHT: CSSProperties = { textAlign: 'right' }
+
+/** A box with an icon in it, as on the PO form (FormBits IconField), inside its label so the label still focuses it. */
+function IconBox({ icon: Icon, children }: { icon: LucideIcon; children: ReactNode }) {
+  return (
+    <span className="icon-field relative block">
+      <Icon size={15} aria-hidden className="text-muted-foreground pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2" />
+      {children}
+    </span>
+  )
+}
 
 /** Received against their challan, in a word: "matches", "−2 mtr" short, "+3 mtr" over; nothing until both are typed. */
 function ShortExcess({ challan, received, unit }: { challan: number; received: number; unit: string }) {
@@ -1101,7 +1102,7 @@ export function CustomerMaterialDialog({
           primaryAction()
         }}
         noValidate
-        className="glass-card po-form flex max-h-full w-full flex-col self-center overflow-hidden"
+        className="glass-card po-form purchase-sheet flex max-h-full w-full flex-col self-center overflow-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="customer-material-title"
@@ -1123,7 +1124,6 @@ export function CustomerMaterialDialog({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <div className="hidden md:block">{saveButton}</div>
             <button type="button" onClick={onClose} className="btn-ghost p-2" aria-label="Close">
               <X size={18} />
             </button>
@@ -1138,56 +1138,84 @@ export function CustomerMaterialDialog({
             </div>
           )}
 
-          <Section icon={FileText} title="1 · Customer Details">
-            <div className={FIELD_GRID}>
-              <label className="col-span-2 block min-w-0">
+          {/*
+           * Receipt Details (owner, 2 Jan 2027: "structured like our PO form"): the PO's one card of four
+           * columns, the party and the numbers first, then their paperwork, then where it came in. The
+           * receipt's number and lot are shown as the PO shows its PO No: read only, given on save.
+           */}
+          <Section icon={FileText} title="Receipt Details">
+            <div className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-[1.35fr_1fr_1fr_1fr]" data-receipt-details>
+              <label className="block min-w-0">
                 <span className="form-label">
                   Customer <span className="text-red-400">*</span>
                 </span>
-                <SmartSelect
-                  className="form-input"
-                  value={customerId}
-                  onChange={(e) => {
-                    setCustomerId(e.target.value)
-                    setSoId('')
-                  }}
-                  disabled={loadingLists}
-                >
-                  <option value="">Choose…</option>
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </SmartSelect>
+                <IconBox icon={User}>
+                  <SmartSelect
+                    className="form-input pl-9"
+                    value={customerId}
+                    onChange={(e) => {
+                      setCustomerId(e.target.value)
+                      setSoId('')
+                    }}
+                    disabled={loadingLists}
+                  >
+                    <option value="">Choose…</option>
+                    {customers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                </IconBox>
               </label>
               <label className="block min-w-0">
                 <span className="form-label">Against order</span>
-                <SmartSelect
-                  className="form-input"
-                  value={soId}
-                  onChange={(e) => setSoId(e.target.value)}
-                  disabled={!customerId}
-                >
-                  <option value="">Not against an order</option>
-                  {theirOrders.map((o) => (
-                    <option key={o.id} value={o.id}>
-                      {o.soNumber}
-                    </option>
-                  ))}
-                </SmartSelect>
+                <IconBox icon={ClipboardList}>
+                  <SmartSelect
+                    className="form-input pl-9"
+                    value={soId}
+                    onChange={(e) => setSoId(e.target.value)}
+                    disabled={!customerId}
+                  >
+                    <option value="">Not against an order</option>
+                    {theirOrders.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.soNumber}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                </IconBox>
               </label>
+              <label className="block min-w-0">
+                <span className="form-label">Receipt No</span>
+                <input
+                  className="form-input font-mono"
+                  value={saved ? saved.grnNumber : (nextGrn ?? '')}
+                  readOnly
+                  placeholder="Allocated on save"
+                  title="The receipt's number comes from Settings → Company when it is saved, so two people saving at once never get the same one."
+                />
+                {!saved && <span className="text-muted-foreground mt-1 block text-xs">Allocated when you save.</span>}
+              </label>
+              <label className="block min-w-0">
+                <span className="form-label">Lot No</span>
+                <input className="form-input font-mono" value={saved?.lotNo ?? lotView.receiptLot ?? ''} readOnly placeholder="Allocated on save" title={LOT_HELP} />
+                {!saved?.lotNo && <span className="text-muted-foreground mt-1 block text-xs">Allocated when you save.</span>}
+              </label>
+
               <label className="block min-w-0">
                 <span className="form-label">
                   Customer challan no. <span className="text-red-400">*</span>
                 </span>
-                <input
-                  className="form-input placeholder:text-muted-foreground/60"
-                  value={challanNumber}
-                  onChange={(e) => setChallanNumber(e.target.value)}
-                  placeholder="As on their paperwork"
-                  aria-required="true"
-                />
+                <IconBox icon={FileText}>
+                  <input
+                    className="form-input pl-9 placeholder:text-muted-foreground/60"
+                    value={challanNumber}
+                    onChange={(e) => setChallanNumber(e.target.value)}
+                    placeholder="As on their paperwork"
+                    aria-required="true"
+                  />
+                </IconBox>
               </label>
               <label className="block min-w-0">
                 <span className="form-label">
@@ -1203,42 +1231,42 @@ export function CustomerMaterialDialog({
               </label>
               <label className="block min-w-0">
                 <span className="form-label">Customer bill no.</span>
-                <input
-                  className="form-input placeholder:text-muted-foreground/60"
-                  value={billNumber}
-                  onChange={(e) => setBillNumber(e.target.value)}
-                  placeholder="If a bill came with it"
-                />
+                <IconBox icon={Receipt}>
+                  <input
+                    className="form-input pl-9 placeholder:text-muted-foreground/60"
+                    value={billNumber}
+                    onChange={(e) => setBillNumber(e.target.value)}
+                    placeholder="If a bill came with it"
+                  />
+                </IconBox>
               </label>
               <label className="block min-w-0">
                 <span className="form-label">Bill date</span>
                 <input type="date" className="form-input" value={billDate} onChange={(e) => setBillDate(e.target.value)} />
               </label>
-            </div>
-          </Section>
 
-          <Section icon={Truck} title="2 · Inward Details">
-            <div className={FIELD_GRID}>
               <label className="block min-w-0">
                 <span className="form-label">
                   Location <span className="text-red-400">*</span>
                 </span>
                 {/* Masters → Warehouses & Stores; one not on it is added there from here, and picked. */}
-                <SmartSelect
-                  className="form-input"
-                  value={warehouseId}
-                  onChange={(e) => setWarehouseId(e.target.value)}
-                  disabled={loadingLists}
-                  onCreate={can('masters', 'create') ? (typed) => setNewStore(typed) : undefined}
-                  createNoun="location"
-                >
-                  <option value="">Choose…</option>
-                  {warehouses.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name}
-                    </option>
-                  ))}
-                </SmartSelect>
+                <IconBox icon={MapPin}>
+                  <SmartSelect
+                    className="form-input pl-9"
+                    value={warehouseId}
+                    onChange={(e) => setWarehouseId(e.target.value)}
+                    disabled={loadingLists}
+                    onCreate={can('masters', 'create') ? (typed) => setNewStore(typed) : undefined}
+                    createNoun="location"
+                  >
+                    <option value="">Choose…</option>
+                    {warehouses.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                </IconBox>
               </label>
               <label className="block min-w-0">
                 <span className="form-label">Received on</span>
@@ -1246,68 +1274,77 @@ export function CustomerMaterialDialog({
               </label>
               <label className="block min-w-0">
                 <span className="form-label">Gate entry (G.E.) no.</span>
-                <input
-                  className="form-input placeholder:text-muted-foreground/60"
-                  value={gateEntryNumber}
-                  onChange={(e) => setGateEntryNumber(e.target.value)}
-                  placeholder="From the gate register"
-                />
+                <IconBox icon={DoorOpen}>
+                  <input
+                    className="form-input pl-9 placeholder:text-muted-foreground/60"
+                    value={gateEntryNumber}
+                    onChange={(e) => setGateEntryNumber(e.target.value)}
+                    placeholder="From the gate register"
+                  />
+                </IconBox>
               </label>
               <label className="block min-w-0">
                 <span className="form-label">Gate entry (G.E.) date</span>
                 <input type="date" className="form-input" value={gateEntryDate} onChange={(e) => setGateEntryDate(e.target.value)} />
               </label>
+
               <label className="block min-w-0">
                 <span className="form-label">Vehicle number</span>
-                <input
-                  className="form-input placeholder:text-muted-foreground/60"
-                  value={vehicleNo}
-                  onChange={(e) => setVehicleNo(e.target.value)}
-                  placeholder="e.g. MH04AB1234"
-                />
+                <IconBox icon={Car}>
+                  <input
+                    className="form-input pl-9 placeholder:text-muted-foreground/60"
+                    value={vehicleNo}
+                    onChange={(e) => setVehicleNo(e.target.value)}
+                    placeholder="e.g. MH04AB1234"
+                  />
+                </IconBox>
               </label>
               <label className="block min-w-0">
                 <span className="form-label">Transport</span>
                 {/* Masters → Transporters; one not on it is added there from here, and picked. */}
-                <SmartSelect
-                  className="form-input"
-                  value={transporterId}
-                  onChange={(e) => {
-                    const id = e.target.value
-                    setTransporterId(id)
-                    setTransporter(id ? (transporters.find((t) => t.id === id)?.name ?? transporter) : '')
-                  }}
-                  disabled={loadingLists}
-                  onCreate={can('masters', 'create') ? (typed) => setNewTransporter(typed) : undefined}
-                  createNoun="transporter"
-                >
-                  {/* An old receipt's typed name stays the choice until one is picked from the master. */}
-                  <option value="" data-sub={!transporterId && transporter ? 'As typed on this receipt' : undefined}>
-                    {!transporterId && transporter ? transporter : 'Choose…'}
-                  </option>
-                  {/* The one on the receipt, even when switched off in the master since. */}
-                  {transporterId && !transporters.some((t) => t.id === transporterId) && <option value={transporterId}>{transporter || 'Transporter'}</option>}
-                  {transporters.map((t) => (
-                    <option key={t.id} value={t.id} data-sub={t.code || undefined}>
-                      {t.name}
+                <IconBox icon={Truck}>
+                  <SmartSelect
+                    className="form-input pl-9"
+                    value={transporterId}
+                    onChange={(e) => {
+                      const id = e.target.value
+                      setTransporterId(id)
+                      setTransporter(id ? (transporters.find((t) => t.id === id)?.name ?? transporter) : '')
+                    }}
+                    disabled={loadingLists}
+                    onCreate={can('masters', 'create') ? (typed) => setNewTransporter(typed) : undefined}
+                    createNoun="transporter"
+                  >
+                    {/* An old receipt's typed name stays the choice until one is picked from the master. */}
+                    <option value="" data-sub={!transporterId && transporter ? 'As typed on this receipt' : undefined}>
+                      {!transporterId && transporter ? transporter : 'Choose…'}
                     </option>
-                  ))}
-                </SmartSelect>
+                    {/* The one on the receipt, even when switched off in the master since. */}
+                    {transporterId && !transporters.some((t) => t.id === transporterId) && <option value={transporterId}>{transporter || 'Transporter'}</option>}
+                    {transporters.map((t) => (
+                      <option key={t.id} value={t.id} data-sub={t.code || undefined}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                </IconBox>
               </label>
-              <label className="block min-w-0">
+              <label className="block min-w-0 lg:col-span-2">
                 <span className="form-label">Notes</span>
-                <input
-                  className="form-input placeholder:text-muted-foreground/60"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Anything the store should know"
-                />
+                <IconBox icon={MessageSquare}>
+                  <input
+                    className="form-input pl-9 placeholder:text-muted-foreground/60"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Anything the store should know"
+                  />
+                </IconBox>
               </label>
             </div>
           </Section>
 
           {/* Add item is under the last item (owner, 2 Jan 2027), not up here: no scrolling back up for it. */}
-          <Section icon={Boxes} title="3 · Item Details">
+          <Section icon={Boxes} title="Item Details">
             {/* What the rate column means, for the boxes under it to point at. */}
             <span id="cgrn-rate-help" className="sr-only">
               {RATE_HELP}
@@ -1318,22 +1355,22 @@ export function CustomerMaterialDialog({
              * figure column and its heading sit right; the headings are set
              * right inline, which no table rule can override.
              */}
-            <div className="-mx-4 -mt-3 overflow-x-auto">
-              <table className="line-table w-full min-w-[1360px] table-fixed text-sm [&>tbody>tr>td]:px-2 [&>tbody>tr>td]:py-2 [&>thead>tr>th]:px-2 [&_tr>*:first-child]:pl-4 [&_tr>*:last-child]:pr-4">
+            <div className="border-border bg-card overflow-x-auto rounded-lg border" data-item-table>
+              <table className="line-table sheet-table w-full min-w-[1360px] table-fixed text-sm [&>tbody>tr>td]:px-2 [&>tbody>tr>td]:py-2 [&>thead>tr>th]:px-2 [&_tr>*:first-child]:pl-4 [&_tr>*:last-child]:pr-4">
                 <colgroup>
                   <col style={{ width: 48 }} />
                   <col />
                   <col style={{ width: 168 }} />
                   <col style={{ width: 112 }} />
                   <col style={{ width: 112 }} />
-                  <col style={{ width: 96 }} />
-                  <col style={{ width: 120 }} />
-                  <col style={{ width: 180 }} />
-                  <col style={{ width: 164 }} />
+                  <col style={{ width: 88 }} />
+                  <col style={{ width: 112 }} />
+                  <col style={{ width: 168 }} />
+                  <col style={{ width: 152 }} />
                   <col style={{ width: 72 }} />
                 </colgroup>
                 <thead>
-                  <tr>
+                  <tr className="uppercase">
                     <th>#</th>
                     <th>Item</th>
                     <th title={LOT_HELP}>
@@ -1883,23 +1920,6 @@ export function CustomerMaterialDialog({
                       </Fragment>
                     )
                   })}
-                  {/* Add item right under the last item (owner, 2 Jan 2027); Alt+A does the same from anywhere in the window. */}
-                  <tr>
-                    <td />
-                    <td colSpan={9} className="!py-2.5">
-                      <button
-                        type="button"
-                        className="border-border text-muted-foreground hover:border-primary/60 hover:text-primary flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-dashed text-sm font-medium transition-colors"
-                        onClick={() => setEntries((prev) => [...prev, emptyEntry()])}
-                        data-grid-add
-                        aria-keyshortcuts="Alt+A"
-                        title="Add item (Alt+A)"
-                      >
-                        <Plus size={15} /> Add item
-                        <span className="text-muted-foreground/70 ml-1 text-[11px] font-normal">Alt+A</span>
-                      </button>
-                    </td>
-                  </tr>
                 </tbody>
                 {/* The receipt's totals under the table: one figure per unit, never mixed. */}
                 {(() => {
@@ -1949,6 +1969,20 @@ export function CustomerMaterialDialog({
                 })()}
               </table>
             </div>
+            {/* Right under the items, as on the PO (owner, 2 Jan 2027): no scrolling back up for it. */}
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => setEntries((prev) => [...prev, emptyEntry()])}
+                data-grid-add
+                aria-keyshortcuts="Alt+A"
+                title="Add item row (Alt+A)"
+                className="text-primary border-primary/40 hover:bg-primary/10 focus:ring-ring inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors duration-200 focus:outline-none focus:ring-2"
+              >
+                <Plus size={14} /> Add item row
+              </button>
+              <span className="text-muted-foreground text-xs">Alt+A, or ↓ past the last line. ↑ ↓ ← → move between the boxes.</span>
+            </div>
             {notice && (
               <p className="mt-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-600" role="status">
                 {notice}
@@ -1958,7 +1992,7 @@ export function CustomerMaterialDialog({
 
           <Section
             icon={Layers}
-            title="4 · Lot Configuration"
+            title="Lot Configuration"
             actions={
               saved?.lotNo ? (
                 <span className="text-muted-foreground text-xs">
@@ -2009,7 +2043,7 @@ export function CustomerMaterialDialog({
           )}
         </div>
 
-        <div className="border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-5 py-3">
+        <div className="sheet-foot border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-3.5">
           <span className="text-muted-foreground mr-auto hidden text-xs sm:inline">
             {filled.length} {filled.length === 1 ? 'line' : 'lines'} · QC checks it next; stock and stickers are made when it is approved
           </span>

@@ -4,7 +4,7 @@
 // New Job Work In: a customer; BUT-001 in two colours, FAB-026 in one, THR-002 in two (the second left without a
 // quantity), the plain THR-001, and an empty line. Checks: the Lot No. column shows each saved line's lot before
 // saving, in save order, under the receipt's lot shown in Lot Configuration; a line with no quantity shows none;
-// Add item is the table's last row, not in the section heading, and Alt+A adds a line; every package key is shown
+// Add item sits right under the item table, as on the PO, and Alt+A adds a line; every package key is shown
 // (no "given on save"). Then Save draft, and the saved receipt's lots and keys are read back: they must be the ones
 // shown. The draft is then deleted for good (its own row only). Screenshots to E2E_SHOTS.
 //
@@ -60,7 +60,7 @@ const pick = async (box, text) => {
 const colours = async (line, codes) => {
   await dlg.locator('[role="button"][aria-label*=": "]').nth(line).click()
   for (const code of codes) await p.locator('[data-pick-list] [role="option"]').filter({ hasText: code }).first().click()
-  await dlg.getByText('3 · Item Details').click()
+  await dlg.getByText('Item Details', { exact: true }).click()
 }
 const qty = async (no, received, packs) => {
   await dlg.getByRole('textbox', { name: `Challan quantity on line ${no}` }).fill(String(received))
@@ -80,9 +80,26 @@ await colours(0, ['BUT-001/14L-BLK', 'BUT-001/14L-NY'])
 await qty('1.1', 100, 20)
 await qty('1.2', 60, 3)
 
-check('Add item is not in the section heading', (await dlg.locator('section, div').filter({ hasText: /^3 · Item Details/ }).locator('[data-grid-add]').count()) <= 1 && (await addItemButtons().count()) === 1)
-const lastRowHasAdd = await dlg.locator('tbody[data-grid] > tr').last().locator('[data-grid-add]').count()
-check('Add item is the last row of the table, under the last item', lastRowHasAdd === 1)
+// The Purchase Order form's layout (owner, 2 Jan 2027).
+check('one Add item row button', (await addItemButtons().count()) === 1 && /Add item row/.test(await addItemButtons().innerText()))
+const addUnderTable = await addItemButtons().evaluate((b) => {
+  const wrap = document.querySelector('[data-item-table]')
+  return !!wrap && !wrap.contains(b) && !!(wrap.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) && b.getBoundingClientRect().top - wrap.getBoundingClientRect().bottom < 40
+})
+check('Add item row sits right under the item table', addUnderTable)
+check('the item table has the PO’s border and headings', await dlg.locator('[data-item-table] table.sheet-table').count() === 1)
+const titles = await dlg.locator('.form-section-title').allInnerTexts()
+check('section titles as on the PO, without numbers', JSON.stringify(titles.slice(0, 3)) === JSON.stringify(['Receipt Details', 'Item Details', 'Lot Configuration']), JSON.stringify(titles))
+check('Hand over for QC only in the footer', (await dlg.getByRole('button', { name: /Hand over for QC/ }).count()) === 1)
+const details = dlg.locator('[data-receipt-details]')
+const shownGrn = await details.getByLabel('Receipt No').inputValue().catch(() => '')
+const shownLot = await details.getByLabel('Lot No').inputValue().catch(() => '')
+check('Receipt Details shows the Receipt No it would take, read only', /^CGRN-2627-\d+$/.test(shownGrn) && (await details.getByLabel('Receipt No').getAttribute('readonly')) !== null, shownGrn)
+check('Receipt Details says the numbers are allocated when you save', (await details.getByText('Allocated when you save.').count()) >= 1)
+for (const f of ['Customer', 'Against order', 'Customer challan no.', 'Challan date', 'Location', 'Received on', 'Transport', 'Notes']) {
+  // The whole label ("Customer", or "Customer *" when it must be filled in), not one that starts the same.
+  check(`Receipt Details holds ${f}`, (await details.locator('.form-label').filter({ hasText: new RegExp(`^${f.replace(/\./g, '\\.')}\\s*\\*?$`) }).count()) === 1)
+}
 await addItemButtons().click()
 await pick(dlg.getByRole('combobox', { name: 'Item on line 2' }), 'FAB-026')
 await colours(1, ['FAB-026/NY'])
@@ -127,7 +144,6 @@ const want = [`${R}-01`, `${R}-02`, `${R}-03`, `${R}-04`, '', `${R}-05`, '']
 check('Lot No. column: each saved line in order; none for a line with no quantity or no item', JSON.stringify(lots) === JSON.stringify(want), `${JSON.stringify(lots)} want ${JSON.stringify(want)}`)
 const cardLots = await dlg.locator('[data-lot-preview]').allInnerTexts()
 check('each Lot Configuration card shows its lot', cardLots.length === 5 && cardLots[0].includes(`${R}-01`) && cardLots[4].includes(`${R}-05`), JSON.stringify(cardLots))
-const lotSection = dlg.locator('div').filter({ hasText: /^4 · Lot Configuration/ }).first()
 const keys = await dlg.locator('td[title^="JWLOT-"] span.font-mono').allInnerTexts()
 check('every package key is shown before saving', keys.includes(`${R}-01-01`) && keys.includes(`${R}-01-02`) && keys.includes(`${R}-02-03`) && keys.includes(`${R}-03-02`) && keys.includes(`${R}-04-01`), JSON.stringify(keys))
 check('no package says "given on save"', (await dlg.getByText('given on save', { exact: true }).count()) === 0)
@@ -142,11 +158,11 @@ await p.keyboard.press('ArrowDown')
 check('Lot Configuration: ↓ from the tenth box goes on to the eleventh', /^10\|.*line 1\.1$/.test(await rollBox()), await rollBox())
 await p.keyboard.press('ArrowUp')
 check('Lot Configuration: ↑ goes back', /^9\|.*line 1\.1$/.test(await rollBox()), await rollBox())
-void lotSection
 if (SHOTS) {
-  await dlg.getByText('3 · Item Details').scrollIntoViewIfNeeded()
+  await p.screenshot({ path: `${SHOTS}/job-work-in-top.png` })
+  await dlg.getByText('Item Details', { exact: true }).scrollIntoViewIfNeeded()
   await p.screenshot({ path: `${SHOTS}/job-work-in-items.png` })
-  await dlg.getByText('4 · Lot Configuration').scrollIntoViewIfNeeded()
+  await dlg.getByText('Lot Configuration', { exact: true }).scrollIntoViewIfNeeded()
   await p.screenshot({ path: `${SHOTS}/job-work-in-lots.png` })
 }
 const fitsAcross = await dlg.locator('table.line-table').evaluate((t) => t.parentElement.scrollWidth <= t.parentElement.clientWidth + 1)
@@ -170,7 +186,8 @@ const mine = (Array.isArray(list.data) ? list.data : []).filter((r) => r.challan
 const saved = mine.length === 1 ? (await api(`/inventory/customer-grn/${mine[0].id}`)).data : null
 check('the draft was saved', !!saved, JSON.stringify(list).slice(0, 300))
 if (saved) {
-  check('saving gave the receipt lot that was shown', saved.lotNo === R, `${saved.lotNo} shown ${R}`)
+  check('saving gave the receipt lot that was shown', saved.lotNo === R && shownLot === R, `${saved.lotNo} shown ${R} / ${shownLot}`)
+  check('saving gave the Receipt No that was shown', saved.grnNumber === shownGrn, `${saved.grnNumber} shown ${shownGrn}`)
   const savedLots = saved.lines.map((l) => l.lot?.lotNumber).sort()
   check('saving gave each material the lot that was shown', JSON.stringify(savedLots) === JSON.stringify([`${R}-01`, `${R}-02`, `${R}-03`, `${R}-04`, `${R}-05`]), JSON.stringify(savedLots))
   const savedKeys = saved.lines.flatMap((l) => (l.rolls || []).map((r) => r.rollKey)).sort()
