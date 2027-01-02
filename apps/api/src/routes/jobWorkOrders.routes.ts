@@ -33,6 +33,7 @@ import {
 } from '../services/jobWork/order.service'
 import { approveJobWorkOutRequest, staleRequestLines } from '../services/moJobWorkOut.service'
 import { ensureServicePo, sendServicePo } from '../services/jobWork/servicePo.service'
+import { bomWasteItems } from '../services/jobWork/wastage'
 import {
   acceptAsBGrade,
   closeOrder,
@@ -619,11 +620,14 @@ router.get('/:id', requirePermission(MODULE, 'view'), async (req: AuthRequest, r
   })
   // An MO's request: its lines the MO no longer needs and nothing went on, flagged on the page (owner, 2 Jan 2027).
   const staleLineIds = o.moScope && o.moId ? await staleRequestLines(prisma, o.moId, o.id) : []
+  // Its materials whose BOM line carries waste: the page warns where neither the BOM nor the order allows any (Part A).
+  const bomWasteItemIds = o.moId ? [...(await bomWasteItems(prisma, o.moId))] : []
   res.json({
     success: true,
     data: {
       ...(await shaped(o, req)),
       staleLineIds,
+      bomWasteItemIds,
       receipts: receipts.map((r) => ({
         id: r.id,
         returnNumber: r.returnNumber,

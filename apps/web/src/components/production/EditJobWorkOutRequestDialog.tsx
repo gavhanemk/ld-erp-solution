@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { CalendarClock, ClipboardList, Loader2, Lock, Package, Save, Trash2, Undo2 } from 'lucide-react'
+import { CalendarClock, ClipboardList, Loader2, Lock, Package, Save, Shirt, Trash2, Undo2 } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { BASIS_WORDS, rateText, type RateBasis } from '@/components/inventory/jobWorkOrders/orderTypes'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -31,10 +31,13 @@ interface EditLine {
   stale: boolean
 }
 interface EditData {
-  order: { id: string; orderNumber: string; status: string; expectedBy: string | null; rate: number | null; rateBasis: RateBasis; createdById: string }
+  order: { id: string; orderNumber: string; status: string; expectedBy: string | null; rate: number | null; rateBasis: RateBasis; createdById: string; workType: string | null }
   target: { key: string; process: string }
   lines: EditLine[]
+  /** What must come back, by colour and size: asked on this order, and on the MO's other orders for this work (Part A). */
+  pieces: Array<{ moLineId: string; sizeId: string | null; style: string; color: string; size: string | null; qty: number; asked: number; others: number }>
 }
+const pk = (p: { moLineId: string; sizeId: string | null }) => `${p.moLineId}|${p.sizeId ?? ''}`
 
 const fmt = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 
@@ -52,6 +55,9 @@ export function EditJobWorkOutRequestDialog({ moId, orderId, onClose, onSaved }:
   const [rateReason, setRateReason] = useState('')
   const [rateFrom, setRateFrom] = useState(todayIst())
   const mayChangeRate = can('purchase', 'approve')
+  // What must come back from this job worker (Part A): sent only when changed here.
+  const [pieceQty, setPieceQty] = useState<Record<string, string>>({})
+  const [piecesTouched, setPiecesTouched] = useState(false)
 
   const read = useCallback(async () => {
     setLoading(true)
@@ -61,6 +67,8 @@ export function EditJobWorkOutRequestDialog({ moId, orderId, onClose, onSaved }:
       setData(res.data)
       setQty(Object.fromEntries(res.data.lines.filter((l) => !l.stale).map((l) => [l.key, String(l.planned)])))
       setExpectedBy(day(res.data.order.expectedBy))
+      setPieceQty(Object.fromEntries(res.data.pieces.map((x) => [pk(x), String(x.asked)])))
+      setPiecesTouched(false)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not read the request.')
     } finally {
@@ -117,6 +125,7 @@ export function EditJobWorkOutRequestDialog({ moId, orderId, onClose, onSaved }:
         lines: kept.map((r) => ({ key: r.l.key, qty: r.n })),
         ...(expectedBy !== day(data.order.expectedBy) ? { expectedBy: expectedBy || null } : {}),
         ...(rate !== '' ? { rate: Number(rate), rateReason: rateReason.trim(), ...(asksFrom ? { rateFrom } : {}) } : {}),
+        ...(piecesTouched ? { outputs: data.pieces.map((x) => ({ moLineId: x.moLineId, sizeId: x.sizeId, qty: Number(pieceQty[pk(x)] || 0) })).filter((x) => x.qty > 0) } : {}),
       })
       onSaved(res.message)
     } catch (err) {
@@ -194,6 +203,53 @@ export function EditJobWorkOutRequestDialog({ moId, orderId, onClose, onSaved }:
               )}
             </div>
           </Section>
+          {data.pieces.length > 0 && (
+            <Section icon={Shirt} title="What must come back">
+              <div className="-mx-4 -mb-3.5 overflow-x-auto">
+                <table className="data-table w-full" data-jwo-edit-pieces>
+                  <thead>
+                    <tr>
+                      <th>Colour</th>
+                      <th>Size</th>
+                      <th style={{ textAlign: 'right' }}>In the MO</th>
+                      <th style={{ textAlign: 'right' }}>On other orders</th>
+                      <th style={{ textAlign: 'right', width: '10rem' }}>This order</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.pieces.map((x) => {
+                      const n = Number(pieceQty[pk(x)] || 0)
+                      return (
+                        <tr key={pk(x)}>
+                          <td className="text-sm">
+                            {x.color} <span className="text-muted-foreground font-mono text-[11px]">{x.style}</span>
+                          </td>
+                          <td className="text-sm">{x.size ?? '—'}</td>
+                          <td className={num}>{x.qty.toLocaleString('en-IN')}</td>
+                          <td className={num}>{x.others > 0 ? x.others.toLocaleString('en-IN') : <span className="text-muted-foreground">—</span>}</td>
+                          <td>
+                            <StepInput
+                              className={`form-input h-8 text-right text-sm tabular-nums ${n + x.others > x.qty ? 'border-accent' : ''}`}
+                              value={pieceQty[pk(x)] ?? ''}
+                              placeholder="0"
+                              onValueChange={(v) => {
+                                setPieceQty((q) => ({ ...q, [pk(x)]: v }))
+                                setPiecesTouched(true)
+                              }}
+                              aria-label={`${x.color} ${x.size ?? ''} pieces`}
+                            />
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {data.pieces.some((x) => Number(pieceQty[pk(x)] || 0) + x.others > x.qty) && (
+                <p className="warn-text mt-5 text-xs">More than the MO makes across its job work orders. It can still be saved; the save says by how much.</p>
+              )}
+            </Section>
+          )}
           <Section icon={Package} title="Materials on the request">
             <p className="text-muted-foreground mb-3 text-sm">Change what a line asks, or take it off. A line something has gone on cannot ask less than what went.</p>
             <div className="-mx-4 -mb-3.5 overflow-x-auto">

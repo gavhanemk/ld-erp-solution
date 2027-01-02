@@ -38,6 +38,7 @@ import { downloadRows } from '@/lib/export'
 import { Section } from '@/components/purchase/Section'
 import { JobWorkOrderDialog } from '@/components/inventory/jobWorkOrders/JobWorkOrderDialog'
 import { EditJobWorkOutRequestDialog } from '@/components/production/EditJobWorkOutRequestDialog'
+import { JOB_WORK_TYPE_WORDS, MustComeBackSection, WastageCell } from '@/components/inventory/jobWorkOrders/MustComeBack'
 import { AmendOrderDialog, CancelOrderDialog } from '@/components/inventory/jobWorkOrders/OrderDialogs'
 import { CancelInspectionDialog, InspectDialog } from '@/components/inventory/jobWorkOrders/InspectDialog'
 import { ReceiveJobWorkDialog, SendJobWorkDialog } from '@/components/inventory/JobWorkDialogs'
@@ -313,6 +314,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
           {order && (
             <p className="text-muted-foreground mt-1 text-[15px]">
               {order.jobWorker.name} · {order.moScope === 'COMPLETE' ? 'Complete outsource' : (order.process?.name ?? '—')}
+              {order.workType ? ` · ${JOB_WORK_TYPE_WORDS[order.workType]}` : ''}
             </p>
           )}
         </div>
@@ -663,6 +665,9 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                           </>
                         )}
                         <th style={{ textAlign: 'right' }}>Expected back</th>
+                        <th style={{ textAlign: 'right' }} title="Wastage allowed at settle, % of what the pieces use">
+                          Wastage
+                        </th>
                         <th>Note</th>
                       </tr>
                     </thead>
@@ -696,12 +701,15 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                           <td className="whitespace-nowrap text-right text-sm tabular-nums">
                             {qty(l.expectedOutputQty)} {l.outputItem.uom?.symbol}
                           </td>
+                          <td>
+                            <WastageCell order={order} line={l} bomWaste={(order.bomWasteItemIds ?? []).includes(l.inputItem.id)} onChanged={(msg) => (setMessage(msg), void load())} />
+                          </td>
                           <td className="text-muted-foreground text-xs">{l.notes || '—'}</td>
                         </tr>
                       ))}
                       {shownLines.length === 0 && (
                         <tr>
-                          <td colSpan={order.mode === 'CONVERTS' ? 10 : 8} className="text-muted-foreground py-6 text-center text-sm">
+                          <td colSpan={order.mode === 'CONVERTS' ? 11 : 9} className="text-muted-foreground py-6 text-center text-sm">
                             {pendingOnly ? 'Nothing is still to send.' : 'No item matches that search.'}
                           </td>
                         </tr>
@@ -710,6 +718,8 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                   </table>
                 </div>
               </section>
+
+              <MustComeBackSection order={order} />
 
               <section className="border-border bg-card flex flex-wrap items-center gap-4 rounded-2xl border px-4 py-3.5">
                 <span className="bg-primary/10 text-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">

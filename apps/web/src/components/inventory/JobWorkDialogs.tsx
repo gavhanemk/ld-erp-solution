@@ -34,6 +34,7 @@ import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/prev
 import { JobWorkChallanDocument, type JobWorkChallanPrint } from '@/components/print/docs/JobWorkChallanDocument'
 import { JobWorkReceiveDocument, type JobWorkReceivePrint } from '@/components/print/docs/JobWorkReceiveDocument'
 import { MoMaterialWarning, useMoMaterialOut } from './MoMaterialWarning'
+import { JobWorkOrderDialog } from './jobWorkOrders/JobWorkOrderDialog'
 import { NoScanWhy, noWhy, whyOf, whyProblem, type Why } from './NoScanWhy'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 
@@ -496,6 +497,8 @@ export function SendJobWorkDialog({
   const [sending, setSending] = useState<Sending | null>(null)
   const [sendingTick, setSendingTick] = useState(0)
   const [makingStore, setMakingStore] = useState(false)
+  // No challan without a confirmed order (owner, 2 Jan 2027): one picked, or made here with its type and what must come back.
+  const [makingOrder, setMakingOrder] = useState(false)
   // The challan number the send will take, shown before saving (owner, 15 Dec 2026). A preview:
   // the number is still given on save, so a challan saved in between takes it and this one the next.
   const [nextChallan, setNextChallan] = useState('')
@@ -1050,7 +1053,8 @@ export function SendJobWorkDialog({
   const problem = (): string | null => {
     if (!jobWorkerId) return 'Pick the job worker.'
     if (!sending) return `Still loading ${workerName}'s orders and store. Try again in a moment.`
-    if (!order && !quick) return 'Pick the job work order, or leave it as a new order made with this challan.'
+    if (!order && !quick) return 'Pick the job work order this goes on.'
+    if (quick && !moMode && !(sendMoId && moNeedState === 'loading')) return 'It goes on a confirmed job work order: pick it, or make one with New order (its type and what must come back).'
     if (quick) {
       if (sendMoId && moNeedState === 'loading') return 'Reading what the MO still has to send. Try again in a moment.'
       if (forKind === 'SO' && soId && soMos.length > 1 && !soMoId) return 'Pick which of its MOs it is for.'
@@ -1465,6 +1469,18 @@ export function SendJobWorkDialog({
           }}
         />
       )}
+      {makingOrder && (
+        <JobWorkOrderDialog
+          startWorkerId={jobWorkerId}
+          onClose={() => setMakingOrder(false)}
+          onSaved={(o, msg) => {
+            setMakingOrder(false)
+            setSendingTick((n) => n + 1)
+            if (o.status === 'RELEASED') setOrderPick(o.id)
+            else setError(`${msg} It can be sent on once it is released.`)
+          }}
+        />
+      )}
       <Section icon={Factory} title="Order and job worker">
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-5">
           <label className="block min-w-0">
@@ -1528,9 +1544,35 @@ export function SendJobWorkDialog({
               </>
             ) : (
               <>
-                <span className={shownCls}>{order ? order.orderNumber : !sending ? (jobWorkerId ? 'Loading...' : 'Pick the job worker first') : 'New order, made with this challan'}</span>
+                <div className="flex gap-2">
+                  <SmartSelect
+                    className="form-input min-w-0 flex-1"
+                    value={order ? order.id : ''}
+                    onChange={(e) => setOrderPick(e.target.value || QUICK)}
+                    disabled={!sending}
+                    aria-label="Job work order"
+                    data-jw-order-pick
+                  >
+                    <option value="">{!sending ? (jobWorkerId ? 'Loading...' : 'Pick the job worker first') : (sending.orders.length ? 'Pick the order' : 'None open')}</option>
+                    {(sending?.orders ?? []).map((o) => (
+                      <option key={o.id} value={o.id} data-sub={[o.process?.name, o.mo?.moNumber].filter(Boolean).join(' · ')}>
+                        {o.orderNumber}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                  <button
+                    type="button"
+                    className="btn-secondary h-10 shrink-0 px-3 text-xs"
+                    onClick={() => setMakingOrder(true)}
+                    disabled={!jobWorkerId}
+                    title="Make and confirm the job work order: its type and what must come back"
+                    data-jw-new-order
+                  >
+                    <Plus size={13} /> New order
+                  </button>
+                </div>
                 <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
-                  {order ? `Opened from the Orders tab, for ${workerName}.` : 'A new one is made automatically every time you send.'}
+                  {order ? `Confirmed, for ${workerName}: the challan goes on it.` : 'No challan without a confirmed order. For an MO, pick it under Purpose.'}
                 </span>
               </>
             )}
@@ -1744,20 +1786,7 @@ export function SendJobWorkDialog({
       <Section
         icon={Boxes}
         title="Items"
-        actions={
-          quick && !moMode ? (
-            <button
-              type="button"
-              className="btn-secondary h-8 text-xs"
-              onClick={() => setLines((prev) => [...prev, emptyOut()])}
-              data-grid-add
-              aria-keyshortcuts="Alt+A"
-              title="Add item (Alt+A)"
-            >
-              <Plus size={14} /> Add item
-            </button>
-          ) : undefined
-        }
+        actions={undefined}
       >
         {order ? (
           // One row per order line: what it still has to send, and how much goes now.
@@ -1920,158 +1949,18 @@ export function SendJobWorkDialog({
             </table>
           </div>
         ) : quick ? (
-          <div className="-mx-4 -mb-3.5 -mt-3 overflow-x-auto">
-            <table className="data-table w-full [&>tbody>tr>td]:px-3 [&>thead>tr>th]:px-3">
-              <thead>
-                <tr>
-                  <th style={{ width: 36 }}>#</th>
-                  <th>Category · Sub-category · Item</th>
-                  <th>Whose stock</th>
-                  <th style={{ textAlign: 'right' }}>{fromName ? `In ${fromName}` : 'In the store'}</th>
-                  <th style={{ textAlign: 'right' }}>Quantity to send</th>
-                  <th style={{ textAlign: 'right' }}>Material unit value</th>
-                  <th style={{ width: 80 }} />
-                </tr>
-              </thead>
-              <tbody data-grid>
-                {lines.map((line, i) => {
-                  const item = items.find((x) => x.id === line.itemId)
-                  const uom = item?.uom?.symbol ?? ''
-                  const subs = line.categoryId ? subCategoriesOf(line.categoryId) : []
-                  const choices = itemsFor(line)
-                  const have = line.itemId && fromWarehouseId ? onHand(line) : null
-                  const owners = held.filter((h) => h.itemId === line.itemId)
-                  return (
-                    <Fragment key={i}>
-                      <tr data-grid-row className="align-top">
-                        <td className="text-muted-foreground pt-4 text-xs tabular-nums">{i + 1}</td>
-                        {/* Category and sub-category narrow the item list, as on the other forms. */}
-                        <td className="min-w-[320px]">
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <SmartSelect
-                              className="form-input h-9"
-                              value={line.categoryId}
-                              onChange={(e) => {
-                                const categoryId = e.target.value
-                                const keep = item && (!categoryId || placeOf(item).main === categoryId)
-                                setLine(i, { categoryId, subCategoryId: '', itemId: keep ? line.itemId : '' })
-                              }}
-                              disabled={loadingLists}
-                              aria-label={`Category on line ${i + 1}`}
-                            >
-                              <option value="">All categories</option>
-                              {mainCategories.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                  {c.name}
-                                </option>
-                              ))}
-                            </SmartSelect>
-                            <SmartSelect
-                              className="form-input h-9"
-                              value={line.subCategoryId}
-                              onChange={(e) => {
-                                const subCategoryId = e.target.value
-                                const keep = item && (!subCategoryId || placeOf(item).sub === subCategoryId)
-                                setLine(i, { subCategoryId, itemId: keep ? line.itemId : '' })
-                              }}
-                              disabled={!line.categoryId || subs.length === 0}
-                              aria-label={`Sub-category on line ${i + 1}`}
-                            >
-                              <option value="">{!line.categoryId ? 'Sub-category' : subs.length ? 'All sub-categories' : 'No sub-categories'}</option>
-                              {subs.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                  {c.name}
-                                </option>
-                              ))}
-                            </SmartSelect>
-                          </div>
-                          <SmartSelect
-                            className="form-input mt-1.5 h-9"
-                            value={line.itemId}
-                            onChange={(e) => {
-                              const picked = items.find((x) => x.id === e.target.value)
-                              // Picking an item fills in its category and sub-category.
-                              const place = picked ? placeOf(picked) : null
-                              const offered = held.filter((h) => h.itemId === e.target.value)
-                              setLine(i, {
-                                itemId: e.target.value,
-                                rolls: [],
-                                whose: offered.length === 1 ? heldKey(offered[0]) : OURS,
-                                ...(place ? { categoryId: place.main, subCategoryId: place.sub } : {}),
-                              })
-                            }}
-                            disabled={loadingLists}
-                            aria-label={`Item on line ${i + 1}`}
-                          >
-                            <option value="">Choose an item… ({choices.length})</option>
-                            {choices.map((it) => (
-                              <option key={it.id} value={it.id} data-sub={itemShade(it) || undefined}>
-                                {it.code ? `${it.code} · ` : ''}
-                                {it.name}
-                              </option>
-                            ))}
-                          </SmartSelect>
-                        </td>
-                        <td className="min-w-[200px] pt-1.5">
-                          <SmartSelect
-                            className="form-input h-9"
-                            value={line.whose}
-                            onChange={(e) => setLine(i, { whose: e.target.value, rolls: [] })}
-                            disabled={!line.itemId}
-                            aria-label={`Whose stock on line ${i + 1}`}
-                          >
-                            {!owners.some((h) => heldKey(h) === OURS) && <option value={OURS}>Ours</option>}
-                            {owners.map((h) => (
-                              <option key={heldKey(h)} value={heldKey(h)}>
-                                {h.ownership === 'CUSTOMER_OWNED' ? `${h.ownerName ?? 'Customer'}'s` : 'Ours'}
-                                {h.sizeCode ? ` · size ${h.sizeCode}` : ''}
-                              </option>
-                            ))}
-                          </SmartSelect>
-                        </td>
-                        <td className="whitespace-nowrap pt-4 text-right text-sm tabular-nums">
-                          {have === null ? (
-                            <span className="text-muted-foreground">{line.itemId ? 'pick the store' : '—'}</span>
-                          ) : (
-                            <span className={have > 0 ? 'text-foreground' : 'text-red-500'}>
-                              {fmt(have)} {uom}
-                            </span>
-                          )}
-                        </td>
-                        <td className="min-w-[130px]">{qtyCell(line, i, uom, `Quantity on line ${i + 1}`)}</td>
-                        <td className="min-w-[150px]">{valueCell(line, i)}</td>
-                        <td className="pt-1.5 text-right">
-                          <div className="flex items-center justify-end">
-                            <button
-                              type="button"
-                              className="btn-ghost text-muted-foreground p-1.5 hover:text-red-400"
-                              onClick={() => setLines((prev) => (prev.length === 1 ? [emptyOut()] : prev.filter((_, x) => x !== i)))}
-                              aria-label={`Remove line ${i + 1}`}
-                              aria-keyshortcuts="Alt+Delete"
-                              data-grid-remove
-                            >
-                              <Trash2 size={15} />
-                            </button>
-                            <button
-                              type="button"
-                              className="btn-ghost text-muted-foreground p-1.5 hover:text-primary"
-                              onClick={() => copyLine(i)}
-                              aria-label={`Copy row ${i + 1}`}
-                              title="Copy this line (Alt+C)"
-                              aria-keyshortcuts="Alt+C"
-                              data-grid-copy
-                            >
-                              <Copy size={15} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                      {rollRow(line, i, uom, 6)}
-                    </Fragment>
-                  )
-                })}
-              </tbody>
-            </table>
+          // Nothing goes out without a confirmed order (owner, 2 Jan 2027): pick it above, or make it here.
+          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/40 bg-amber-500/5 px-3 py-3 text-sm" data-jw-order-first>
+            <span className="text-foreground min-w-0 flex-1">
+              {sendMoId && moNeedState === 'loading'
+                ? 'Reading the MO…'
+                : moNeedState === 'none'
+                  ? 'Nothing of this MO is set to go to a job worker. Make its job work order first (its type and what must come back), then send on it.'
+                  : 'Pick the confirmed job work order this goes on, or make one: its type and what must come back first, then its items list here.'}
+            </span>
+            <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => setMakingOrder(true)} disabled={!jobWorkerId}>
+              <Plus size={13} /> New order
+            </button>
           </div>
         ) : (
           <p className="text-muted-foreground text-sm">

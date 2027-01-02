@@ -33,6 +33,28 @@ export interface OrderLine {
   notes: string | null
   /** On the Orders list: R17's figures, the same as every report's (null when nothing went out). */
   figures?: OrderFigures | null
+  /** Wastage allowed at settle, % of what the pieces used (Part A), and its last change. */
+  allowedWastagePct?: number
+  lastWastageChange?: { oldPct: number; newPct: number; reason: string; at: string; by: string } | null
+}
+
+/** What kind of job work an order is (Part A, 2 Jan 2027). */
+export type JobWorkType = 'COMPLETE_GARMENT' | 'CUTTING' | 'STITCHING' | 'PIECE_PROCESS' | 'FABRIC_PROCESS'
+
+/** One row of what must come back: an MO line's colour and size, or an item; a fabric process's roll and rolls; its bundles. */
+export interface OrderOutput {
+  id: string
+  lineNo: number
+  qty: number
+  color: string | null
+  style: { code: string; name: string } | null
+  item: OrderItem | null
+  size: { id: string; code: string } | null
+  moLineId: string | null
+  roll: { id: string; code: string } | null
+  rolls: number | null
+  bundles: Array<{ id: string; code: string; pieces: number }>
+  notes: string | null
 }
 
 /** What went out, came back, was lost in process or lost, and is still out — in the line's unit (R17). */
@@ -96,6 +118,11 @@ export interface JobWorkOrder {
   receipts?: OrderReceipt[]
   /** On an MO request's page: its lines the MO no longer needs and nothing went on (owner, 2 Jan 2027). */
   staleLineIds?: string[]
+  /** What kind of job work it is, and what must come back (Part A); null and empty on an order from before. */
+  workType?: JobWorkType | null
+  outputs?: OrderOutput[]
+  /** On the order page: its materials whose BOM line carries its own waste. */
+  bomWasteItemIds?: string[]
 }
 
 export interface OrderChallan {

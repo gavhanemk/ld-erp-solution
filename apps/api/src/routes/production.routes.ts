@@ -36,6 +36,8 @@ import {
   jobWorkOutSent,
   jobWorkOutRequestState,
   moSendNeed,
+  piecesOnOrders,
+  workTypeFor,
   dropStaleRequestLinesOfMo,
   type JobWorkOutTarget,
   readJobWorkOutRequest,
@@ -983,6 +985,9 @@ router.get('/orders/:id/job-work-out', requireAnyPermission([[MODULE, 'view'], [
       target: plan.target ? { ...plan.target, rate: seesCosts ? plan.target.rate : null } : null,
       lines: plan.view?.lines ?? [],
       fulfil: plan.view?.data ?? null,
+      // What must come back, by colour and size, and what the MO's orders for this work ask already (Part A).
+      pieces: plan.target ? await piecesOnOrders(prisma, req.params.id, plan.target) : [],
+      workType: plan.target ? await workTypeFor(prisma, plan.target) : null,
       jobWorkers,
       maySend: userCan(req.user, 'inventory', 'create'),
     },

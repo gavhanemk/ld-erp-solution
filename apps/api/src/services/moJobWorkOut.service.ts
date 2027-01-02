@@ -812,6 +812,12 @@ async function piecesAsked(db: Db, moId: string, target: JobWorkOutTarget, excep
   return by
 }
 
+/** The MO's pieces by colour and size, with what its job work orders for this work ask of each (the request window). */
+export async function piecesOnOrders(db: Db, moId: string, target: JobWorkOutTarget) {
+  const [all, asked] = await Promise.all([moPieces(db, moId), piecesAsked(db, moId, target)])
+  return all.map((p) => ({ ...p, onOrders: asked.get(pieceKey(p.moLineId, p.sizeId)) ?? 0 }))
+}
+
 /** What a new order for this work takes by default: the MO's pieces no other order for it asks for. */
 async function remainingPieces(db: Db, moId: string, target: JobWorkOutTarget, exceptOrderId?: string) {
   const [all, asked] = await Promise.all([moPieces(db, moId), piecesAsked(db, moId, target, exceptOrderId)])

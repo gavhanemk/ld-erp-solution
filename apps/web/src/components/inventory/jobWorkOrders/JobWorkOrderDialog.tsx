@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ClipboardList, Loader2, Plus, Trash2 } from 'lucide-react'
+import { ClipboardList, Loader2, Plus, Shirt, Trash2 } from 'lucide-react'
 import { api, apiErrorMessage } from '@/lib/api'
 import { everyItem } from '@/lib/items'
 import { newRequestId } from '@/lib/utils'
@@ -9,7 +9,8 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { Section } from '@/components/purchase/Section'
-import { itemLabel, qty, rateText, type JobWorkMode, type JobWorkOrder, type RateBasis } from './orderTypes'
+import { itemLabel, qty, rateText, type JobWorkMode, type JobWorkOrder, type JobWorkType, type RateBasis } from './orderTypes'
+import { JOB_WORK_TYPE_HINTS, JOB_WORK_TYPE_WORDS } from './MustComeBack'
 import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
 import { JobWorkOrderDocument, type JobWorkOrderPrint } from '@/components/print/docs/JobWorkOrderDocument'
 
@@ -63,13 +64,21 @@ const newLine = (ownership: Line['ownership'] = 'OWNED'): Line => ({
 
 const day = (d: string | null | undefined) => (d ? d.slice(0, 10) : '')
 
+/** One row of what must come back (Part A, 2 Jan 2027): the item, its colour and size, how many; a fabric process's rolls. */
+type OutRow = { key: string; itemId: string; color: string; sizeId: string; qty: string; rolls: string }
+const newOut = (): OutRow => ({ key: Math.random().toString(36).slice(2), itemId: '', color: '', sizeId: '', qty: '', rolls: '' })
+type SizeOption = { id: string; code: string; sizeGroup?: { name: string } | null }
+
 export function JobWorkOrderDialog({
   order,
+  startWorkerId,
   onClose,
   onSaved,
 }: {
   /** A draft to change; left out for a new order. */
   order?: JobWorkOrder
+  /** A new order from Send out: its job worker picked already. */
+  startWorkerId?: string
   onClose: () => void
   onSaved: (order: JobWorkOrder, message: string) => void
 }) {
@@ -81,7 +90,15 @@ export function JobWorkOrderDialog({
   const [sos, setSos] = useState<SoOption[]>([])
   const [loading, setLoading] = useState(true)
 
-  const [jobWorkerId, setJobWorkerId] = useState(order?.jobWorker.id ?? '')
+  const [jobWorkerId, setJobWorkerId] = useState(order?.jobWorker.id ?? startWorkerId ?? '')
+  // What kind of job work, and what must come back (Part A): both needed before the order is confirmed.
+  const [workType, setWorkType] = useState<JobWorkType | ''>(order?.workType ?? '')
+  const [outRows, setOutRows] = useState<OutRow[]>(
+    order?.outputs?.length
+      ? order.outputs.map((x) => ({ key: x.id, itemId: x.item?.id ?? '', color: x.color ?? '', sizeId: x.size?.id ?? '', qty: String(x.qty), rolls: x.rolls != null ? String(x.rolls) : '' }))
+      : [newOut()],
+  )
+  const [sizes, setSizes] = useState<SizeOption[]>([])
   const [operationId, setOperationId] = useState(order?.process?.id ?? '')
   const [forKind, setForKind] = useState<'STOCK' | 'MO' | 'SO'>(order?.mo ? 'MO' : order?.so ? 'SO' : 'STOCK')
   const [moId, setMoId] = useState(order?.mo?.id ?? '')
@@ -124,7 +141,8 @@ export function JobWorkOrderDialog({
       everyItem<ItemRow>({ active: true }).catch(() => [] as ItemRow[]),
       api.get<{ data: MoOption[] }>('/production/orders?open=1&limit=200').catch(() => ({ data: [] as MoOption[] })),
       api.get<{ data: SoOption[] }>('/sales/orders/options?open=1').catch(() => ({ data: [] as SoOption[] })),
-    ]).then(async ([s, p, i, m, o]) => {
+      api.get<{ data: SizeOption[] }>('/masters/sizes?limit=500&sort=sequence&order=asc').catch(() => ({ data: [] as SizeOption[] })),
+    ]).then(async ([s, p, i, m, o, z]) => {
       // The draft's own MO or sales order, read by its id when it is not on the lists' first page:
       // without it "whose" is lost and the save would turn the customer's material into ours.
       const moOwn = order?.mo?.id && !m.data.some((x) => x.id === order.mo!.id)
@@ -143,6 +161,7 @@ export function JobWorkOrderDialog({
       // A finished or closed order takes no more work.
       setMos(m.data.filter((x) => !['COMPLETED', 'CLOSED'].includes(x.status) || x.id === order?.mo?.id))
       setSos(o.data)
+      setSizes(z.data)
       setLoading(false)
     })
     return () => {
@@ -210,9 +229,27 @@ export function JobWorkOrderDialog({
 
   const setLine = (key: string, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)))
 
-  const check = () => {
+  const fabricProcess = workType === 'FABRIC_PROCESS'
+  const outsFilled = outRows.filter((r) => r.itemId || r.qty)
+  const setOut = (key: string, patch: Partial<OutRow>) => setOutRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)))
+  /** What comes back, from what goes out: the same items and quantities (a piece or fabric process). */
+  const outsFromLines = () =>
+    setOutRows(
+      lines
+        .filter((l) => l.inputItemId && Number(l.plannedQty) > 0)
+        .map((l) => ({ ...newOut(), itemId: converts && l.outputItemId ? l.outputItemId : l.inputItemId, qty: String(converts && Number(l.yieldPerInput) > 0 ? Math.round(Number(l.plannedQty) * Number(l.yieldPerInput) * 1000) / 1000 : l.plannedQty) })),
+    )
+
+  const check = (release = false) => {
     const gaps: string[] = []
     if (!jobWorkerId) gaps.push('the job worker')
+    // Confirmed only with its type and what must come back (owner, 2 Jan 2027); a draft may wait for them.
+    if (release && !workType) gaps.push('the job work type')
+    outsFilled.forEach((r, i) => {
+      if (!r.itemId) gaps.push(`what must come back, row ${i + 1}: the item`)
+      if (!(Number(r.qty) > 0)) gaps.push(`what must come back, row ${i + 1}: how many`)
+    })
+    if (release && !outsFilled.length) gaps.push('what must come back')
     if (!operationId) gaps.push('the process')
     if (forKind === 'MO' && !moId) gaps.push('the manufacturing order it is for')
     if (forKind === 'SO' && !soId) gaps.push('the sales order it is for')
@@ -234,6 +271,10 @@ export function JobWorkOrderDialog({
       soId: forKind === 'SO' ? soId : null,
       expectedBy: expectedBy || null,
       notes: notes.trim() || null,
+      workType: workType || null,
+      outputs: outsFilled
+        .filter((r) => r.itemId && Number(r.qty) > 0)
+        .map((r) => ({ itemId: r.itemId, color: r.color.trim() || null, sizeId: r.sizeId || null, qty: Number(r.qty), rolls: fabricProcess && Number(r.rolls) > 0 ? Math.round(Number(r.rolls)) : null })),
       ...(lossTouched && lossNorm !== '' ? { lossNormPct: Number(lossNorm) } : {}),
       ...(inspectTouched ? { inspectionRequired: inspect } : {}),
       lines: lines
@@ -258,7 +299,7 @@ export function JobWorkOrderDialog({
   const attempt = async (release: boolean) => {
     if (!editing) return void save(release)
     if (saving || drawing) return
-    const gaps = check()
+    const gaps = check(release)
     setMissing(gaps)
     if (gaps.length) {
       setTimeout(() => missingRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 0)
@@ -279,7 +320,7 @@ export function JobWorkOrderDialog({
 
   /** `previewed`: exactly what the preview showed. */
   const save = async (release: boolean, previewed?: ReturnType<typeof bodyOf>) => {
-    const gaps = previewed ? [] : check()
+    const gaps = previewed ? [] : check(release)
     setMissing(gaps)
     if (gaps.length) {
       setTimeout(() => missingRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 0)
@@ -389,6 +430,17 @@ export function JobWorkOrderDialog({
               <label className="space-y-1">
                 <span className="form-label">Due back</span>
                 <input type="date" className="form-input" value={expectedBy} onChange={(e) => setExpectedBy(e.target.value)} />
+              </label>
+              <label className="space-y-1 md:col-span-2">
+                <span className="form-label">Job work type *</span>
+                <SmartSelect className="form-input" value={workType} onChange={(e) => setWorkType(e.target.value as JobWorkType | '')} aria-label="Job work type" data-jwo-form-type>
+                  <option value="">Pick what kind of job work it is</option>
+                  {(Object.keys(JOB_WORK_TYPE_WORDS) as JobWorkType[]).map((t) => (
+                    <option key={t} value={t} data-sub={JOB_WORK_TYPE_HINTS[t]}>
+                      {JOB_WORK_TYPE_WORDS[t]}
+                    </option>
+                  ))}
+                </SmartSelect>
               </label>
               {forKind === 'MO' && (
                 <label className="space-y-1 md:col-span-2">
@@ -561,6 +613,83 @@ export function JobWorkOrderDialog({
                       </tr>
                     )
                   })}
+                </tbody>
+              </table>
+            </div>
+          </Section>
+
+          <Section
+            icon={Shirt}
+            title="What must come back *"
+            actions={
+              <span className="flex items-center gap-2">
+                <button type="button" className="btn-ghost text-sm" onClick={outsFromLines} title="The same items and quantities as what goes out" data-jwo-form-outs-copy>
+                  Same as what goes out
+                </button>
+                <button type="button" className="btn-ghost text-sm" onClick={() => setOutRows((rs) => [...rs, newOut()])}>
+                  <Plus size={14} /> Add row
+                </button>
+              </span>
+            }
+          >
+            <p className="text-muted-foreground mb-3 text-sm">
+              {workType ? JOB_WORK_TYPE_HINTS[workType] : 'Pick the job work type above'}. Needed before the order is confirmed: received against it later.
+            </p>
+            <div className="overflow-x-auto">
+              <table className="data-table" data-jwo-form-outs>
+                <thead>
+                  <tr>
+                    <th style={{ width: 28 }}>#</th>
+                    <th>{fabricProcess ? 'Processed fabric *' : 'Item *'}</th>
+                    <th>Colour</th>
+                    {!fabricProcess && <th>Size</th>}
+                    <th style={{ textAlign: 'right' }}>{fabricProcess ? 'Metres *' : 'How many *'}</th>
+                    {fabricProcess && <th style={{ textAlign: 'right' }}>Rolls</th>}
+                    <th style={{ width: 36 }} />
+                  </tr>
+                </thead>
+                <tbody>
+                  {outRows.map((r, i) => (
+                    <tr key={r.key} data-jwo-form-out={i + 1}>
+                      <td className="text-muted-foreground text-xs">{i + 1}</td>
+                      <td className="min-w-[220px]">
+                        <SmartSelect className="form-input" value={r.itemId} onChange={(e) => setOut(r.key, { itemId: e.target.value })} aria-label={`What must come back, row ${i + 1}`}>
+                          {itemOptions}
+                        </SmartSelect>
+                      </td>
+                      <td className="min-w-[120px]">
+                        <input className="form-input" value={r.color} maxLength={60} placeholder="Optional" onChange={(e) => setOut(r.key, { color: e.target.value })} />
+                      </td>
+                      {!fabricProcess && (
+                        <td className="min-w-[110px]">
+                          <SmartSelect className="form-input" value={r.sizeId} onChange={(e) => setOut(r.key, { sizeId: e.target.value })} aria-label={`Size, row ${i + 1}`}>
+                            <option value="">No size</option>
+                            {sizes.map((z) => (
+                              <option key={z.id} value={z.id} data-sub={z.sizeGroup?.name ?? undefined}>
+                                {z.code}
+                              </option>
+                            ))}
+                          </SmartSelect>
+                        </td>
+                      )}
+                      <td className="min-w-[130px]">
+                        <div className="flex items-center gap-1.5">
+                          <StepInput decimals={fabricProcess} className="form-input text-right" value={r.qty} onValueChange={(v) => setOut(r.key, { qty: v })} aria-label={`How many, row ${i + 1}`} />
+                          <span className="text-muted-foreground w-8 text-xs">{unitOf(r.itemId)}</span>
+                        </div>
+                      </td>
+                      {fabricProcess && (
+                        <td className="min-w-[90px]">
+                          <StepInput className="form-input text-right" value={r.rolls} onValueChange={(v) => setOut(r.key, { rolls: v })} aria-label={`Rolls, row ${i + 1}`} />
+                        </td>
+                      )}
+                      <td>
+                        <button type="button" className="btn-ghost p-1" aria-label={`Remove row ${i + 1}`} onClick={() => setOutRows((rs) => (rs.length > 1 ? rs.filter((x) => x.key !== r.key) : [newOut()]))}>
+                          <Trash2 size={14} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

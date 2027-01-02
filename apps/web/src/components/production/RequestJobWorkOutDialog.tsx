@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { AlertTriangle, ChevronRight, ClipboardList, Factory, Loader2, Package, Send } from 'lucide-react'
+import { AlertTriangle, ChevronRight, ClipboardList, Factory, Loader2, Package, Send, Shirt } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { formatRupees, newRequestId } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -37,7 +37,21 @@ interface OutData {
   target: Target | null
   lines: OutLine[]
   jobWorkers: Array<{ id: string; name: string }>
+  /** What must come back, by colour and size, and what the MO's orders for this work ask already (Part A). */
+  pieces?: Piece[]
+  workType?: string | null
 }
+/** One colour and size of the MO: its pieces, and how many its job work orders for this work ask already. */
+interface Piece {
+  moLineId: string
+  sizeId: string | null
+  style: string
+  color: string
+  size: string | null
+  qty: number
+  onOrders: number
+}
+const pk = (p: { moLineId: string; sizeId: string | null }) => `${p.moLineId}|${p.sizeId ?? ''}`
 
 const fmt = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 const r3 = (v: number) => Math.round(v * 1000) / 1000
@@ -62,6 +76,11 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
   // The materials picked to send now, and how much of each (a material's key → its quantity, as typed).
   const [picked, setPicked] = useState<Record<string, string>>({})
   const [tried, setTried] = useState(false)
+  // What must come back from this job worker, by colour and size (Part A, 2 Jan 2027): by default what no other job
+  // worker's order for this work has. The materials follow the pieces until they are changed by hand.
+  const [pieceQty, setPieceQty] = useState<Record<string, string>>({})
+  const [piecesTouched, setPiecesTouched] = useState(false)
+  const [materialsTouched, setMaterialsTouched] = useState(false)
   const requestId = useRef(newRequestId())
 
   const read = useCallback(
@@ -76,6 +95,9 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
         const start: Record<string, string> = {}
         for (const l of res.data.lines) if (askOf(l) > 0) start[l.id] = String(askOf(l))
         setPicked(start)
+        setPieceQty(Object.fromEntries((res.data.pieces ?? []).map((p) => [pk(p), String(Math.max(0, p.qty - p.onOrders))])))
+        setPiecesTouched(false)
+        setMaterialsTouched(false)
         setTried(false)
       } catch (err) {
         setError(err instanceof ApiError ? err.message : 'Could not read what goes out for this order.')
@@ -108,8 +130,29 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
   const allOn = open.length > 0 && open.every((r) => r.on)
   const someOn = chosen.length > 0 && !allOn
   const bad = chosen.find((r) => r.over || r.empty)
+  const pieces = data?.pieces ?? []
+  const showPieces = pieces.length > 0 && data?.workType !== 'FABRIC_PROCESS'
+  const piecesNow = pieces.map((p) => ({ p, n: Number(pieceQty[pk(p)] || 0), left: Math.max(0, p.qty - p.onOrders) }))
+  const piecesTotal = piecesNow.reduce((t, x) => t + x.n, 0)
+  const leftTotal = piecesNow.reduce((t, x) => t + x.left, 0)
+  const moTotal = piecesNow.reduce((t, x) => t + x.p.qty, 0)
+  const onOthers = piecesNow.reduce((t, x) => t + x.p.onOrders, 0)
+  // More than the MO makes across its orders: said, not refused (owner, 2 Jan 2027).
+  const overPieces = piecesNow.filter((x) => x.n + x.p.onOrders > x.p.qty)
+  /** Pieces typed: the materials not changed by hand follow, in the same share of what is left to request. */
+  const setPiece = (key: string, v: string) => {
+    const next = { ...pieceQty, [key]: v }
+    setPieceQty(next)
+    setPiecesTouched(true)
+    if (materialsTouched || leftTotal <= 0) return
+    const total = pieces.reduce((t, p) => t + Number(next[pk(p)] || 0), 0)
+    const share = Math.min(1, total / leftTotal)
+    setPicked(Object.fromEntries(open.map((r) => [r.l.id, String(Math.round(r.ask * share * 1000) / 1000)]).filter(([, q]) => Number(q) > 0)))
+  }
   const blockedWhy =
-    mo?.status === 'DRAFT'
+    showPieces && piecesTotal <= 0
+      ? 'Type how many pieces this job worker makes, under What must come back.'
+      : mo?.status === 'DRAFT'
       ? `Release ${mo.moNumber} first: nothing goes out for a draft order.`
       : !jobWorkerId
         ? 'Pick the job worker it goes to.'
@@ -125,14 +168,19 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
                 ? `${bad.l.item.name.trim()}: type how much goes, or untick it.`
                 : ''
 
-  const toggle = (id: string, ask: number) =>
+  const toggle = (id: string, ask: number) => {
+    setMaterialsTouched(true)
     setPicked((p) => {
       const next = { ...p }
       if (next[id] !== undefined) delete next[id]
       else next[id] = String(ask)
       return next
     })
-  const toggleAll = () => setPicked(allOn ? {} : Object.fromEntries(open.map((r) => [r.l.id, picked[r.l.id] ?? String(r.ask)])))
+  }
+  const toggleAll = () => {
+    setMaterialsTouched(true)
+    setPicked(allOn ? {} : Object.fromEntries(open.map((r) => [r.l.id, picked[r.l.id] ?? String(r.ask)])))
+  }
 
   const request = async () => {
     if (busy || !target) return
@@ -148,6 +196,8 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
         jobWorkerId,
         notes: notes.trim() || null,
         lines: chosen.map((r) => ({ key: r.l.id, qty: r.qty })),
+        // Left out unchanged: the server takes what no other order has, as shown.
+        ...(showPieces && piecesTouched ? { outputs: piecesNow.filter((x) => x.n > 0).map((x) => ({ moLineId: x.p.moLineId, sizeId: x.p.sizeId, qty: x.n })) } : {}),
         requestId: requestId.current,
       })
       requestId.current = newRequestId()
@@ -263,6 +313,61 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
               </div>
             </Section>
 
+            {showPieces && (
+              <Section
+                icon={Shirt}
+                title="What must come back"
+                actions={
+                  <span className="text-muted-foreground text-xs" data-jwo-request-pieces-total>
+                    {piecesTotal.toLocaleString('en-IN')} of {moTotal.toLocaleString('en-IN')} pieces{onOthers > 0 ? ` · ${onOthers.toLocaleString('en-IN')} on other orders` : ''}
+                  </span>
+                }
+              >
+                <p className="text-muted-foreground mb-3 text-sm">
+                  The pieces this job worker makes, by colour and size. An MO split between job workers: each order lists only its own.
+                </p>
+                <div className="-mx-4 -mb-3.5 overflow-x-auto">
+                  <table className="data-table w-full" data-jwo-request-pieces>
+                    <thead>
+                      <tr>
+                        <th>Colour</th>
+                        <th>Size</th>
+                        <th style={{ textAlign: 'right' }}>In the MO</th>
+                        <th style={{ textAlign: 'right' }}>On other orders</th>
+                        <th style={{ textAlign: 'right', width: '11rem' }}>This job worker</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {piecesNow.map(({ p, n }) => (
+                        <tr key={pk(p)} data-jwo-request-piece={`${p.color}|${p.size ?? ''}`}>
+                          <td className="text-sm">
+                            {p.color} <span className="text-muted-foreground font-mono text-[11px]">{p.style}</span>
+                          </td>
+                          <td className="text-sm">{p.size ?? '—'}</td>
+                          <td className={num}>{p.qty.toLocaleString('en-IN')}</td>
+                          <td className={num}>{p.onOrders > 0 ? p.onOrders.toLocaleString('en-IN') : <span className="text-muted-foreground">—</span>}</td>
+                          <td>
+                            <StepInput
+                              className={`form-input h-8 text-right text-sm tabular-nums ${n + p.onOrders > p.qty ? 'border-accent' : ''}`}
+                              value={pieceQty[pk(p)] ?? ''}
+                              placeholder="0"
+                              onValueChange={(v) => setPiece(pk(p), v)}
+                              aria-label={`${p.color} ${p.size ?? ''} pieces`}
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {overPieces.length > 0 && (
+                  <p className="warn-text mt-5 text-xs" data-jwo-request-pieces-over>
+                    More than the MO makes across its job work orders: {overPieces.map((x) => `${x.p.color}${x.p.size ? ` ${x.p.size}` : ''} ${x.n + x.p.onOrders} of ${x.p.qty}`).join(', ')}. It can still be requested.
+                  </p>
+                )}
+              </Section>
+            )}
+
             <Section
               icon={Package}
               title="Materials to send"
@@ -376,7 +481,10 @@ export function RequestJobWorkOutDialog({ moId, startTarget, onClose }: { moId: 
                                       value={picked[r.l.id] ?? ''}
                                       max={r.ask}
                                       placeholder="0"
-                                      onValueChange={(v) => setPicked((p) => ({ ...p, [r.l.id]: v }))}
+                                      onValueChange={(v) => {
+                                        setMaterialsTouched(true)
+                                        setPicked((p) => ({ ...p, [r.l.id]: v }))
+                                      }}
                                       aria-label={`${r.l.item.name.trim()} to send now`}
                                       data-jwo-request-qty={r.l.item.code}
                                     />
