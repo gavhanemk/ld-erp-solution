@@ -741,16 +741,30 @@ async function dropStaleLines(tx: Prisma.TransactionClient, moId: string, target
   const wanted = new Set(lines.filter((l) => needOf(l) > 0).map((l) => l.key))
   const orders = await tx.jobWorkOrder.findMany({
     where: { ...ordersOf(moId, target), ...(orderId ? { id: orderId } : {}), status: { in: [...APPROVED, 'DRAFT'] } },
-    select: { lines: { select: { id: true, inputItemId: true, ownership: true, ownerCustomerId: true, _count: { select: { challanLines: { where: { challan: { status: { not: 'CANCELLED' } } } } } } } } },
+    select: { lines: { select: { id: true, inputItemId: true, ownership: true, ownerCustomerId: true, plannedQty: true, _count: { select: { challanLines: { where: { challan: { status: { not: 'CANCELLED' } } } } } } } } },
   })
-  let gone = 0
-  for (const l of orders.flatMap((o) => o.lines)) {
-    if (wanted.has(keyOf(l.inputItemId, l.ownership, l.ownerCustomerId)) || l._count.challanLines > 0) continue
-    await tx.jobWorkOrderLine.delete({ where: { id: l.id } })
-    gone++
-  }
-  return gone
+  const off = orders
+    .flatMap((o) => o.lines)
+    .filter((l) => !wanted.has(keyOf(l.inputItemId, l.ownership, l.ownerCustomerId)) && l._count.challanLines === 0 && Number(l.plannedQty) > 0.0005)
+  await takeOffLines(tx, off.map((l) => l.id))
+  return off.length
 }
+
+/**
+ * A request's lines taken off: deleted, or — a line a cancelled challan still names, which keeps its order line for
+ * good (2 Jan 2027: the edit failed with a foreign key error) — left asking nothing, which reads as taken off.
+ */
+async function takeOffLines(tx: Prisma.TransactionClient, ids: string[]) {
+  if (!ids.length) return
+  const named = new Set((await tx.jobWorkChallanLine.findMany({ where: { orderLineId: { in: ids } }, select: { orderLineId: true } })).map((l) => l.orderLineId))
+  const gone = ids.filter((id) => !named.has(id))
+  const kept = ids.filter((id) => named.has(id))
+  if (gone.length) await tx.jobWorkOrderLine.deleteMany({ where: { id: { in: gone } } })
+  if (kept.length) await tx.jobWorkOrderLine.updateMany({ where: { id: { in: kept } }, data: { plannedQty: 0, expectedOutputQty: 0 } })
+}
+
+/** A line asking nothing with nothing gone on it: taken off, though a cancelled challan keeps it (takeOffLines). */
+const takenOff = (l: { plannedQty: unknown }, sent: number) => Number(l.plannedQty) <= 0.0005 && sent <= 0.0005
 
 /** The Job Work Out request an MO's order is, with its target: refused when it is not this MO's or is closed. */
 async function requestOf(db: Db, moId: string, orderId: string) {
@@ -792,12 +806,13 @@ export async function dropStaleRequestLinesOfMo(tx: Prisma.TransactionClient, mo
     const wanted = new Set(lines.filter((l) => needOf(l) > 0).map((l) => l.key))
     const orders = await tx.jobWorkOrder.findMany({
       where: { ...ordersOf(moId, t), status: { in: [...APPROVED, 'DRAFT'] } },
-      select: { lines: { select: { id: true, inputItemId: true, ownership: true, ownerCustomerId: true, _count: { select: { challanLines: { where: { challan: { status: { not: 'CANCELLED' } } } } } } } } },
+      select: { lines: { select: { id: true, inputItemId: true, ownership: true, ownerCustomerId: true, plannedQty: true, _count: { select: { challanLines: { where: { challan: { status: { not: 'CANCELLED' } } } } } } } } },
     })
     for (const o of orders) {
-      const off = o.lines.filter((l) => !wanted.has(keyOf(l.inputItemId, l.ownership, l.ownerCustomerId)) && l._count.challanLines === 0)
-      if (!off.length || off.length === o.lines.length) continue
-      await tx.jobWorkOrderLine.deleteMany({ where: { id: { in: off.map((l) => l.id) } } })
+      const live = o.lines.filter((l) => Number(l.plannedQty) > 0.0005 || l._count.challanLines > 0)
+      const off = live.filter((l) => !wanted.has(keyOf(l.inputItemId, l.ownership, l.ownerCustomerId)) && l._count.challanLines === 0)
+      if (!off.length || off.length === live.length) continue
+      await takeOffLines(tx, off.map((l) => l.id))
       gone += off.length
     }
   }
@@ -852,7 +867,7 @@ export async function readJobWorkOutRequest(db: Db, moId: string, orderId: strin
       createdById: order.createdById,
     },
     target: { key: target.key, process: target.process },
-    lines: order.lines.map((l) => {
+    lines: order.lines.filter((l) => !takenOff(l, gone.get(keyOf(l.inputItemId, l.ownership, l.ownerCustomerId)) ?? 0)).map((l) => {
       const key = keyOf(l.inputItemId, l.ownership, l.ownerCustomerId)
       const plan = lines.find((x) => x.key === key)
       const sent = gone.get(key) ?? 0
@@ -940,7 +955,7 @@ export async function editJobWorkOutRequest(tx: Prisma.TransactionClient, moId: 
   })
   if (!plan.some((p) => p.qty > 0.0005 || p.l.sent > 0.0005)) throw new AppError(`Nothing would be left on ${order.orderNumber}. Cancel it instead.`, 409, 'NOTHING_LEFT')
   for (const { row, l, qty } of plan) {
-    if (qty <= 0.0005 && l.sent <= 0.0005) await tx.jobWorkOrderLine.delete({ where: { id: row.id } })
+    if (qty <= 0.0005 && l.sent <= 0.0005) await takeOffLines(tx, [row.id])
     else if (Math.abs(qty - l.planned) > 0.0005) await tx.jobWorkOrderLine.update({ where: { id: row.id }, data: { plannedQty: qty, expectedOutputQty: qty } })
   }
   await dropStaleLines(tx, moId, target, (await jobWorkOutPlan(tx, moId, target.key)).lines, order.id)

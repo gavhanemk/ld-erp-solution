@@ -8222,6 +8222,125 @@ router.patch('/job-work/:id/transport', requirePermission(MODULE, 'edit'), async
 })
 
 /**
+ * Cancel a job work challan inside the caller's transaction: its goods (and their rolls) back to the store they left,
+ * its order back to released when nothing else is out on it. The route's, and the checks' that start from before a
+ * send (2 Jan 2027).
+ */
+export async function cancelJobWorkChallan(tx: Prisma.TransactionClient, id: string, reason: string, userId: string | null) {
+  // It, and any challan it was sent on from (their status is worked out again): one lock order.
+  await lockChallans(tx, [id, ...(await parentChallansOf(tx, id))])
+  const before = await tx.jobWorkChallan.findUnique({
+    where: { id },
+    include: { lines: { include: { rolls: { where: { packageId: { not: null } } } } } },
+  })
+  if (!before) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
+  if (before.cancelledAt) {
+    throw new AppError(`${before.challanNumber} is already cancelled.`, 400, 'ALREADY_CANCELLED')
+  }
+
+  const returned = await tx.jobWorkReturn.count({ where: { challanId: before.id, cancelledAt: null } })
+  if (returned > 0) {
+    throw new AppError(
+      `Some of ${before.challanNumber} has already come back, so it cannot be cancelled. Record what is left as a return instead.`,
+      400,
+      'ALREADY_PARTLY_BACK',
+    )
+  }
+
+  // Some of it went on to another job worker: that challan comes first.
+  const onward = await tx.jobWorkChallanSource.findFirst({
+    where: { parentLine: { challanId: before.id }, line: { challan: { status: { not: 'CANCELLED' } } } },
+    select: { line: { select: { challan: { select: { challanNumber: true } } } } },
+  })
+  if (onward) {
+    throw new AppError(
+      `Some of ${before.challanNumber} went on to another job worker on ${onward.line.challan.challanNumber}. Cancel that one first.`,
+      400,
+      'SENT_ONWARD',
+    )
+  }
+  // The job worker's bill for this challan stands on it: cancelled first, or it would bill work never sent.
+  const bill = await tx.purchaseInvoice.findFirst({ where: { jobWorkChallanId: before.id, status: { not: 'CANCELLED' } }, select: { billNumber: true, supplierInvoiceNo: true } })
+  if (bill) {
+    throw new AppError(`${before.challanNumber} has the job worker's bill ${bill.billNumber}${bill.supplierInvoiceNo ? ` (their ${bill.supplierInvoiceNo})` : ''} booked on it. Cancel that bill first.`, 409, 'BILL_ON_CHALLAN')
+  }
+
+  // Waiting for approval, nothing left the store: nothing to bring back.
+  for (const line of before.status === 'PENDING_APPROVAL' ? [] : before.lines) {
+    // Rolls that went with it come back as themselves, stickers and all — every one, or the cancel waits:
+    // bringing a line back by count would take down whichever stickers are oldest there, another challan's too.
+    const rolls = []
+    for (const r of line.rolls) {
+      const pkg = await tx.stockPackage.findUnique({ where: { id: r.packageId! }, select: { id: true, code: true, qty: true, warehouseId: true, status: true } })
+      if (pkg && pkg.status === 'IN_STOCK' && pkg.warehouseId === before.toWarehouseId) rolls.push(pkg)
+      else {
+        throw new AppError(`${r.barcode} on ${before.challanNumber} is no longer at the job worker's store, so the challan cannot be brought back whole. Receive it back instead.`, 409, 'ROLL_MOVED')
+      }
+    }
+    const asRolls = line.rolls.length > 0 && rolls.length === line.rolls.length
+    await transferStock(tx, {
+      // Rework left the hold (grade Q): cancelled, it is back in the hold, to inspect.
+      ...(before.purpose === 'REWORK' ? { toGrade: 'Q' } : {}),
+      brandId: await jobWorkShare(tx, before.id, before.toWarehouseId, line),
+      itemId: line.itemId,
+      fromWarehouseId: before.toWarehouseId,
+      toWarehouseId: before.fromWarehouseId,
+      qty: Number(line.qty),
+      ownership: line.ownership,
+      ownerCustomerId: line.ownerCustomerId,
+      sizeId: line.sizeId,
+      referenceType: 'JOB_WORK_CHALLAN_CANCELLED',
+      referenceId: before.id,
+      transactionDate: new Date(),
+      notes: `${before.challanNumber} cancelled: ${reason}`,
+      earlierDate: 'move-up',
+      ...(asRolls ? { stickers: 'caller' as const } : {}),
+    })
+    if (asRolls) {
+      for (const pkg of rolls) {
+        await tx.stockPackage.update({ where: { id: pkg.id }, data: { warehouseId: before.fromWarehouseId, rack: null, ...(before.purpose === 'REWORK' ? { grade: 'Q' as const } : {}) } })
+        await recordPackageMove(tx, {
+          packageId: pkg.id,
+          type: 'TRANSFERRED',
+          qty: Number(pkg.qty),
+          balanceAfter: Number(pkg.qty),
+          warehouseId: before.toWarehouseId,
+          toWarehouseId: before.fromWarehouseId,
+          referenceType: 'JOB_WORK_CHALLAN_CANCELLED',
+          referenceId: before.id,
+          referenceNumber: before.challanNumber,
+          notes: `Back: ${before.challanNumber} cancelled`,
+          userId,
+        })
+      }
+    }
+  }
+
+  const updated = await tx.jobWorkChallan.update({
+    where: { id: before.id },
+    data: {
+      status: 'CANCELLED',
+      cancelledAt: new Date(),
+      cancelledById: userId,
+      cancelReason: reason,
+    },
+    include: jobWorkInclude,
+  })
+  // Sent on by count: the first job worker's stickers it closed are open again (docs/15 §24 B12-1).
+  const parentLines = (await tx.jobWorkChallanSource.findMany({ where: { line: { challanId: before.id } }, select: { parentLineId: true } })).map((x) => x.parentLineId)
+  if (parentLines.length) {
+    await undoStickersBack(tx, { returnId: before.id, returnNumber: before.challanNumber, userId, refs: [SENT_ON_BY_COUNT_REF] })
+  }
+  // Sent on from another job worker: it is back at that unit, out on their challans again.
+  for (const parent of await parentChallansOf(tx, before.id)) await settleStatus(tx, parent)
+  // Nothing else out on its order: back to released.
+  if (before.orderId) await markOrderUnsent(tx, before.orderId)
+  // Sticker tracking (docs/16 §7 rule 8): its rolls' hand-overs to the job worker are cancelled.
+  await afterChallanRollsBack(tx, { challanId: before.id, userId })
+  return { ...updated, neverLeft: before.status === 'PENDING_APPROVAL' }
+}
+
+/**
  * Cancelling a challan walks the goods back from the job worker's floor.
  *
  * Refused once anything has come back against it: the consignment is part
@@ -8233,119 +8352,7 @@ router.patch(
   async (req: AuthRequest, res) => {
     const { reason } = cancelJobWorkChallanSchema.parse(req.body ?? {})
 
-    const after = await prisma.$transaction(async (tx) => {
-      // It, and any challan it was sent on from (their status is worked out again): one lock order.
-      await lockChallans(tx, [req.params.id, ...(await parentChallansOf(tx, req.params.id))])
-      const before = await tx.jobWorkChallan.findUnique({
-        where: { id: req.params.id },
-        include: { lines: { include: { rolls: { where: { packageId: { not: null } } } } } },
-      })
-      if (!before) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
-      if (before.cancelledAt) {
-        throw new AppError(`${before.challanNumber} is already cancelled.`, 400, 'ALREADY_CANCELLED')
-      }
-
-      const returned = await tx.jobWorkReturn.count({ where: { challanId: before.id, cancelledAt: null } })
-      if (returned > 0) {
-        throw new AppError(
-          `Some of ${before.challanNumber} has already come back, so it cannot be cancelled. Record what is left as a return instead.`,
-          400,
-          'ALREADY_PARTLY_BACK',
-        )
-      }
-
-      // Some of it went on to another job worker: that challan comes first.
-      const onward = await tx.jobWorkChallanSource.findFirst({
-        where: { parentLine: { challanId: before.id }, line: { challan: { status: { not: 'CANCELLED' } } } },
-        select: { line: { select: { challan: { select: { challanNumber: true } } } } },
-      })
-      if (onward) {
-        throw new AppError(
-          `Some of ${before.challanNumber} went on to another job worker on ${onward.line.challan.challanNumber}. Cancel that one first.`,
-          400,
-          'SENT_ONWARD',
-        )
-      }
-      // The job worker's bill for this challan stands on it: cancelled first, or it would bill work never sent.
-      const bill = await tx.purchaseInvoice.findFirst({ where: { jobWorkChallanId: before.id, status: { not: 'CANCELLED' } }, select: { billNumber: true, supplierInvoiceNo: true } })
-      if (bill) {
-        throw new AppError(`${before.challanNumber} has the job worker's bill ${bill.billNumber}${bill.supplierInvoiceNo ? ` (their ${bill.supplierInvoiceNo})` : ''} booked on it. Cancel that bill first.`, 409, 'BILL_ON_CHALLAN')
-      }
-
-      // Waiting for approval, nothing left the store: nothing to bring back.
-      for (const line of before.status === 'PENDING_APPROVAL' ? [] : before.lines) {
-        // Rolls that went with it come back as themselves, stickers and all — every one, or the cancel waits:
-        // bringing a line back by count would take down whichever stickers are oldest there, another challan's too.
-        const rolls = []
-        for (const r of line.rolls) {
-          const pkg = await tx.stockPackage.findUnique({ where: { id: r.packageId! }, select: { id: true, code: true, qty: true, warehouseId: true, status: true } })
-          if (pkg && pkg.status === 'IN_STOCK' && pkg.warehouseId === before.toWarehouseId) rolls.push(pkg)
-          else {
-            throw new AppError(`${r.barcode} on ${before.challanNumber} is no longer at the job worker's store, so the challan cannot be brought back whole. Receive it back instead.`, 409, 'ROLL_MOVED')
-          }
-        }
-        const asRolls = line.rolls.length > 0 && rolls.length === line.rolls.length
-        await transferStock(tx, {
-          // Rework left the hold (grade Q): cancelled, it is back in the hold, to inspect.
-          ...(before.purpose === 'REWORK' ? { toGrade: 'Q' } : {}),
-          brandId: await jobWorkShare(tx, before.id, before.toWarehouseId, line),
-          itemId: line.itemId,
-          fromWarehouseId: before.toWarehouseId,
-          toWarehouseId: before.fromWarehouseId,
-          qty: Number(line.qty),
-          ownership: line.ownership,
-          ownerCustomerId: line.ownerCustomerId,
-          sizeId: line.sizeId,
-          referenceType: 'JOB_WORK_CHALLAN_CANCELLED',
-          referenceId: before.id,
-          transactionDate: new Date(),
-          notes: `${before.challanNumber} cancelled: ${reason}`,
-          earlierDate: 'move-up',
-          ...(asRolls ? { stickers: 'caller' as const } : {}),
-        })
-        if (asRolls) {
-          for (const pkg of rolls) {
-            await tx.stockPackage.update({ where: { id: pkg.id }, data: { warehouseId: before.fromWarehouseId, rack: null, ...(before.purpose === 'REWORK' ? { grade: 'Q' as const } : {}) } })
-            await recordPackageMove(tx, {
-              packageId: pkg.id,
-              type: 'TRANSFERRED',
-              qty: Number(pkg.qty),
-              balanceAfter: Number(pkg.qty),
-              warehouseId: before.toWarehouseId,
-              toWarehouseId: before.fromWarehouseId,
-              referenceType: 'JOB_WORK_CHALLAN_CANCELLED',
-              referenceId: before.id,
-              referenceNumber: before.challanNumber,
-              notes: `Back: ${before.challanNumber} cancelled`,
-              userId: req.user?.id ?? null,
-            })
-          }
-        }
-      }
-
-      const updated = await tx.jobWorkChallan.update({
-        where: { id: before.id },
-        data: {
-          status: 'CANCELLED',
-          cancelledAt: new Date(),
-          cancelledById: req.user?.id ?? null,
-          cancelReason: reason,
-        },
-        include: jobWorkInclude,
-      })
-      // Sent on by count: the first job worker's stickers it closed are open again (docs/15 §24 B12-1).
-      const parentLines = (await tx.jobWorkChallanSource.findMany({ where: { line: { challanId: before.id } }, select: { parentLineId: true } })).map((x) => x.parentLineId)
-      if (parentLines.length) {
-        await undoStickersBack(tx, { returnId: before.id, returnNumber: before.challanNumber, userId: req.user?.id ?? null, refs: [SENT_ON_BY_COUNT_REF] })
-      }
-      // Sent on from another job worker: it is back at that unit, out on their challans again.
-      for (const parent of await parentChallansOf(tx, before.id)) await settleStatus(tx, parent)
-      // Nothing else out on its order: back to released.
-      if (before.orderId) await markOrderUnsent(tx, before.orderId)
-      // Sticker tracking (docs/16 §7 rule 8): its rolls' hand-overs to the job worker are cancelled.
-      await afterChallanRollsBack(tx, { challanId: before.id, userId: req.user?.id ?? null })
-      return { ...updated, neverLeft: before.status === 'PENDING_APPROVAL' }
-    })
+    const after = await prisma.$transaction((tx) => cancelJobWorkChallan(tx, req.params.id, reason, req.user?.id ?? null))
 
     await writeAuditLog(req, {
       module: MODULE,

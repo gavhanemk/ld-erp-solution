@@ -53,6 +53,12 @@ async function main() {
   try {
     await prisma.$transaction(
       async (tx) => {
+        // From before any send: the test copy's MO0004 has been sent for real since (2 Jan 2027). Its challans are
+        // cancelled here only, goods back in the store; the transaction rolls back.
+        const { cancelJobWorkChallan } = await import('../apps/api/src/routes/inventory.routes')
+        for (const c of await tx.jobWorkChallan.findMany({ where: { status: { not: 'CANCELLED' }, OR: [{ moId: mo.id }, { order: { moId: mo.id } }] }, select: { id: true } })) {
+          await cancelJobWorkChallan(tx, c.id, 'ZZTEST check: start from before the send', admin.id)
+        }
         // ── 1. Material chosen, never assumed ──
         console.log('\nWhose material, on a direct MO for a customer')
         const direct = {
@@ -89,11 +95,13 @@ async function main() {
         const stale = view0.lines.filter((l) => l.stale)
         console.log(`      (${view0.order.orderNumber}: ${view0.lines.length} lines, ${stale.length} no longer needed)`)
         const flagged = await out.staleRequestLines(tx, mo.id, reqId)
-        check(`its page flags the ${stale.length} lines no longer needed`, flagged.length === stale.length && stale.length > 0, flagged)
-        await out.dropStaleRequestLinesOfMo(tx, mo.id)
-        const afterMoSave = await out.readJobWorkOutRequest(tx, mo.id, reqId)
-        check('the MO saved: they come off at once, the rest stays', afterMoSave.lines.every((l) => !l.stale) && afterMoSave.lines.length === view0.lines.length - stale.length, afterMoSave.lines.map((l) => [l.item.code, l.ownership]))
-        check('…and the page has nothing left to flag', (await out.staleRequestLines(tx, mo.id, reqId)).length === 0)
+        check(`its page flags the ${stale.length} lines no longer needed`, flagged.length === stale.length, flagged)
+        if (stale.length) {
+          await out.dropStaleRequestLinesOfMo(tx, mo.id)
+          const afterMoSave = await out.readJobWorkOutRequest(tx, mo.id, reqId)
+          check('the MO saved: they come off at once, the rest stays', afterMoSave.lines.every((l) => !l.stale) && afterMoSave.lines.length === view0.lines.length - stale.length, afterMoSave.lines.map((l) => [l.item.code, l.ownership]))
+          check('…and the page has nothing left to flag', (await out.staleRequestLines(tx, mo.id, reqId)).length === 0)
+        } else console.log('      (none to take off: they were removed on the test copy already)')
         const live = view0.lines.filter((l) => !l.stale)
         const a = live.find((l) => l.key === first.key)!
         const half = Math.floor(a.planned / 2)

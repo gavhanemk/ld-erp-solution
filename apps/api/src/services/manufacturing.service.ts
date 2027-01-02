@@ -501,6 +501,25 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
         _sum: { inQty: true, outQty: true },
       })
       for (const b of balances) custAvail.set(b.itemId, round3(Number(b._sum.inQty ?? 0) - Number(b._sum.outQty ?? 0)))
+      /*
+       * What this order has already taken of theirs (owner, 2 Jan 2027): issued on its requisitions, less what came
+       * back, and sent to its job workers, less what came back unworked. It has left the store, but it was theirs,
+       * for this order, all the same: MO0004's 50 m sent with 10 m of theirs still on the rack is 50 m theirs, not
+       * 10 m theirs and 40 m ours.
+       */
+      const [issued, sent] = await Promise.all([
+        db.materialRequisitionLine.findMany({
+          where: { itemId: { in: theirItemIds }, ownership: 'CUSTOMER_OWNED', ownerCustomerId: jobWorkFor, mr: { moId: mo.id } },
+          select: { itemId: true, issuedQty: true, returnedQty: true },
+        }),
+        db.jobWorkChallanLine.findMany({
+          where: { itemId: { in: theirItemIds }, ownership: 'CUSTOMER_OWNED', ownerCustomerId: jobWorkFor, challan: { status: { not: 'CANCELLED' }, OR: [{ moId: mo.id }, { order: { moId: mo.id } }] } },
+          select: { itemId: true, qty: true, returnLines: { where: { jobWorkReturn: { cancelledAt: null } }, select: { unworkedQty: true } } },
+        }),
+      ])
+      const taken = (itemId: string, q: number) => custAvail.set(itemId, round3((custAvail.get(itemId) ?? 0) + Math.max(0, q)))
+      for (const l of issued) taken(l.itemId, Number(l.issuedQty) - Number(l.returnedQty))
+      for (const l of sent) taken(l.itemId, Number(l.qty) - l.returnLines.reduce((t, r) => t + Number(r.unworkedQty), 0))
     }
     for (const row of [...rows.values()]) {
       if (row.ownership !== 'CUSTOMER_OWNED' || row.extraOnly || swap.has(row.baseKey)) continue

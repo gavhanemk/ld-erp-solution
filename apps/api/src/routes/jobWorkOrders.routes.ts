@@ -535,7 +535,9 @@ async function jobWorkOrderPrintData(db: Prisma.TransactionClient | typeof prism
   // An MO's request: the lines it no longer needs and nothing went on are not printed, as its page leaves them out
   // (owner, 2 Jan 2027: "print still showing 6 items").
   const stale = o.moScope && o.moId ? new Set(await staleRequestLines(db, o.moId, o.id)) : new Set<string>()
-  return { ...header, order: stale.size ? { ...order, lines: order.lines.filter((l) => !stale.has(l.id)) } : order, jobWorker }
+  // A request's line taken off that a cancelled challan still names asks nothing: not printed either.
+  const shown = order.lines.filter((l) => !stale.has(l.id) && !(o.moScope && Number(l.plannedQty) <= 0 && Number(l.sentQty) <= 0))
+  return { ...header, order: shown.length === order.lines.length ? order : { ...order, lines: shown }, jobWorker }
 }
 
 /**

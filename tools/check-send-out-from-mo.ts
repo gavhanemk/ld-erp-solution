@@ -7,8 +7,8 @@
  *   MO=LDCM-2627-MO0004 npx tsx tools/check-send-out-from-mo.ts
  *
  * On a local copy only (lderp_restore_production or lderp_demo), inside one transaction that always rolls back. It
- * puts the MO's trim (LAB-002, the customer's) into stock in that transaction, and types its value (the test copy's
- * customer receipt gives none), so a send can go.
+ * starts from before the MO's sends (cancelled in the transaction, goods back in the store) and sends its trim
+ * (LAB-002, the customer's, in packets of 100 from the test copy's CGRN-2627-0014) packet by packet.
  */
 let passed = 0
 let failed = 0
@@ -41,7 +41,6 @@ async function main() {
   const out = await import('../apps/api/src/services/moJobWorkOut.service')
   const { createJobWorkChallan } = await import('../apps/api/src/routes/inventory.routes')
   const { createJobWorkChallanSchema } = await import('../apps/api/src/schemas/inventory.schemas')
-  const { recordMovement } = await import('../apps/api/src/services/stock.service')
 
   const moNumber = process.env.MO || 'LDCM-2627-MO0004'
   const mo = await prisma.manufacturingOrder.findUniqueOrThrow({ where: { moNumber }, select: { id: true } })
@@ -61,15 +60,31 @@ async function main() {
   const admin = await who('test.admin@ldcm.test', null)
   const clerk = await who('test.store@ldcm.test', ['inventory:view', 'inventory:create', 'production:view'])
   const before = await out.jobWorkOutRequestState(prisma, mo.id)
-  const stamp = Date.now().toString(36)
   console.log(`      (${moNumber} ${target.process}: ${line.item.code} of ${line.ownerCustomer!.name}, the MO's job worker ${W.name}, another ${N.name})`)
 
   try {
     await prisma.$transaction(
       async (tx) => {
-        await recordMovement(tx, { itemId: line.item.id, warehouseId: store, sizeId: null, grade: 'A', transactionType: 'ADJUSTMENT', direction: 'IN', qty: 600, unitRate: 2, referenceType: 'ZZTEST', referenceId: `zz-${stamp}`, brandId: null, ownership: 'CUSTOMER_OWNED', ownerCustomerId: cust })
+        // From before any send: the test copy's MO0004 has been sent for real since (2 Jan 2027). Its challans are
+        // cancelled here only, goods back in the store; the transaction rolls back.
+        const { cancelJobWorkChallan } = await import('../apps/api/src/routes/inventory.routes')
+        for (const c of await tx.jobWorkChallan.findMany({ where: { status: { not: 'CANCELLED' }, OR: [{ moId: mo.id }, { order: { moId: mo.id } }] }, select: { id: true } })) {
+          await cancelJobWorkChallan(tx, c.id, 'ZZTEST check: start from before the send', admin.id)
+        }
+        // The customer's packets in the store, oldest first, for a send of `qty` (whole packets of 100).
+        const packets = async (qty: number) => {
+          const pk = await tx.stockPackage.findMany({
+            where: { itemId: line.item.id, warehouseId: store, status: 'IN_STOCK', ownership: 'CUSTOMER_OWNED', ownerCustomerId: cust },
+            orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
+            select: { id: true, qty: true },
+          })
+          const out: Array<{ packageId: string; qty: number; scanned: boolean }> = []
+          for (const x of pk) if (out.reduce((t, r) => t + r.qty, 0) < qty) out.push({ packageId: x.id, qty: Number(x.qty), scanned: true })
+          return out
+        }
         const send = async (user: typeof admin, workerId: string, qty: number, extra: Record<string, unknown> = {}, itemId = line.item.id, owner: { ownership: string; ownerCustomerId: string | null } = { ownership: 'CUSTOMER_OWNED', ownerCustomerId: cust }) => {
-          const body = createJobWorkChallanSchema.parse({ jobWorkerId: workerId, operationId: target.operationId, moId: mo.id, fromWarehouseId: store, lines: [{ itemId, qty, ...owner, declaredUnitValue: 2 }], ...extra })
+          const rolls = itemId === line.item.id ? await packets(qty) : []
+          const body = createJobWorkChallanSchema.parse({ jobWorkerId: workerId, operationId: target.operationId, moId: mo.id, fromWarehouseId: store, lines: [{ itemId, qty, ...owner, ...(rolls.length ? { rolls } : {}) }], ...extra })
           const r = await out.orderForMoSend(tx, body, user)
           return { r, c: await createJobWorkChallan(tx, r.data, user.id, user) }
         }
@@ -86,8 +101,8 @@ async function main() {
 
         // ── 2. Job worker check ──
         console.log('\nJob worker check')
-        check(`to ${N.name} without confirming: refused`, (await refusal(send(admin, N.id, 10))) === 'NOT_BOM_JOB_WORKER')
-        check(`…confirmed, but nothing is left for them: refused`, (await refusal(send(admin, N.id, 10, { jobWorkerOverride: true }))) === 'MORE_THAN_LEFT')
+        check(`to ${N.name} without confirming: refused`, (await refusal(send(admin, N.id, 100))) === 'NOT_BOM_JOB_WORKER')
+        check(`…confirmed, but nothing is left for them: refused`, (await refusal(send(admin, N.id, 100, { jobWorkerOverride: true }))) === 'MORE_THAN_LEFT')
 
         // ── 3. Within the approved request: anyone who may send ──
         console.log('\nWithin the approved request')
@@ -103,20 +118,20 @@ async function main() {
         const w2 = await needOf(W.id)
         check('request lowered to 200: 100 approved left, the rest can be asked', w2.approved === 100 && w2.toRequest === w1.owed - 200, w2)
         const plannedNow = async () => Number((await tx.jobWorkOrderLine.findFirstOrThrow({ where: { orderId: req.id, inputItemId: line.item.id, ownership: 'CUSTOMER_OWNED' }, select: { plannedQty: true } })).plannedQty)
-        check('the store sends 150: refused, it needs approval', (await refusal(send(clerk, W.id, 150))) === 'NEEDS_APPROVAL')
+        check('the store sends 200: refused, it needs approval', (await refusal(send(clerk, W.id, 200))) === 'NEEDS_APPROVAL')
         check('…nothing changed on the request', (await plannedNow()) === 200)
-        const s2 = await send(admin, W.id, 150)
-        check(`an approver sends 150: on ${req.orderNumber}, topped up to 250`, s2.c.orderId === req.id && (await plannedNow()) === 250, await plannedNow())
+        const s2 = await send(admin, W.id, 200)
+        check(`an approver sends 200: on ${req.orderNumber}, topped up to 300`, s2.c.orderId === req.id && (await plannedNow()) === 300, await plannedNow())
         const notes = (await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: req.id }, select: { notes: true } })).notes ?? ''
         check('…the order says who approved it on Send out', /Approved on Send out by/.test(notes), notes)
 
         // ── 5. Another job worker, confirmed ──
         console.log('\nAnother job worker')
         const n2 = await needOf(N.id)
-        check(`${N.name} can now take what nobody asks: ${n2.canGo}`, n2.canGo === w1.owed - 250, n2)
-        const s3 = await send(admin, N.id, 50, { jobWorkerOverride: true })
+        check(`${N.name} can now take what nobody asks: ${n2.canGo}`, n2.canGo === w1.owed - 300, n2)
+        const s3 = await send(admin, N.id, 100, { jobWorkerOverride: true })
         const o3 = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: s3.c.orderId! }, select: { vendorId: true, moScope: true, status: true } })
-        check(`an approver sends 50 to ${N.name}: a request of their own, approved and sent`, o3.vendorId === N.id && o3.moScope === 'COMPLETE' && o3.status !== 'DRAFT', o3)
+        check(`an approver sends 100 to ${N.name}: a request of their own, approved and sent`, o3.vendorId === N.id && o3.moScope === 'COMPLETE' && o3.status !== 'DRAFT', o3)
         check('…the challan says the job worker was changed from the BOM’s', new RegExp(`Job worker changed from ${W.name}`).test(s3.c.notes ?? ''), s3.c.notes)
         check('never a Quick order for the MO', (await quickOrders()) === q0)
 

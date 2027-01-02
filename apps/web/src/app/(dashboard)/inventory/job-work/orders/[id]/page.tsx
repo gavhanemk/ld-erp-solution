@@ -226,12 +226,14 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
 
   // Orders & Quantities: the lines found by the search, and only those still to send when the filter is on.
   const needle = search.trim().toLowerCase()
+  // A request's line taken off that a cancelled challan still names asks nothing: not shown (2 Jan 2027).
+  const takenOff = (l: JobWorkOrder['lines'][number]) => !!order?.moScope && !(Number(l.plannedQty) > 0) && !(Number(l.sentQty) > 0)
   const shownLines = (order?.lines ?? []).filter(
-    (l) => (!pendingOnly || l.toSendQty > 0) && (!needle || `${itemLabel(l.inputItem)} ${l.inputItem.code ?? ''}`.toLowerCase().includes(needle)),
+    (l) => !takenOff(l) && (!pendingOnly || l.toSendQty > 0) && (!needle || `${itemLabel(l.inputItem)} ${l.inputItem.code ?? ''}`.toLowerCase().includes(needle)),
   )
   // Lines the MO no longer needs and nothing went on (its material changed, say): flagged, left out of the figures.
   const stale = new Set(order?.staleLineIds ?? [])
-  const liveLines = (order?.lines ?? []).filter((l) => !stale.has(l.id))
+  const liveLines = (order?.lines ?? []).filter((l) => !stale.has(l.id) && !takenOff(l))
   const [removingStale, setRemovingStale] = useState(false)
   const removeStale = async () => {
     if (!order?.mo || removingStale) return
