@@ -834,10 +834,18 @@ export const createJobWorkChallanSchema = z
                   packageId: id('a roll'),
                   qty: z.number().positive('A roll sends more than nothing').max(9_999_999),
                   baleNo: z.string().trim().max(30).optional().nullable(),
+                  /**
+                   * How it was picked (1 Jan 2027): scanned (true), or ticked off the list by hand (false) — then
+                   * with the reason picked, the issue's own rule. Left out by callers that do not say: not recorded.
+                   */
+                  scanned: z.boolean().optional(),
+                  manualReason: z.string().trim().max(200).optional().nullable(),
                 }),
               )
               .max(500)
               .optional(),
+            /** Stock kept on stickers going with none: why, as picked (1 Jan 2027, the issue's rule). */
+            manualReason: z.string().trim().max(200).optional().nullable(),
             /**
              * Sent on from a job worker without picking its rolls: why they cannot be picked (docs/15
              * §24 B12-1). The first job worker's stickers are closed for what goes, oldest first.
@@ -851,6 +859,10 @@ export const createJobWorkChallanSchema = z
           )
           .refine((l) => !l.rolls?.length || new Set(l.rolls.map((r) => r.packageId)).size === l.rolls.length, {
             message: 'The same roll is picked twice.',
+            path: ['rolls'],
+          })
+          .refine((l) => !(l.rolls ?? []).some((r) => r.scanned === false && (r.manualReason ?? '').trim().length < 3), {
+            message: 'Pick why a roll goes without scanning.',
             path: ['rolls'],
           }),
       )

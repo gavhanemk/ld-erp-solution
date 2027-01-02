@@ -5161,6 +5161,9 @@ model JobWorkChallanLine {
   orderLine   JobWorkOrderLine? @relation(fields: [orderLineId], references: [id], onDelete: Restrict)
   /// 0 for fresh goods; 1, 2 … for each time they go back for rework (R33).
   reworkRound Int               @default(0)
+  /// What of the line went with no sticker though its stock is kept on stickers: why, as picked when it was sent
+  /// (1 Jan 2027, the issue's rule). Empty when every sticker was scanned or the stock has none.
+  manualReason String?
   @@index([orderLineId])
   @@map("job_work_challan_lines")
 }
@@ -5689,6 +5692,10 @@ model JobWorkChallanRoll {
   partyChallanDate DateTime?
   receiptNumber    String?
   sortOrder        Int                @default(0)
+  /// How it went out (1 Jan 2027): scanned (true), or picked off the screen by hand (false) with the reason picked
+  /// then — the issue's own rule. Empty on challans saved before it was kept.
+  scanned          Boolean?
+  manualReason     String?
 
   @@index([lineId])
   @@index([rollId])

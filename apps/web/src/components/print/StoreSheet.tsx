@@ -122,6 +122,8 @@ export function StoreSheet({
   fontSize,
   groups,
   headStyle,
+  numberInTitle = false,
+  beforeSignatures,
 }: {
   company: Record<string, string | null>
   title: string
@@ -158,8 +160,8 @@ export function StoreSheet({
   minRows?: number
   /** Anything between the table and the signatures. */
   after?: React.ReactNode
-  /** `sub` under the role ("For LD Cotton Mills"); `image` above it (a signature or stamp). */
-  signatures: Array<{ role: string; who?: string | null; sub?: string | null; image?: string | null }>
+  /** `sub` under the role ("For LD Cotton Mills"); `image` above it (a signature or stamp); `fields` to fill in under it. */
+  signatures: Array<{ role: string; who?: string | null; sub?: string | null; image?: string | null; space?: number; fields?: string[] }>
   footerNote: string
   /** Screen-only controls above the sheet, never printed. */
   options?: React.ReactNode
@@ -180,6 +182,10 @@ export function StoreSheet({
   groups?: Array<{ label: React.ReactNode; span: number }>
   /** The column headings' own look. */
   headStyle?: React.CSSProperties
+  /** The number and date beside the title even with a party block (the job work challan, 1 Jan 2027). */
+  numberInTitle?: boolean
+  /** Kept on the same page as the signatures, never left behind on the page before (the challan's declaration). */
+  beforeSignatures?: React.ReactNode
 }) {
   const cols: DocColumn[] = columns.map((c) => ({ key: c.key, head: c.head, width: c.width, align: c.align }))
   const shownBands = (bands ?? []).filter(Boolean) as SheetBand[]
@@ -193,7 +199,7 @@ export function StoreSheet({
       copyLabel={copyLabel}
       subtitle={subtitle}
       banner={banner}
-      hideNumber={Boolean(party)}
+      hideNumber={Boolean(party) && !numberInTitle}
       backHref={backHref}
       backLabel={backLabel}
       options={options}
@@ -236,7 +242,14 @@ export function StoreSheet({
 
       {after}
 
-      <Signatures roles={signatures.map((s) => ({ role: s.role, who: s.who ?? null, sub: s.sub ?? null, image: s.image ?? null }))} />
+      {beforeSignatures ? (
+        <div className="doc-push" style={{ breakInside: 'avoid' }}>
+          {beforeSignatures}
+          <Signatures roles={signatures.map((s) => ({ role: s.role, who: s.who ?? null, sub: s.sub ?? null, image: s.image ?? null, space: s.space, fields: s.fields }))} />
+        </div>
+      ) : (
+        <Signatures roles={signatures.map((s) => ({ role: s.role, who: s.who ?? null, sub: s.sub ?? null, image: s.image ?? null, space: s.space, fields: s.fields }))} />
+      )}
     </DocumentSheet>
   )
 }

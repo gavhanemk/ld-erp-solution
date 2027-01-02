@@ -34,6 +34,7 @@ import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/prev
 import { JobWorkChallanDocument, type JobWorkChallanPrint } from '@/components/print/docs/JobWorkChallanDocument'
 import { JobWorkReceiveDocument, type JobWorkReceivePrint } from '@/components/print/docs/JobWorkReceiveDocument'
 import { MoMaterialWarning, useMoMaterialOut } from './MoMaterialWarning'
+import { NoScanWhy, noWhy, whyOf, whyProblem, type Why } from './NoScanWhy'
 
 /**
  * Sending material out to a job worker, and receiving it back.
@@ -195,12 +196,16 @@ interface RollsInfo {
   rolls: RollOption[]
   /** The value a line takes when no rolls are picked. */
   value: { value: number | null; source: 'STOCK' | 'RECEIPT' | null }
+  /** The stock here with no sticker: what a quantity typed without rolls can take unscanned. */
+  loose?: number | null
 }
 
 interface PickedRoll {
   packageId: string
   qty: string
   baleNo: string
+  /** Picked by scanning its sticker; ticked, Select all and Pick oldest are not (1 Jan 2027). */
+  scanned: boolean
 }
 
 interface OutLine {
@@ -219,6 +224,8 @@ interface OutLine {
   orderLineId?: string
   /** Sent on from a job worker without picking its rolls: why (docs/15 §24 B12-1). */
   byCountReason?: string
+  /** Why rolls go ticked, not scanned, or stock on stickers goes by quantity typed (1 Jan 2027). */
+  why?: Why
 }
 
 const emptyOut = (): OutLine => ({ categoryId: '', subCategoryId: '', itemId: '', qty: '', whose: OURS, rolls: [], value: '', changeValue: false })
@@ -232,7 +239,9 @@ const dmy = (d: string | null) => (d ? new Date(d).toLocaleDateString('en-GB') :
  * takes them. Three ways to pick (owner, 15 Dec 2026: every control says what
  * it does): scan or type a roll's sticker barcode; tick rolls, or Select all;
  * or type the line's Send now and press Pick oldest, which ticks whole rolls,
- * oldest first, until that much is covered. Clear unticks them all.
+ * oldest first, until that much is covered. Clear unticks them all. Only a
+ * scan counts as scanned: a roll ticked first is confirmed by scanning it
+ * after, and ticked ones go with a reason (1 Jan 2027).
  */
 function RollPicker({
   info,
@@ -254,14 +263,15 @@ function RollPicker({
   const [scan, setScan] = useState('')
   const [note, setNote] = useState<string | null>(null)
   const pickedOf = new Map(picked.map((p) => [p.packageId, p]))
-  const add = (r: RollOption) => [...picked, { packageId: r.id, qty: String(r.qty), baleNo: '' }]
-  const toggle = (r: RollOption) => onChange(pickedOf.has(r.id) ? picked.filter((p) => p.packageId !== r.id) : add(r))
+  const add = (r: RollOption, scanned: boolean) => [...picked, { packageId: r.id, qty: String(r.qty), baleNo: '', scanned }]
+  const toggle = (r: RollOption) => onChange(pickedOf.has(r.id) ? picked.filter((p) => p.packageId !== r.id) : add(r, false))
   const total = picked.reduce((t, p) => t + num(p.qty), 0)
+  const scannedCount = picked.filter((p) => p.scanned).length
   // Select all: every roll listed, whole; ticking it again clears them.
   const allPicked = info.rolls.length > 0 && info.rolls.every((r) => pickedOf.has(r.id))
   const somePicked = picked.length > 0 && !allPicked
   const selectAll = () =>
-    onChange(allPicked ? [] : info.rolls.map((r) => pickedOf.get(r.id) ?? { packageId: r.id, qty: String(r.qty), baleNo: '' }))
+    onChange(allPicked ? [] : info.rolls.map((r) => pickedOf.get(r.id) ?? { packageId: r.id, qty: String(r.qty), baleNo: '', scanned: false }))
 
   const onScan = async () => {
     const code = scan.trim()
@@ -270,9 +280,13 @@ function RollPicker({
     // Listed, or past the list's first 500: read on its own before saying no.
     const r = info.rolls.find((x) => x.barcode === code || x.code === code) ?? (lookUp ? await lookUp(code).catch(() => null) : null)
     if (!r) setNote(`${code} is not one of these rolls in this store.`)
-    else if (pickedOf.has(r.id)) setNote(`${r.barcode} is already picked.`)
-    else {
-      onChange(add(r))
+    else if (pickedOf.get(r.id)?.scanned) setNote(`${r.barcode} is already scanned.`)
+    else if (pickedOf.has(r.id)) {
+      // Ticked before: the scan confirms it.
+      onChange(picked.map((p) => (p.packageId === r.id ? { ...p, scanned: true } : p)))
+      setNote(null)
+    } else {
+      onChange(add(r, true))
       setNote(null)
     }
     setScan('')
@@ -285,7 +299,7 @@ function RollPicker({
     let got = 0
     for (const r of info.rolls) {
       if (got >= target - 1e-9) break
-      next.push({ packageId: r.id, qty: String(r.qty), baleNo: pickedOf.get(r.id)?.baleNo ?? '' })
+      next.push({ packageId: r.id, qty: String(r.qty), baleNo: pickedOf.get(r.id)?.baleNo ?? '', scanned: pickedOf.get(r.id)?.scanned ?? false })
       got += r.qty
     }
     onChange(next)
@@ -296,6 +310,11 @@ function RollPicker({
       <div className="mb-2 flex flex-wrap items-end gap-2">
         <div className="text-xs font-medium text-foreground">
           Rolls going out — {picked.length} of {info.rolls.length} picked · {fmt(total)} {uom}
+          {picked.length > 0 && (
+            <span className="ml-1 font-normal text-muted-foreground">
+              · {scannedCount} scanned{picked.length > scannedCount ? `, ${picked.length - scannedCount} ticked` : ''}
+            </span>
+          )}
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <div className="relative">
@@ -329,7 +348,7 @@ function RollPicker({
         </div>
       </div>
       <p className="mb-1.5 text-[11px] text-muted-foreground">
-        Scan a roll's sticker, tick the rolls going out, or type Send now on the line and press Pick oldest. Rolls are listed oldest first.
+        Scan a roll's sticker, tick the rolls going out, or type Send now on the line and press Pick oldest. Rolls are listed oldest first. Ticked rolls go with a reason; scan a ticked roll to confirm it.
       </p>
       {note && <p className="mb-1.5 text-[11px] text-red-500">{note}</p>}
       <div className="max-h-64 overflow-auto">
@@ -367,7 +386,14 @@ function RollPicker({
                   <td className="py-1">
                     <input type="checkbox" checked={Boolean(pick)} onChange={() => toggle(r)} aria-label={`Send roll ${r.barcode}`} />
                   </td>
-                  <td className="py-1 font-mono">{r.barcode}</td>
+                  <td className="py-1">
+                    <span className="font-mono">{r.barcode}</span>
+                    {pick && (
+                      <span className={`ml-1.5 text-[10px] ${pick.scanned ? 'text-emerald-600' : 'text-amber-600'}`} data-roll-way={pick.scanned ? 'scanned' : 'ticked'}>
+                        {pick.scanned ? 'Scanned' : 'Ticked'}
+                      </span>
+                    )}
+                  </td>
                   <td className="py-1 text-right tabular-nums">{fmt(r.qty)}</td>
                   <td className="py-1">{r.lotNo ?? '—'}</td>
                   <td className="py-1">{r.designNo ?? '—'}</td>
@@ -775,6 +801,23 @@ export function SendJobWorkDialog({
     return info.rolls.some((r, i) => i < lastPicked && !picked.has(r.id) && r.receipt !== info.rolls[lastPicked].receipt)
   })
 
+  /**
+   * What goes without scanning on a line, as Send out checks it (1 Jan 2027, the issue's rule — the owner, 31 Dec
+   * 2026: "no material should be issued without valid scanning or authorised manual issue with a selected reason"):
+   * rolls ticked rather than scanned, or stock kept on stickers typed by quantity past what has no sticker. Lines sent
+   * on from a job worker keep their own by-count reason; garments by size are traced by their tags.
+   */
+  const unscannedOf = (l: OutLine): { ticked: number; typed: boolean } | null => {
+    if (atStore.length && fromJobWorkerId) return null
+    if (l.rolls.length) {
+      const ticked = l.rolls.filter((r) => !r.scanned).length
+      return ticked ? { ticked, typed: false } : null
+    }
+    const loose = rollInfo[infoKey(l)]?.loose
+    if (parseWhose(l.whose).sizeId || loose == null || num(l.qty) <= loose + 0.0005) return null
+    return { ticked: 0, typed: true }
+  }
+
   const setLine = (index: number, patch: Partial<OutLine>) =>
     setActive((prev) => prev.map((l, i) => (i === index ? { ...l, ...patch } : l)))
   /** A copy of a line, put just under it. */
@@ -921,6 +964,14 @@ export function SendJobWorkDialog({
     // A customer's fabric in stickered rolls goes out roll by roll.
     const unpicked = active.find((l) => l.itemId && theirs(l) && rollsOf(l) && !l.rolls.length && num(l.qty) > 0)
     if (unpicked) return `Pick the rolls of ${nameOf(unpicked)} going out — tick them or scan their barcodes.`
+    // Nothing leaves unscanned without its reason.
+    const whyMissing = filled.find((l) => unscannedOf(l) && whyProblem(l.why))
+    if (whyMissing) {
+      const u = unscannedOf(whyMissing)!
+      return u.typed
+        ? `${nameOf(whyMissing)} is kept on stickers: scan or tick the rolls going out, or pick why it goes by quantity without scanning.`
+        : `${nameOf(whyMissing)}: ${u.ticked} ${u.ticked === 1 ? 'roll is' : 'rolls are'} ticked, not scanned. Scan ${u.ticked === 1 ? 'it' : 'them'}, or pick why ${u.ticked === 1 ? 'it goes' : 'they go'} without scanning.`
+    }
     // Never sent without a value: type one where none is known.
     const noValue = filled.find((l) => knownValue(l).value == null && num(l.value) <= 0)
     if (noValue) return `No value is known for ${nameOf(noValue)}. Type its material unit value — a manager approves it before the goods leave.`
@@ -955,6 +1006,8 @@ export function SendJobWorkDialog({
     lines: filled.map((l) => {
       const known = knownValue(l).value
       const typed = num(l.value)
+      const unscanned = unscannedOf(l)
+      const why = unscanned ? whyOf(l.why) || null : null
       return {
         itemId: l.itemId,
         qty: qtyOf(l),
@@ -962,8 +1015,11 @@ export function SendJobWorkDialog({
         ...(l.orderLineId ? { orderLineId: l.orderLineId } : {}),
         // Sent only when typed: where none is known, or to change it — a manager then approves.
         ...((known == null || l.changeValue) && typed > 0 ? { declaredUnitValue: typed } : {}),
-        ...(l.rolls.length ? { rolls: l.rolls.map((r) => ({ packageId: r.packageId, qty: num(r.qty), baleNo: r.baleNo.trim() || null })) } : {}),
+        ...(l.rolls.length
+          ? { rolls: l.rolls.map((r) => ({ packageId: r.packageId, qty: num(r.qty), baleNo: r.baleNo.trim() || null, scanned: r.scanned, manualReason: r.scanned ? null : why })) }
+          : {}),
         ...(!l.rolls.length && l.byCountReason ? { byCountReason: l.byCountReason } : {}),
+        ...(unscanned?.typed && why ? { manualReason: why } : {}),
       }
     }),
   })
@@ -1122,7 +1178,19 @@ export function SendJobWorkDialog({
     const info = rollsOf(line)
     // Sent on from a job worker with no rolls picked: by count, with a reason, once the server asks (B12-1).
     const why = askByCount && atStore.length > 0 && Boolean(fromJobWorkerId) && !line.rolls.length && num(line.qty) > 0
-    if (!info && !why) return null
+    const unscanned = unscannedOf(line)
+    if (!info && !why && !unscanned) return null
+    // Ticked rolls, or stock on stickers typed by quantity: the one reason for the line (the issue's list).
+    const noScanBox = unscanned ? (
+      <div className="mt-2 flex flex-wrap items-end gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-2" data-no-scan-line={i}>
+        <p className="w-full text-[11px] text-amber-700 dark:text-amber-400">
+          {unscanned.typed
+            ? `${fmt(num(line.qty))} ${uom} typed, but only ${fmt(rollInfo[infoKey(line)]?.loose ?? 0)} ${uom} here has no sticker. Pick the rolls going out, or say why it goes by quantity without scanning.`
+            : `${unscanned.ticked} ${unscanned.ticked === 1 ? 'roll is' : 'rolls are'} ticked, not scanned. Scan ${unscanned.ticked === 1 ? 'it' : 'them'} to confirm, or say why ${unscanned.ticked === 1 ? 'it goes' : 'they go'} without scanning. The challan prints it.`}
+        </p>
+        <NoScanWhy compact name={`send-${i}`} value={line.why ?? noWhy} onChange={(w) => setLine(i, { why: w })} />
+      </div>
+    ) : null
     const reasonBox = why ? (
       <label className="mt-2 block max-w-sm">
         <span className="form-label">No rolls picked: sent on by count, because…</span>
@@ -1142,6 +1210,7 @@ export function SendJobWorkDialog({
           <td />
           <td colSpan={span} className="pb-3 pt-0">
             {reasonBox}
+            {noScanBox}
           </td>
         </tr>
       )
@@ -1167,6 +1236,7 @@ export function SendJobWorkDialog({
               return r
             }}
           />
+          {noScanBox}
         </td>
       </tr>
     )

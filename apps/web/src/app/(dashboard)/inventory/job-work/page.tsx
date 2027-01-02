@@ -147,18 +147,25 @@ const daysBetween = (from: string, to: string) =>
  */
 const GST_DAYS = 365
 
-const STATUS_LABEL: Record<Status, string> = {
+/**
+ * A challan's return status, in the challan's own words (1 Jan 2027, the owner: "Sent, Partially Received, Received
+ * and Short Received"). Short received: closed, with some of it wasted, damaged or written off at the job worker.
+ */
+type Shown = Status | 'SHORT'
+const STATUS_LABEL: Record<Shown, string> = {
   PENDING_APPROVAL: 'Awaiting approval',
-  SENT: 'Out',
-  PARTLY_BACK: 'Part back',
-  CLOSED: 'All back',
+  SENT: 'Sent',
+  PARTLY_BACK: 'Partially received',
+  CLOSED: 'Received',
+  SHORT: 'Short received',
   CANCELLED: 'Cancelled',
 }
-const STATUS_CLASS: Record<Status, string> = {
+const STATUS_CLASS: Record<Shown, string> = {
   PENDING_APPROVAL: 'badge-warning',
   SENT: 'badge-info',
   PARTLY_BACK: 'badge-warning',
   CLOSED: 'badge-success',
+  SHORT: 'badge-warning',
   CANCELLED: 'badge-neutral',
 }
 const DUE_LABEL: Record<string, string> = {
@@ -329,6 +336,12 @@ function JobWorkScreen() {
   }, [search, picked, from, to])
 
   /* ── what each row is, worked out once ── */
+  // A closed challan with anything wasted, damaged or written off on any of its lines came back short.
+  const shortChallans = useMemo(
+    () => new Set(rows.filter((r) => r.status === 'CLOSED' && (r.wastedQty > 0 || (r.damagedQty ?? 0) > 0 || Boolean(r.closeReason))).map((r) => r.challanId)),
+    [rows],
+  )
+  const shownStatus = (r: LineRow): Shown => (r.status === 'CLOSED' && shortChallans.has(r.challanId) ? 'SHORT' : r.status)
   const facts = useMemo(() => {
     const m = new Map<string, { due: string; gst: string; daysOut: number; daysLate: number; gstLeft: number; valueOut: number }>()
     for (const r of rows) {
@@ -369,10 +382,11 @@ function JobWorkScreen() {
       department: (r) => r.departmentId ?? 'none',
       due: (r) => facts.get(r.id)?.due ?? 'back',
       gst: (r) => facts.get(r.id)?.gst ?? 'na',
-      status: (r) => r.status,
+      status: (r) => shownStatus(r),
       from: (r) => r.fromWarehouseId,
     }),
-    [facts],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [facts, shortChallans],
   )
 
   const FILTERS: Array<{ key: FilterKey; label: string; menu: boolean; labelOf: (r: LineRow) => string; noneLabel?: string }> = [
@@ -380,7 +394,7 @@ function JobWorkScreen() {
     { key: 'process', label: 'Work', menu: true, labelOf: (r) => r.process.trim() },
     { key: 'category', label: 'Category', menu: true, labelOf: (r) => r.mainCategoryName },
     { key: 'due', label: 'Due back', menu: true, labelOf: (r) => DUE_LABEL[valueOf.due(r)] },
-    { key: 'status', label: 'Status', menu: true, labelOf: (r) => STATUS_LABEL[r.status] },
+    { key: 'status', label: 'Status', menu: true, labelOf: (r) => STATUS_LABEL[shownStatus(r)] },
     { key: 'from', label: 'Sent from', menu: false, labelOf: (r) => r.fromWarehouseName },
     { key: 'subCategory', label: 'Sub-category', menu: false, labelOf: (r) => r.subCategoryName ?? '', noneLabel: 'No sub-category' },
     { key: 'department', label: 'Department', menu: false, labelOf: (r) => r.departmentName ?? '', noneLabel: 'No department' },
@@ -628,7 +642,7 @@ function JobWorkScreen() {
             'Due State': DUE_LABEL[f.due],
             'Days Out': r.status === 'CANCELLED' ? '' : f.daysOut,
             'GST Days Left': r.stillOutQty > 0 && Number.isFinite(f.gstLeft) ? f.gstLeft : '',
-            Status: STATUS_LABEL[r.status],
+            Status: STATUS_LABEL[shownStatus(r)],
             Returns: r.returnNumbers.join(', '),
             'Vehicle No': r.vehicleNo ?? '',
             'LR No': r.lrNumber ?? '',
@@ -1468,7 +1482,7 @@ function JobWorkScreen() {
                               )}
                             </td>
                             <td className="whitespace-nowrap">
-                              <span className={STATUS_CLASS[r.status]}>{STATUS_LABEL[r.status]}</span>
+                              <span className={STATUS_CLASS[shownStatus(r)]}>{STATUS_LABEL[shownStatus(r)]}</span>
                               {onward.length > 0 && (
                                 <div className="max-w-[180px] truncate text-[11px] text-muted-foreground" title={onward.map((x) => `${qtyFmt(x.qty)} to ${x.jobWorkerName} on ${x.challanNumber}`).join('\n')}>
                                   sent on to {[...new Set(onward.map((x) => x.jobWorkerName))].join(', ')}

@@ -48,9 +48,9 @@ type History = { id: string; at: string; by: string | null; what: string }
 /** A challan's status, in the words of the challans list. */
 const CHALLAN_STATUS: Record<OrderChallan['status'], { label: string; cls: string }> = {
   PENDING_APPROVAL: { label: 'Waiting for approval', cls: 'badge-warning' },
-  SENT: { label: 'At job worker', cls: 'badge-purple' },
-  PARTLY_BACK: { label: 'Part back', cls: 'badge-info' },
-  CLOSED: { label: 'Closed', cls: 'badge-success' },
+  SENT: { label: 'Sent', cls: 'badge-purple' },
+  PARTLY_BACK: { label: 'Partially received', cls: 'badge-info' },
+  CLOSED: { label: 'Received', cls: 'badge-success' },
   CANCELLED: { label: 'Cancelled', cls: 'badge-neutral' },
 }
 
