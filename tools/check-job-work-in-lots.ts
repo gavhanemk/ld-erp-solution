@@ -39,6 +39,12 @@ async function partA() {
     String(last),
   )
   check('A4 nothing was taken', (await count()) === before, `${before} → ${await count()}`)
+  // The receipt's own number, shown as the PO shows its PO No (owner, 2 Jan 2027).
+  const grnCount = async () => (await prisma.numberSeries.findMany({ where: { docType: 'CGRN' }, select: { financialYear: true, lastNumber: true } })).map((s) => `${s.financialYear}:${s.lastNumber}`).sort().join(',')
+  const grnBefore = await grnCount()
+  const g1 = await peekDocumentNumber(prisma, 'CGRN', new Date('2027-01-02'))
+  const g2 = await peekDocumentNumber(prisma, 'CGRN', new Date('2027-01-02'))
+  check('A5 the receipt number is read without being taken', g1 !== null && g1 === g2 && /^CGRN-2627-\d+$/.test(g1 ?? '') && (await grnCount()) === grnBefore, `${g1} / ${g2}`)
 }
 
 async function partB() {

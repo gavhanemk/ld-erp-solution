@@ -398,6 +398,8 @@ export function CustomerMaterialDialog({
   const [saved, setSaved] = useState<Saved | null>(null)
   /** The lot a receipt with none yet would be given, shown with its materials' lots before saving (owner, 2 Jan 2027). */
   const [nextLot, setNextLot] = useState<string | null>(null)
+  /** The receipt number a new receipt would take, shown as the PO form shows its PO No. */
+  const [nextGrn, setNextGrn] = useState<string | null>(null)
 
   const [saving, setSaving] = useState<null | 'DRAFT' | 'SUBMIT'>(null)
   const [error, setError] = useState<string | null>(null)
@@ -427,16 +429,24 @@ export function CustomerMaterialDialog({
   useEffect(() => {
     return lockBodyScroll()
   }, [])
-  // The lot it would be given, read again when the receipt date changes (a date's own year's series).
-  // Read only: the lot is still given on save.
+  // The receipt number and lot it would be given, read again when the receipt date changes (a date's own
+  // year's series). Read only: both are still given on save.
   const hasLot = Boolean(saved?.lotNo)
   useEffect(() => {
     if (hasLot) return
     let live = true
     api
-      .get<{ data: { lotNo: string | null } }>(`/inventory/customer-grn/next-lot${receiptDate ? `?date=${receiptDate}` : ''}`, { fresh: true })
-      .then((res) => live && setNextLot(res.data.lotNo))
-      .catch(() => live && setNextLot(null))
+      .get<{ data: { grnNumber: string | null; lotNo: string | null } }>(`/inventory/customer-grn/next-numbers${receiptDate ? `?date=${receiptDate}` : ''}`, { fresh: true })
+      .then((res) => {
+        if (!live) return
+        setNextLot(res.data.lotNo)
+        setNextGrn(res.data.grnNumber)
+      })
+      .catch(() => {
+        if (!live) return
+        setNextLot(null)
+        setNextGrn(null)
+      })
     return () => {
       live = false
     }

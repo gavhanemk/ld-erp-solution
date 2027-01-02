@@ -4867,14 +4867,17 @@ router.post('/customer-grn/import', requirePermission(MODULE, 'create'), async (
 })
 
 /*
- * GET /customer-grn/next-lot?date= — the lot a new Job Work In would be given,
- * for the window to show its lots and keys before saving (owner, 2 Jan 2027).
- * Read only, like /job-work/next-number: the lot is still given on save, so a
- * receipt saved in between takes it and this one the next. Ahead of /customer-grn/:id.
+ * GET /customer-grn/next-numbers?date= — the receipt number and the lot a new
+ * Job Work In would be given, for the window to show them (and its materials'
+ * lots and keys) before saving, as the PO form shows its PO No (owner, 2 Jan
+ * 2027). Read only, like /job-work/next-number: both are still given on save,
+ * so a receipt saved in between takes them and this one the next. Ahead of
+ * /customer-grn/:id.
  */
-router.get('/customer-grn/next-lot', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/customer-grn/next-numbers', requirePermission(MODULE, 'view'), async (req, res) => {
   const date = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? new Date(req.query.date) : new Date()
-  res.json({ success: true, data: { lotNo: await peekDocumentNumber(prisma, 'JWLOT', date) } })
+  const [grnNumber, lotNo] = await Promise.all([peekDocumentNumber(prisma, 'CGRN', date), peekDocumentNumber(prisma, 'JWLOT', date)])
+  res.json({ success: true, data: { grnNumber, lotNo } })
 })
 
 router.get('/customer-grn/:id', requirePermission(MODULE, 'view'), async (req, res) => {
